@@ -1,69 +1,107 @@
-# Office 365 多租户管理工具
+# Office 365 多租户管理工具（Go 版）
 
-这是一个基于 Flask 和 MSAL 的 Web 应用，用于集中管理多个 Microsoft 365/Office 365 租户中的用户、角色和订阅。界面支持中文，具备权限管理、角色分配、订阅管理、组织切换等功能。
+基于 Go 标准库 `net/http` 的 Web 应用，通过 Microsoft Graph 集中管理多个
+Microsoft 365/Office 365 租户的用户、角色和订阅。界面为中文，单二进制部署，
+内置模板与静态资源，运行时内存占用约 20-30 MB。
 
-## ☁️ 快速启动：使用 DockerHub 镜像
+相对旧版（Python/Flask）的主要变化：
 
-如果您不想自行构建镜像，可以直接使用预构建的镜像一键运行本项目。假设您的服务器已经安装了 Docker，执行以下命令即可：
+- **分页直达**：用户列表改用 Graph `$count + $top/$skip`，页码与内容永远一致。
+- **删除更安全**：删除用户先尝试直接删除，仅在权限不足时才移除角色并重试；
+  角色移除结果如实反馈，不再出现“删除失败但管理员角色已被剥离”的情况。
+- **错误不再静默**：订阅、域名等读取失败会在页面上明确显示原因。
+- **安全加固**：argon2id 密码哈希（旧版 SHA-256 首次登录自动升级）、全站
+  CSRF 保护、登录限速、`SESSION_SECRET` 缺失拒绝启动、OData/路径注入防护、
+  破坏性操作改为 POST + 确认页。
+- **新用户临时密码**：仅在专门页面显示一次，不再随 cookie 传播。
+- 角色筛选视图支持组/服务主体成员，不再因非用户主体整页报错。
+
+## 🚀 快速开始（Docker Compose）
 
 ```bash
-docker run -d -p 5000:5000 --name office365-manager saitomikuya/office365-manager:latest
+cp .env.example .env
+# 编辑 .env：为 SESSION_SECRET 填入随机长字符串，例如
+#   openssl rand -hex 32
+docker compose pull
+docker compose up -d
 ```
 
-运行后，访问 `http://<服务器IP>:5000` 即可进入系统。首次登录密码默认为 `admin`，请在登录后立即通过“修改密码”功能更新密码以保障安全。
+访问 `http://<服务器IP>:5000`，首次登录密码为 `admin`，**登录后请立即修改**。
+Compose 将 `./data` 挂载到 `/app/data`，`CONFIG_FILE=/app/data/config.json`
+持久化配置与租户凭据。
 
-## 🛠 项目特点
+### 健康检查（可选）
 
-- **多租户支持**：通过网页添加多个组织（租户）的应用程序 ID、目录 ID 及密钥，并在用户管理界面方便地切换不同组织进行操作。
-- **权限安全**：系统使用登录密码保护，除拥有密码的管理员外无法访问。密码采用哈希形式存储在 `config.json` 文件中，登录成功后可在“修改密码”页面修改。
-- **用户管理**：
-  - 支持分页查询所有用户。
-  - 用户列表显示显示名称、**姓、名**、登录名、角色等信息，可根据“全局管理员”或“特权角色管理员”筛选，并显示当前页用户的角色状态。
-  - 支持添加用户。
-  - 查看单个用户的详情，包括角色列表、订阅（许可证）以及账户启用状态。订阅部分同时显示 **SKU 名称和对应的产品名称**。
-  - 支持修改用户密码、启用/禁用账户，并在下拉框中切换角色（普通用户 / 全局管理员 / 特权角色管理员）。。
-  - 提供删除用户功能。
-  - 订阅分配支持 **多选及撤销**：在分配订阅页面按产品名称和 SKU 列出所有租户内的许可，显示已分配/总数量、可用数量、状态和续订到期日期。
-  - **组织概况**：在查询用户列表前，先显示租户概要信息，包括全局管理员数、特权管理员数、总用户数以及各订阅 SKU 的许可使用情况。许可信息除了 **产品名称** 和 **SKU 名称** 外，还显示 **已分配/总数量**、**可用许可证数**、**订阅状态** 以及 **续订到期日期**（若可获取）。
-- **API 管理与检测**：组织管理界面可测试单个或全部组织的 API 配置是否可用，结果以颜色标识呈现；必要时可批量导入组织配置。
-- **中文界面 & 自适应设计**：界面采用简洁的中文文本，配合自定义 CSS 样式，适用于桌面与移动浏览器。
+镜像是 distroless（无 shell/curl），Docker 健康检查请使用二进制自带的
+`-healthcheck` 旗标：
 
-## 📦 源码部署与本地构建
+```yaml
+    healthcheck:
+      test: ["CMD", "/app/office365-manager", "-healthcheck"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+```
 
-若您希望查看或修改源码，也可自行构建镜像运行：
+### 挂载方式说明
 
-1. 下载并解压本项目源码（包括 `Dockerfile`、`app.py`、模板与静态资源）。
-2. 在项目根目录执行构建命令：
+推荐**目录挂载**（如上 `./data:/app/data`）：配置写入为原子操作
+（临时文件 + rename）。如果沿用旧版的**单文件挂载**
+（`-v ./data/config.json:/app/config.json`），rename 到挂载点会失败，
+程序会自动退化为就地覆写（功能正常但失去原子性）。
 
-   ```bash
-   docker build -t office365-manager .
-   ```
+### 环境变量
 
-3. 构建完成后运行容器：
+| 变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `SESSION_SECRET` | 是 | 会话签名密钥，随机长字符串；缺失时进程拒绝启动。`DEV_MODE=1` 时可用临时密钥本地调试。 |
+| `CONFIG_FILE` | 否 | 配置文件路径，默认 `config.json`（容器内 `/app/config.json`）。 |
+| `ADDR` | 否 | 监听地址，默认 `:5000`。 |
+| `COOKIE_SECURE` | 否 | HTTPS 反向代理后设为 `1`。 |
 
-   ```bash
-   docker run -d -p 5000:5000 --name office365-manager office365-manager
-   ```
+### 从旧版（Python）迁移
 
-   默认密码同样是 `admin`，请登陆后及时修改。
+无需手动操作：检测到旧版 `config.json`（无 `version` 字段）时自动迁移——
+组织原样保留；旧密码哈希在**首次成功登录后**自动升级为 argon2id 并写回。
+建议迁移前照常备份 `data/config.json`。
 
-4. （可选）如果希望持久化配置和密码，请将容器中的配置文件目录挂载到宿主机。例如：
+## 🛠 本地开发
 
-   ```bash
-   docker run -d -p 5000:5000 \
-     -v /path/to/persist/config.json:/usr/src/app/office365-manager/config.json \
-     --name office365-manager office365-manager
-   ```
+```bash
+go vet ./...
+go test ./...            # 全部测试使用伪 Graph/会话，不访问真实租户
+DEV_MODE=1 go run ./cmd/server
+```
 
-5. （可选）**自定义许可映射**：项目根目录提供了 `sku_product_mapping.json` 文件，包含 Microsoft 365/Office 365 的 SKU 与产品名称的完整对应关系。本应用在启动时会自动加载该文件并覆盖默认映射。如果 Microsoft 发布了新的 SKU，您可以更新此 JSON 文件（例如通过 Excel 转换脚本生成），然后重启容器即可生效。
+模板与静态资源位于 `assets/`，通过 `go:embed` 打包进二进制；配置目录下的
+`sku_product_mapping.json` 可覆盖内置 SKU 产品名映射，无需重新编译。
 
-这样即使删除容器，配置文件也会保留在宿主机的 `/path/to/persist/config.json` 位置。
+项目结构：
+
+```
+cmd/server        入口（装配依赖、启动 HTTP）
+internal/config   配置加载/校验/原子写入/旧版迁移
+internal/auth     argon2id 哈希、旧哈希迁移、登录限速
+internal/graph    Graph 客户端：令牌缓存、OData 转义、类型化错误、分页
+internal/web      会话、中间件、模板渲染、全部页面 handler
+internal/background  后台重试任务（带结构化日志）
+internal/licenses SKU 产品名映射与状态标签
+assets            模板 / 静态资源 / SKU 映射（go:embed）
+```
+
+## ⏱ Graph 访问与缓存
+
+- 请求超时 20 秒；令牌（client credentials）按组织缓存并提前 60 秒刷新，
+  收到 401 时丢弃缓存并重试一次。
+- 组织概况缓存 60 秒；任何写操作完成后立即失效该组织缓存。
+- 角色分配查询跟随全部分页（`$top=999`），超过 100 条不会截断。
+- 日志只记录资源类别、方法、状态与耗时，不含令牌、ID 或响应体。
 
 ## 🔐 使用注意事项
 
-* 本工具仅在拥有相应 Microsoft Entra 权限（如 Directory.ReadWrite.All、User.ReadWrite.All、User.PasswordProfile.ReadWrite.All、User.EnableDisableAccount.All 等）时才能正确调用 Graph API。请确保您创建的应用已经分配了这些权限，并在组织管理页面录入正确的应用 ID、目录 ID 和密钥。对于删除用户、重置密码等操作，系统会根据 Graph 返回的错误信息直接反馈，例如提示密码复杂度不符合要求或权限不足，便于排查。
-* 生产环境建议通过 HTTPS 部署，并调整 `FLASK_SECRET_KEY` 环境变量增强会话安全。
-* 默认密码为 `admin`，务必在首次登录后及时修改。
-* 本项目为演示性质，实现逻辑简洁明了，未考虑大规模并发或复杂的错误处理，请根据业务需求自行完善。
-
-祝使用愉快！
+* 需要相应的 Microsoft Entra 权限（Directory.ReadWrite.All、
+  User.ReadWrite.All、User.PasswordProfile.ReadWrite.All 等）。
+* 生产环境建议置于 HTTPS 反向代理之后，并设置 `COOKIE_SECURE=1`。
+* `data/config.json` 包含各租户客户端密钥，注意目录权限与备份安全。
+* 配置写入为原子操作（临时文件 + rename），进程崩溃不会损坏配置文件。
