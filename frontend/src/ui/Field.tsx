@@ -1,4 +1,6 @@
-import React, { forwardRef, useEffect, useRef } from 'react'
+import React, { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Check, ChevronDown } from 'lucide-react'
 import { cn } from './cn'
 
 export function Field({
@@ -60,27 +62,283 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(({ invalid, classN
 ))
 Input.displayName = 'Input'
 
-export interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
-  invalid?: boolean
+interface ParsedOption {
+  value: string
+  label: React.ReactNode
+  text: string
+  disabled?: boolean
 }
 
-export const Select = forwardRef<HTMLSelectElement, SelectProps>(({ invalid, className, children, ...rest }, ref) => {
-  const hasWidth = /(^|\s)(?:[a-z]+:)?w-/.test(className || '')
-  return (
-    <select
-      ref={ref}
-      className={cn(
-        'ui-select appearance-none truncate pr-8 min-w-0 max-w-full h-10 pl-2.5 py-1 text-sm bg-white text-slate-900 border rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed cursor-pointer',
-        !hasWidth && 'w-full',
-        invalid ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/20' : 'border-slate-200 hover:border-slate-300',
-        className,
-      )}
-      {...rest}
-    >
-      {children}
-    </select>
-  )
-})
+function nodeToText(node: React.ReactNode): string {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(nodeToText).join('')
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) return nodeToText(node.props.children)
+  return ''
+}
+
+function parseSelectOptions(children: React.ReactNode): ParsedOption[] {
+  const out: ParsedOption[] = []
+  const visit = (node: React.ReactNode) => {
+    React.Children.forEach(node, (child) => {
+      if (!React.isValidElement<any>(child)) return
+      if (child.type === React.Fragment) {
+        visit(child.props.children)
+        return
+      }
+      if (child.type === 'option') {
+        const text = nodeToText(child.props.children)
+        const val = child.props.value !== undefined ? String(child.props.value) : text
+        out.push({
+          value: val,
+          label: child.props.children,
+          text,
+          disabled: Boolean(child.props.disabled),
+        })
+      } else if (child.type === 'optgroup') {
+        visit(child.props.children)
+      }
+    })
+  }
+  visit(children)
+  return out
+}
+
+export interface SelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'children'> {
+  invalid?: boolean
+  children?: React.ReactNode
+}
+
+export const Select = forwardRef<HTMLButtonElement, SelectProps>(
+  ({ invalid, className, children, value, defaultValue, onChange, disabled, title, id, name, required, ...rest }, ref) => {
+    const hasWidth = /(^|\s)(?:[a-z]+:)?w-/.test(className || '')
+    const options = useMemo(() => parseSelectOptions(children), [children])
+    const [internalValue, setInternalValue] = useState<string>(() =>
+      defaultValue !== undefined ? String(defaultValue) : options[0]?.value ?? '',
+    )
+    const controlled = value !== undefined
+    const currentValue = controlled ? String(value) : internalValue
+    const selectedOption = options.find((o) => o.value === currentValue) || options[0]
+
+    const [open, setOpen] = useState(false)
+    const [focusIdx, setFocusIdx] = useState(-1)
+    const [coords, setCoords] = useState<{ top: number; left: number; minWidth: number; maxHeight: number; ready: boolean }>({
+      top: 0,
+      left: 0,
+      minWidth: 120,
+      maxHeight: 260,
+      ready: false,
+    })
+
+    const triggerRef = useRef<HTMLButtonElement>(null)
+    const panelRef = useRef<HTMLDivElement>(null)
+
+    const setRefs = useCallback(
+      (el: HTMLButtonElement | null) => {
+        ;(triggerRef as React.MutableRefObject<HTMLButtonElement | null>).current = el
+        if (typeof ref === 'function') ref(el)
+        else if (ref) (ref as React.MutableRefObject<HTMLButtonElement | null>).current = el
+      },
+      [ref],
+    )
+
+    const close = useCallback(() => {
+      setOpen(false)
+      setFocusIdx(-1)
+    }, [])
+
+    const commitValue = useCallback(
+      (nextVal: string) => {
+        if (!controlled) setInternalValue(nextVal)
+        close()
+        triggerRef.current?.focus()
+        if (onChange) {
+          onChange({
+            target: { value: nextVal, name: name || '' },
+            currentTarget: { value: nextVal, name: name || '' },
+          } as React.ChangeEvent<HTMLSelectElement>)
+        }
+      },
+      [controlled, close, onChange, name],
+    )
+
+    useLayoutEffect(() => {
+      if (!open || !triggerRef.current) return
+      const rect = triggerRef.current.getBoundingClientRect()
+      const panel = panelRef.current
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const gap = 6
+      const minWidth = Math.max(rect.width, 130)
+      const pw = Math.min(Math.max(panel?.offsetWidth || minWidth, minWidth), vw - 16)
+      const naturalHeight = Math.min(panel?.scrollHeight || 220, 280)
+
+      let left = rect.left
+      if (left + pw > vw - 8) left = Math.max(8, vw - pw - 8)
+      left = Math.max(8, left)
+
+      const spaceBelow = vh - rect.bottom - gap - 8
+      const spaceAbove = rect.top - gap - 8
+      let top = rect.bottom + gap
+      let maxHeight = Math.max(120, Math.min(280, spaceBelow))
+
+      if (spaceBelow < naturalHeight && spaceAbove > spaceBelow) {
+        maxHeight = Math.max(120, Math.min(280, spaceAbove))
+        const usedH = Math.min(naturalHeight, maxHeight)
+        top = Math.max(8, rect.top - usedH - gap)
+      }
+
+      setCoords({ top, left, minWidth: Math.min(minWidth, vw - 16), maxHeight, ready: true })
+    }, [open, options.length])
+
+    useEffect(() => {
+      if (!open) return
+      const selectedIdx = options.findIndex((o) => o.value === currentValue && !o.disabled)
+      setFocusIdx(selectedIdx >= 0 ? selectedIdx : options.findIndex((o) => !o.disabled))
+
+      const onPointerDown = (e: MouseEvent) => {
+        const target = e.target as Node
+        if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return
+        close()
+      }
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          close()
+          triggerRef.current?.focus()
+          return
+        }
+        const actionable = options.map((o, idx) => (!o.disabled ? idx : -1)).filter((i) => i >= 0)
+        if (!actionable.length) return
+        if (e.key === 'ArrowDown') {
+          e.preventDefault()
+          const cur = actionable.indexOf(focusIdx)
+          setFocusIdx(actionable[(cur + 1) % actionable.length])
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault()
+          const cur = actionable.indexOf(focusIdx)
+          setFocusIdx(actionable[(cur - 1 + actionable.length) % actionable.length])
+        } else if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          const opt = options[focusIdx]
+          if (opt && !opt.disabled) commitValue(opt.value)
+        }
+      }
+      const onScroll = (e: Event) => {
+        if (panelRef.current?.contains(e.target as Node)) return
+        close()
+      }
+      window.addEventListener('mousedown', onPointerDown)
+      window.addEventListener('keydown', onKeyDown)
+      window.addEventListener('scroll', onScroll, true)
+      window.addEventListener('resize', close)
+      return () => {
+        window.removeEventListener('mousedown', onPointerDown)
+        window.removeEventListener('keydown', onKeyDown)
+        window.removeEventListener('scroll', onScroll, true)
+        window.removeEventListener('resize', close)
+      }
+    }, [open, close, options, currentValue, focusIdx, commitValue])
+
+    const host =
+      open && typeof document !== 'undefined'
+        ? ([...document.querySelectorAll('dialog[open]')].pop() as HTMLElement | undefined) || document.body
+        : null
+
+    return (
+      <>
+        <button
+          ref={setRefs}
+          id={id}
+          type="button"
+          role="combobox"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-required={required || undefined}
+          aria-invalid={invalid || undefined}
+          aria-label={rest['aria-label']}
+          title={title || selectedOption?.text}
+          disabled={disabled}
+          onClick={(e) => {
+            e.stopPropagation()
+            if (disabled) return
+            setOpen((v) => !v)
+          }}
+          onKeyDown={(e) => {
+            if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+              e.preventDefault()
+              setOpen(true)
+            }
+          }}
+          className={cn(
+            'inline-flex items-center justify-between gap-2 text-left min-w-0 max-w-full h-10 px-3 text-sm bg-white text-slate-900 border rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed cursor-pointer',
+            !hasWidth && 'w-full',
+            invalid ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/20' : 'border-slate-200 hover:border-slate-300',
+            className,
+          )}
+        >
+          <span className="truncate min-w-0 flex-1">{selectedOption ? selectedOption.label : ''}</span>
+          <ChevronDown
+            className={cn(
+              'w-4 h-4 text-slate-400 shrink-0 transition-transform duration-150',
+              open && 'rotate-180 text-blue-500',
+            )}
+          />
+        </button>
+
+        {open &&
+          host &&
+          createPortal(
+            <div
+              ref={panelRef}
+              role="listbox"
+              style={{
+                top: coords.top,
+                left: coords.left,
+                minWidth: coords.minWidth,
+                maxHeight: coords.maxHeight,
+                opacity: coords.ready ? 1 : 0,
+              }}
+              onClick={(e) => e.stopPropagation()}
+              className="fixed z-[180] max-w-[min(360px,calc(100vw-1rem))] overflow-y-auto scrollbar-thin bg-white border border-slate-200 rounded-xl shadow-lg p-1"
+            >
+              {options.map((opt, idx) => {
+                const selected = opt.value === currentValue
+                const focused = focusIdx === idx
+                return (
+                  <button
+                    key={`${opt.value}-${idx}`}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    disabled={opt.disabled}
+                    onMouseEnter={() => !opt.disabled && setFocusIdx(idx)}
+                    onClick={() => {
+                      if (opt.disabled) return
+                      commitValue(opt.value)
+                    }}
+                    className={cn(
+                      'w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left text-sm rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
+                      selected
+                        ? 'bg-blue-50 text-blue-700 font-medium'
+                        : focused
+                          ? 'bg-slate-100 text-slate-900'
+                          : 'text-slate-700 hover:bg-slate-100',
+                    )}
+                  >
+                    <span className="truncate">{opt.label}</span>
+                    {selected && <Check className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
+                  </button>
+                )
+              })}
+            </div>,
+            host,
+          )}
+      </>
+    )
+  },
+)
 Select.displayName = 'Select'
 
 export interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {

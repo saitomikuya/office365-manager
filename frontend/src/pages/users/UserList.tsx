@@ -671,7 +671,7 @@ export function UserList({
                     <th>状态</th>
                     <th>角色</th>
                     <th>许可</th>
-                    <th className="hidden xl:table-cell">地区 / 创建</th>
+                    <th className="hidden 2xl:table-cell">地区 / 创建</th>
                     <th className="w-[1%] whitespace-nowrap text-right">操作</th>
                   </tr>
                 </thead>
@@ -702,7 +702,7 @@ export function UserList({
                           />
                         </td>
                         <td>
-                          <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex items-center gap-2.5 min-w-0 max-w-[235px]">
                             <UserAvatar name={u.display_name} upn={u.user_principal_name} />
                             <div className="min-w-0 leading-tight">
                               <div className="text-sm font-semibold text-slate-900 truncate">{u.display_name}</div>
@@ -764,7 +764,7 @@ export function UserList({
                             )}
                           </div>
                         </td>
-                        <td className="hidden xl:table-cell text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                        <td className="hidden 2xl:table-cell text-xs text-slate-500 tabular-nums whitespace-nowrap">
                           {metaInfo || '—'}
                         </td>
                         <td className="w-[1%] text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>

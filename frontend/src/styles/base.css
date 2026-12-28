@@ -143,6 +143,10 @@ select.ui-select::-ms-expand {
   display: none;
 }
 
+select.ui-select::picker-icon {
+  display: none;
+}
+
 /* Dialog backdrop & animations */
 dialog.ui-dialog {
   padding: 0;

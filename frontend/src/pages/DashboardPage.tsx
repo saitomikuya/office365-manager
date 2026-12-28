@@ -129,7 +129,7 @@ function OrgSummaryCard({
         </div>
         {summary && summary.alerts_count > 0 && (
           <button type="button" className="shrink-0" title="查看许可预警" onClick={openDetail}>
-            <Badge tone="warning"><AlertTriangle className="w-3.5 h-3.5" />{summary.alerts_count} 项预警</Badge>
+            <Badge tone="warning"><AlertTriangle className="w-3.5 h-3.5" />{summary.alerts_count} 预警</Badge>
           </button>
         )}
       </div>

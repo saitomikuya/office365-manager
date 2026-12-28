@@ -10,6 +10,7 @@ frontend/dist
 !backend/app/data
 !backend/app/data/sku_product_mapping.json
 backend/tests
+docs
 *.md
 *.db
 *.db-shm
