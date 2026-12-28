@@ -400,3 +400,30 @@ def test_task_detail_item_status_success_filter(auth_client, create_sample_org):
     res_fail = auth_client.get(f"/api/tasks/{t['id']}?item_status=failed&item_limit=10").json()
     assert [it["target_upn"] for it in res_fail["recent_items"]] == ["fail@contoso.com"]
 
+
+def test_serialize_task_hides_stale_rate_when_live_run_has_zero_processed(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.services import task_engine as te
+
+    fake_task = BatchTask(
+        id=999,
+        name="Retry Stale Rate",
+        org_id="o1",
+        org_name_snapshot="Org",
+        task_type="batch_create_rule",
+        status="running",
+        config_json="{}",
+        total_count=100,
+        processed_count=32,
+        success_count=32,
+        fail_count=0,
+        concurrency=8,
+        started_at=datetime.now(timezone.utc) - timedelta(hours=2),
+    )
+    monkeypatch.setattr(te.task_engine, "is_running", lambda tid: tid == 999)
+    monkeypatch.setattr(te.task_engine, "get_live_rate", lambda tid: None)
+    data = te.serialize_task(fake_task)
+    assert data["rate_per_min"] is None
+    assert data["eta_seconds"] is None
+
+

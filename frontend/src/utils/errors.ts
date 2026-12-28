@@ -13,7 +13,7 @@ const ERROR_HINTS: Array<{ match: RegExp; hint: string }> = [
   },
   {
     match: /Authorization_RequestDenied|Insufficient privileges/i,
-    hint: '应用权限不足，请确认已授予管理员同意（User.ReadWrite.All / Directory.ReadWrite.All / RoleManagement.ReadWrite.Directory）',
+    hint: '应用权限不足，请确认已授予管理员同意（User.ReadWrite.All / Directory.ReadWrite.All / RoleManagement.ReadWrite.Directory）；若为重置密码失败，还需在 Entra ID 中为该应用分配「用户管理员」或「密码管理员」目录角色',
   },
   {
     match: /userPrincipalName already exists|Another object with the same value for property userPrincipalName/i,

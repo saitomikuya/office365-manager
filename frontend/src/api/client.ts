@@ -311,10 +311,13 @@ export const api = {
   permanentDeleteUser: (orgId: string, userId: string) =>
     request<{ deleted: boolean }>(`/api/orgs/${orgId}/deleted-users/${userId}`, { method: 'DELETE' }),
   batchDeletedUsers: (orgId: string, user_ids: string[], action: 'restore' | 'permanent_delete') =>
-    request<{ total: number; success: number; fail: number }>(`/api/orgs/${orgId}/deleted-users/batch`, {
-      method: 'POST',
-      body: JSON.stringify({ user_ids, action }),
-    }),
+    request<{ total: number; success: number; fail: number; results?: { id: string; success: boolean; message?: string }[] }>(
+      `/api/orgs/${orgId}/deleted-users/batch`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ user_ids, action }),
+      },
+    ),
 
   // Tasks
   listTasks: (

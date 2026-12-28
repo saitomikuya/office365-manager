@@ -4,6 +4,7 @@ import { api } from '../../api/client'
 import type { RoleSummary, SkuInfo, UserDetail, UserRow } from '../../api/types'
 import { CollapsibleSection } from '../../components/CollapsibleSection'
 import { useToast } from '../../components/Toast'
+import { markUsersDeleted, markUsersPatched } from '../../lib/optimistic'
 import { Badge, Button, Checkbox, ConfirmDialog, CopyButton, DetailSkeleton, Drawer, Field, InlineProgress, Input, Tabs, UserAvatar } from '../../ui'
 import { formatDateTime, formatSeatSummary, isFreeOrViralSku } from '../../utils/format'
 
@@ -167,9 +168,18 @@ export function UserDrawer({
     try {
       if (tab === 'overview') {
         await api.updateUser(orgId, detail.id, profile)
+        markUsersPatched(orgId, [detail.id], { display_name: profile.display_name.trim() })
         showToast('已保存资料', 'success')
       } else if (tab === 'licenses') {
         await api.updateUserLicenses(orgId, detail.id, selectedSkuIds)
+        const addLicenses = selectedSkuIds
+          .filter((id) => !initialSkuIds.includes(id))
+          .map((id) => ({
+            sku_id: id,
+            product_name: skus.find((s) => s.sku_id === id)?.product_name || id,
+          }))
+        const removeLicenseIds = initialSkuIds.filter((id) => !selectedSkuIds.includes(id))
+        markUsersPatched(orgId, [detail.id], { addLicenses, removeLicenseIds })
         showToast('已更新许可', 'success')
       } else {
         await api.updateUserRoles(orgId, detail.id, selectedRoleIds)
@@ -189,6 +199,7 @@ export function UserDrawer({
     setSaving(true)
     try {
       await api.updateUser(orgId, detail.id, { account_enabled: enable })
+      markUsersPatched(orgId, [detail.id], { account_enabled: enable })
       setEnableOpen(false)
       if (!enable && disableRevoke) {
         try {
@@ -227,7 +238,8 @@ export function UserDrawer({
     setSaving(true)
     try {
       await api.deleteUser(orgId, detail.id)
-      showToast('已移入回收站', 'success')
+      markUsersDeleted(orgId, [detail.id])
+      showToast('已移入回收站（微软目录同步中，列表已即时更新）', 'success')
       setDeleteOpen(false)
       onChanged()
       onClose()

@@ -255,12 +255,14 @@ def serialize_task(task: BatchTask) -> Dict[str, Any]:
     eta_seconds: Optional[int] = None
     rate_per_min: Optional[float] = None
     if task.status == "running":
-        live_rate = task_engine.get_live_rate(task.id) if "task_engine" in globals() else None
-        if live_rate is not None and live_rate > 0:
-            rate_per_min = round(live_rate * 60, 1)
-            remaining = max(task.total_count - task.processed_count, 0)
-            if remaining > 0:
-                eta_seconds = int(remaining / live_rate)
+        has_live_run = "task_engine" in globals() and task_engine.is_running(task.id)
+        if has_live_run:
+            live_rate = task_engine.get_live_rate(task.id)
+            if live_rate is not None and live_rate > 0:
+                rate_per_min = round(live_rate * 60, 1)
+                remaining = max(task.total_count - task.processed_count, 0)
+                if remaining > 0:
+                    eta_seconds = int(remaining / live_rate)
         elif task.started_at and task.processed_count > 0:
             started = task.started_at
             if started.tzinfo is None:
@@ -593,6 +595,10 @@ class TaskEngine:
     def __init__(self) -> None:
         self._runs: Dict[int, TaskRunState] = {}
         self._lock = asyncio.Lock()
+
+    def is_running(self, task_id: int) -> bool:
+        state = self._runs.get(task_id)
+        return bool(state and state.async_task and not state.async_task.done())
 
     def get_live_rate(self, task_id: int) -> Optional[float]:
         state = self._runs.get(task_id)

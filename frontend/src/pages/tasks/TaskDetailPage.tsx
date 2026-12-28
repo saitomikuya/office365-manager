@@ -17,6 +17,7 @@ import { api, downloadFile } from '../../api/client'
 import type { BatchTaskDetail } from '../../api/types'
 import { ReviewDeletion } from '../../components/ReviewDeletion'
 import { useToast } from '../../components/Toast'
+import { markOrgSyncing } from '../../lib/optimistic'
 import { invalidate, useQuery } from '../../lib/query'
 import {
   Badge,
@@ -110,6 +111,9 @@ export function TaskDetailPage() {
       invalidate('tasks:')
       invalidate('dashboard:')
       if (task.org_id && task.status !== 'running') {
+        if (prev === 'running' && task.status === 'completed') {
+          markOrgSyncing(task.org_id, '批量任务已完成，微软目录索引同步中（约 5–30 秒）')
+        }
         for (const key of ['users', 'summary', 'meta', 'recycle']) invalidate(`${key}:${task.org_id}`)
       }
     }

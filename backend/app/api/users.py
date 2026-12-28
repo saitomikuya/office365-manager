@@ -11,12 +11,14 @@ from pydantic import BaseModel
 from app.core.security import check_password_complexity, get_client_ip, get_current_admin
 from app.services.audit_service import record_audit
 from app.services.cache import invalidate_org_cache
-from app.services.graph_client import GraphAPIError
+from app.services.graph_client import GraphAPIError, extract_batch_error_message, graph_client
 from app.services.org_service import get_org_credentials
 from app.services.user_service import (
+    assign_licenses_with_retry,
     batch_deleted_users_action,
     create_user,
     delete_user,
+    get_tenant_country_code,
     get_user_detail,
     list_deleted_users,
     list_protected_admin_principals,
@@ -182,32 +184,103 @@ async def quick_batch_users(
             raise HTTPException(409, "角色未核实，已停止删除。" + exc.message)
         if any(uid.lower() in checked[0] | checked[1] for uid in payload.user_ids):
             raise HTTPException(409, "所选用户包含管理员，请取消勾选后重试")
-    sem = asyncio.Semaphore(8)
+    results: List[Dict[str, Any]] = []
+    if payload.action in ("delete", "enable", "disable", "revoke_sessions"):
+        specs: List[Dict[str, Any]] = []
+        for idx, uid in enumerate(payload.user_ids):
+            if payload.action == "delete":
+                specs.append({"id": str(idx), "method": "DELETE", "url": f"/users/{uid}"})
+            elif payload.action == "enable":
+                specs.append({
+                    "id": str(idx),
+                    "method": "PATCH",
+                    "url": f"/users/{uid}",
+                    "headers": {"Content-Type": "application/json"},
+                    "body": {"accountEnabled": True},
+                })
+            elif payload.action == "disable":
+                specs.append({
+                    "id": str(idx),
+                    "method": "PATCH",
+                    "url": f"/users/{uid}",
+                    "headers": {"Content-Type": "application/json"},
+                    "body": {"accountEnabled": False},
+                })
+            elif payload.action == "revoke_sessions":
+                specs.append({"id": str(idx), "method": "POST", "url": f"/users/{uid}/revokeSignInSessions"})
 
-    async def _run_one(uid: str) -> Dict[str, Any]:
-        async with sem:
-            try:
-                if payload.action == "enable":
-                    await update_user(org_id, uid, account_enabled=True)
-                elif payload.action == "disable":
-                    await update_user(org_id, uid, account_enabled=False)
-                    if payload.revoke_sessions:
-                        await revoke_user_sessions(org_id, uid)
-                elif payload.action == "delete":
-                    await delete_user(org_id, uid, checked)
-                elif payload.action == "assign_licenses":
-                    await update_user_licenses(org_id, uid, add_sku_ids=payload.sku_ids)
-                elif payload.action == "remove_licenses":
-                    await update_user_licenses(org_id, uid, remove_sku_ids=payload.sku_ids)
-                elif payload.action == "revoke_sessions":
-                    await revoke_user_sessions(org_id, uid)
-                return {"id": uid, "success": True, "message": "成功"}
-            except GraphAPIError as exc:
-                return {"id": uid, "success": False, "message": exc.message}
-            except ValueError as exc:
-                return {"id": uid, "success": False, "message": str(exc)}
+        batch_res = await graph_client.batch_request(creds, specs, chunk_size=20, max_concurrency=3)
+        revoke_res: Dict[str, Any] = {}
+        if payload.action == "disable" and payload.revoke_sessions:
+            revoke_specs = [
+                {"id": str(idx), "method": "POST", "url": f"/users/{uid}/revokeSignInSessions"}
+                for idx, uid in enumerate(payload.user_ids)
+                if 200 <= batch_res.get(str(idx), (500, None))[0] < 300
+            ]
+            if revoke_specs:
+                revoke_res = await graph_client.batch_request(creds, revoke_specs, chunk_size=20, max_concurrency=3)
 
-    results = await asyncio.gather(*[_run_one(uid) for uid in payload.user_ids])
+        for idx, uid in enumerate(payload.user_ids):
+            status_code, body = batch_res.get(str(idx), (500, None))
+            if 200 <= status_code < 300:
+                if payload.action == "disable" and payload.revoke_sessions and str(idx) in revoke_res:
+                    r_code, r_body = revoke_res[str(idx)]
+                    if not (200 <= r_code < 300):
+                        results.append({
+                            "id": uid,
+                            "success": False,
+                            "message": "已禁用，但会话未撤销: " + extract_batch_error_message(r_code, r_body),
+                        })
+                        continue
+                results.append({"id": uid, "success": True, "message": "成功"})
+            else:
+                results.append({"id": uid, "success": False, "message": extract_batch_error_message(status_code, body)})
+    else:
+        # License actions reuse loaded credentials and invalidate cache once
+        sem = asyncio.Semaphore(12)
+        default_loc_cache: Optional[str] = None
+        loc_lock = asyncio.Lock()
+
+        async def _get_default_loc() -> str:
+            nonlocal default_loc_cache
+            if default_loc_cache is not None:
+                return default_loc_cache
+            async with loc_lock:
+                if default_loc_cache is None:
+                    default_loc_cache = await get_tenant_country_code(creds)
+                return default_loc_cache
+
+        async def _run_lic(uid: str) -> Dict[str, Any]:
+            async with sem:
+                try:
+                    to_add = [s for s in payload.sku_ids if s] if payload.action == "assign_licenses" else []
+                    to_rem = [s for s in payload.sku_ids if s] if payload.action == "remove_licenses" else []
+                    loc_patched = False
+                    if to_add:
+                        u_info = await graph_client.request(
+                            creds, "GET", f"/users/{uid}", params={"$select": "usageLocation"}
+                        )
+                        if isinstance(u_info, dict) and not u_info.get("usageLocation"):
+                            loc = await _get_default_loc()
+                            await graph_client.request(
+                                creds, "PATCH", f"/users/{uid}", json_body={"usageLocation": loc}
+                            )
+                            loc_patched = True
+                    await assign_licenses_with_retry(
+                        creds,
+                        uid,
+                        add_sku_ids=to_add,
+                        remove_sku_ids=to_rem,
+                        usage_location_just_set=loc_patched,
+                    )
+                    return {"id": uid, "success": True, "message": "成功"}
+                except GraphAPIError as exc:
+                    return {"id": uid, "success": False, "message": exc.message}
+                except ValueError as exc:
+                    return {"id": uid, "success": False, "message": str(exc)}
+
+        results = await asyncio.gather(*[_run_lic(uid) for uid in payload.user_ids])
+
     ok_count = sum(1 for r in results if r["success"])
     fail_count = len(results) - ok_count
     invalidate_org_cache(org_id)

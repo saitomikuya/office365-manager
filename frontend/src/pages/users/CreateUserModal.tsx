@@ -43,7 +43,13 @@ export function CreateUserModal({
   allRoles: RoleSummary[]
   ensureAllRoles: () => void
   onClose: () => void
-  onCreated: () => void
+  onCreated: (created?: {
+    id: string
+    user_principal_name: string
+    display_name: string
+    usage_location?: string
+    sku_ids: string[]
+  }) => void
 }) {
   const { showToast } = useToast()
   const [creating, setCreating] = useState(false)
@@ -111,8 +117,14 @@ export function CreateUserModal({
     setCreating(true)
     try {
       const res = await api.createUser(orgId, form)
-      showToast('已创建用户', 'success')
-      onCreated()
+      showToast('已创建用户（微软目录同步中，列表已即时显示）', 'success')
+      onCreated({
+        id: res.id,
+        user_principal_name: res.user_principal_name,
+        display_name: form.display_name.trim(),
+        usage_location: form.usage_location.trim().toUpperCase(),
+        sku_ids: [...form.sku_ids],
+      })
       setResult({ upn: res.user_principal_name, password: res.password, warnings: res.warnings || [] })
     } catch (err: any) {
       setFormError(err.message || '创建失败')

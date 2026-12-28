@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { MoreHorizontal, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react'
 import { api } from '../../api/client'
 import type { DeletedUser } from '../../api/types'
 import { useToast } from '../../components/Toast'
+import { markRecycleRemoved, reconcileDeletedUsers, useOrgOptimistic } from '../../lib/optimistic'
 import { invalidate, useQuery } from '../../lib/query'
 import {
   Badge,
@@ -39,16 +40,36 @@ export function DeletedUsers({
     (signal, refresh) => api.listDeletedUsers(orgId, signal, refresh),
     { staleTime: 30_000, keepPrevious: true },
   )
+  const optimistic = useOrgOptimistic(orgId)
+
+  useEffect(() => {
+    if (!loading) reconcileDeletedUsers(orgId, items)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, loading, orgId])
+
+  useEffect(() => {
+    if (!optimistic.isSyncing) return
+    const delays = [4_000, 10_000, 20_000, 35_000]
+    const timers = delays.map((ms) =>
+      window.setTimeout(() => {
+        if (!document.hidden) void refetch(true)
+      }, ms),
+    )
+    return () => timers.forEach((t) => window.clearTimeout(t))
+  }, [optimistic.isSyncing, refetch])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) return items
-    return items.filter(
-      (i) =>
+    return items.filter((i) => {
+      if (optimistic.removedDeletedIds.has(i.id)) return false
+      if (!q) return true
+      return (
         (i.display_name || '').toLowerCase().includes(q) ||
-        (i.user_principal_name || '').toLowerCase().includes(q),
-    )
-  }, [items, search])
+        (i.user_principal_name || '').toLowerCase().includes(q)
+      )
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, search, optimistic.version])
 
   const selected = filtered.filter(item => selection.includes(item.id)).map(item => item.id)
   const allChecked = filtered.length > 0 && filtered.every((i) => selected.includes(i.id))
@@ -69,10 +90,16 @@ export function DeletedUsers({
     try {
       if (ids.length === 1) {
         await api.restoreDeletedUser(orgId, ids[0])
-        showToast('已恢复用户', 'success')
+        markRecycleRemoved(orgId, ids, 'restore')
+        showToast('已恢复用户（微软目录同步中，列表已即时更新）', 'success')
       } else {
         const res = await api.batchDeletedUsers(orgId, ids, 'restore')
-        showToast(`恢复完成：成功 ${res.success}，失败 ${res.fail}`, res.fail > 0 ? 'warning' : 'success')
+        const okIds = (res.results || []).filter((r: any) => r.success).map((r: any) => String(r.id))
+        if (okIds.length) markRecycleRemoved(orgId, okIds, 'restore')
+        showToast(
+          `恢复完成：成功 ${res.success}，失败 ${res.fail}${okIds.length ? '（目录同步中）' : ''}`,
+          res.fail > 0 ? 'warning' : 'success',
+        )
       }
       setSelected([])
       invalidate(`users:${orgId}`)
@@ -91,10 +118,16 @@ export function DeletedUsers({
     try {
       if (confirmTarget.mode === 'single') {
         await api.permanentDeleteUser(orgId, confirmTarget.ids[0])
-        showToast('已永久清除', 'success')
+        markRecycleRemoved(orgId, confirmTarget.ids, 'purge')
+        showToast('已永久清除（回收站索引同步中，列表已即时更新）', 'success')
       } else {
         const res = await api.batchDeletedUsers(orgId, confirmTarget.ids, 'permanent_delete')
-        showToast(`清除完成：成功 ${res.success}，失败 ${res.fail}`, res.fail > 0 ? 'warning' : 'success')
+        const okIds = (res.results || []).filter((r: any) => r.success).map((r: any) => String(r.id))
+        if (okIds.length) markRecycleRemoved(orgId, okIds, 'purge')
+        showToast(
+          `清除完成：成功 ${res.success}，失败 ${res.fail}${okIds.length ? '（回收站索引同步中）' : ''}`,
+          res.fail > 0 ? 'warning' : 'success',
+        )
       }
       setConfirmTarget(null)
       setSelected([])
@@ -111,6 +144,22 @@ export function DeletedUsers({
     <div className={selected.length > 0 ? 'pb-24' : ''}>
       <Card padding={false} className="relative overflow-hidden">
         <InlineProgress active={fetching} />
+        {optimistic.isSyncing && (
+          <div className="px-3 sm:px-4 py-1.5 bg-blue-50/75 border-b border-blue-100 flex items-center justify-between gap-2 text-xs text-blue-700">
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0" />
+              <span className="truncate">{optimistic.syncMessage}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => refetch(true)}
+              disabled={fetching}
+              className="shrink-0 font-medium hover:underline cursor-pointer disabled:opacity-50"
+            >
+              立即刷新
+            </button>
+          </div>
+        )}
         <div className="p-3 sm:p-4 border-b border-slate-200/80 bg-surface flex items-center gap-2">
           <div className="relative flex-1 min-w-0 max-w-xs">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -328,6 +377,7 @@ export function DeletedUsers({
         title="彻底清除用户"
         danger
         loading={processing}
+        loadingMessage={`正在永久清除 ${confirmTarget?.ids.length || 0} 人（微软 Graph 并发批处理中）…`}
         confirmText="永久清除"
         requireText={confirmTarget ? orgName : undefined}
         requireCheckLabel="我确认永久删除，无法通过回收站恢复"

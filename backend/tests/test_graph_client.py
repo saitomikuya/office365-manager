@@ -122,3 +122,60 @@ async def test_full_pagination():
     items = await gc.get_all_pages(_creds(), "/users")
     assert [i["id"] for i in items] == ["1", "2", "3"]
     await gc.close()
+
+
+@pytest.mark.asyncio
+async def test_batch_request_chunking_retry_and_partial_failure():
+    batch_calls = []
+    seen_retry_id = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "oauth2/v2.0/token" in url:
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        if url.endswith("/$batch"):
+            payload = json.loads(request.content.decode())
+            reqs = payload["requests"]
+            batch_calls.append(len(reqs))
+            responses = []
+            for r in reqs:
+                rid = r["id"]
+                if rid == "3" and seen_retry_id["count"] == 0:
+                    seen_retry_id["count"] += 1
+                    responses.append({"id": rid, "status": 429, "headers": {"Retry-After": "0.05"}, "body": {"error": {"message": "throttled"}}})
+                elif rid == "5":
+                    responses.append({"id": rid, "status": 404, "body": {"error": {"message": "Not found"}}})
+                else:
+                    responses.append({"id": rid, "status": 204, "body": {}})
+            return httpx.Response(200, json={"responses": responses})
+        return httpx.Response(404)
+
+    gc = GraphClient(max_retries=2)
+    gc._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    specs = [{"id": str(i), "method": "DELETE", "url": f"/users/u{i}"} for i in range(25)]
+    res = await gc.batch_request(_creds(), specs, chunk_size=20, max_concurrency=2)
+
+    assert len(res) == 25
+    assert res["3"][0] == 204
+    assert res["5"][0] == 404
+    assert seen_retry_id["count"] == 1
+    assert 20 in batch_calls and 5 in batch_calls and 1 in batch_calls
+    await gc.close()
+
+
+@pytest.mark.asyncio
+async def test_batch_request_fallback_when_non_batch_mock(monkeypatch):
+    gc = GraphClient()
+    called = []
+
+    async def fake_req(creds, method, endpoint, **kwargs):
+        called.append((method, endpoint))
+        if endpoint == "/$batch":
+            return {}
+        return {"ok": True}
+
+    monkeypatch.setattr(gc, "request", fake_req)
+    res = await gc.batch_request(_creds(), [{"id": "0", "method": "DELETE", "url": "/users/a"}])
+    assert res["0"][0] == 200
+    assert ("DELETE", "/users/a") in called
+

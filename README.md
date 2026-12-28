@@ -1,8 +1,14 @@
 # Office365 Manager
 
-现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.2`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
+现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.3`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
 
 > 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
+
+## 2.6.3 更新
+
+- **批量操作提速（Graph JSON Batch）**：新增 `GraphClient.batch_request`（`POST /$batch`，每批最多 20 条、3 路并发、仅重试 `429` 子请求），大幅加速用户列表快捷批量删除/启用/禁用/撤销会话与回收站批量恢复/彻底清除，消除逐人重复读取数据库与重复清缓存。
+- **乐观更新与目录同步自动收敛 UX**：删除/创建/改状态/改许可/回收站操作成功后立即在前端更新列表与角标，并在「微软目录索引同步中」期间显示顶部轻提示与自动后台复核（4s/10s/20s/35s，收敛后自动收起）。
+- **长时间操作反馈与任务提示**：确认弹窗与批量许可弹窗在耗时 ≥ 1s 时显示已耗时秒数与实时提示；大批量删除新增「批量删除（后台任务）」快捷入口；修复历史任务重试刚启动时短暂回退旧 `started_at` 计算速率/ETA 的问题；补充密码重置权限不足的 Entra ID 目录角色指引。
 
 ## 2.6.2 更新
 
@@ -59,7 +65,7 @@ docker compose up -d
 ```
 
 默认镜像地址：
-- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.2`、`:2.6` 标签）
+- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.3`、`:2.6` 标签）
 - Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
 
 默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：

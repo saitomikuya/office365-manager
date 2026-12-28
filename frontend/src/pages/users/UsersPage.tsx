@@ -5,6 +5,7 @@ import { api } from '../../api/client'
 import type { DeletedUser, OrgMeta, RoleSummary, UserRow } from '../../api/types'
 import { useToast } from '../../components/Toast'
 import { useOrg } from '../../context/OrgContext'
+import { markUserCreated, useOrgOptimistic } from '../../lib/optimistic'
 import { invalidate, useQuery } from '../../lib/query'
 import { Button, Card, EmptyState, Notice, PageHeader, Tabs, TableSkeleton } from '../../ui'
 import { CreateUserModal } from './CreateUserModal'
@@ -65,6 +66,10 @@ function TenantUsers() {
     (signal, refresh) => api.listDeletedUsers(activeOrgId, signal, refresh),
     { staleTime: 60_000, keepPrevious: false },
   )
+  const optimistic = useOrgOptimistic(activeOrgId)
+  const adjustedDeletedCount = deletedList
+    ? Math.max(0, deletedList.filter((u) => !optimistic.removedDeletedIds.has(u.id)).length)
+    : undefined
 
   const verifiedDomains = (meta?.domains || []).filter((d) => d.is_verified !== false)
   const defaultDomain = verifiedDomains.find((d) => d.id === meta?.default_domain)?.id || verifiedDomains[0]?.id || ''
@@ -140,7 +145,7 @@ function TenantUsers() {
         onChange={setTab}
         items={[
           { key: 'active', label: '用户', count: totalUsers ?? undefined },
-          { key: 'deleted', label: '已删除', count: deletedList ? deletedList.length : undefined },
+          { key: 'deleted', label: '已删除', count: adjustedDeletedCount },
         ]}
       />
 
@@ -199,7 +204,25 @@ function TenantUsers() {
         allRoles={allRoles}
         ensureAllRoles={ensureAllRoles}
         onClose={() => setCreateOpen(false)}
-        onCreated={() => {
+        onCreated={(created) => {
+          if (created?.id) {
+            markUserCreated(activeOrgId, {
+              id: created.id,
+              display_name: created.display_name,
+              given_name: '',
+              surname: '',
+              user_principal_name: created.user_principal_name,
+              mail: created.user_principal_name,
+              account_enabled: true,
+              usage_location: created.usage_location || '',
+              created_at: new Date().toISOString(),
+              roles: [],
+              licenses: created.sku_ids.map((sid) => ({
+                sku_id: sid,
+                product_name: (meta?.skus || []).find((s) => s.sku_id === sid)?.product_name || sid,
+              })),
+            })
+          }
           invalidate(`users:${activeOrgId}`)
           invalidate(`meta:${activeOrgId}`)
           invalidate(`summary:${activeOrgId}`)

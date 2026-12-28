@@ -87,6 +87,23 @@ class GraphAPIError(Exception):
         self.raw_body = raw_body
 
 
+def extract_batch_error_message(status_code: int, body: Any) -> str:
+    """Extract a readable error message from a Graph /$batch sub-response."""
+    if status_code >= 500:
+        return "写入结果待核实，请先核对目录状态"
+    if isinstance(body, dict):
+        err_obj = body.get("error")
+        if isinstance(err_obj, dict):
+            msg = err_obj.get("message") or err_obj.get("code")
+            if msg:
+                return str(msg)
+        elif isinstance(err_obj, str) and err_obj.strip():
+            return err_obj.strip()
+    if isinstance(body, str) and body.strip():
+        return body.strip()[:300]
+    return f"HTTP {status_code}"
+
+
 class GraphClient:
     """Unified async Microsoft Graph API client supporting Global and China (21Vianet) clouds.
 
@@ -347,6 +364,104 @@ class GraphClient:
         if next_url:
             raise GraphAPIError("目录分页未完成，已中止操作。请缩小范围或联系管理员")
         return items
+
+    async def batch_request(
+        self,
+        creds: GraphCredentials,
+        requests_spec: List[Dict[str, Any]],
+        chunk_size: int = 20,
+        max_concurrency: int = 3,
+    ) -> Dict[str, Tuple[int, Any]]:
+        """Execute up to 20 Graph sub-requests per POST /$batch call with 429 retry."""
+        if not requests_spec:
+            return {}
+        chunk_size = max(1, min(int(chunk_size or 20), 20))
+        max_concurrency = max(1, min(int(max_concurrency or 3), 5))
+        chunks = [requests_spec[i : i + chunk_size] for i in range(0, len(requests_spec), chunk_size)]
+        sem = asyncio.Semaphore(max_concurrency)
+        results: Dict[str, Tuple[int, Any]] = {}
+
+        async def _fallback_individual(pending: List[Dict[str, Any]]) -> None:
+            for spec in pending:
+                sub_id = str(spec["id"])
+                try:
+                    body = await self.request(
+                        creds,
+                        spec["method"],
+                        spec["url"],
+                        json_body=spec.get("body"),
+                        extra_headers=spec.get("headers"),
+                    )
+                    results[sub_id] = (200, body)
+                except GraphAPIError as exc:
+                    results[sub_id] = (
+                        exc.status_code or 400,
+                        {"error": {"code": exc.error_code or "Error", "message": exc.message}},
+                    )
+
+        async def _run_chunk(chunk: List[Dict[str, Any]]) -> None:
+            async with sem:
+                pending = list(chunk)
+                max_batch_retries = 4
+                for attempt in range(max_batch_retries + 1):
+                    try:
+                        resp = await self.request(creds, "POST", "/$batch", json_body={"requests": pending})
+                    except GraphAPIError as exc:
+                        for spec in pending:
+                            results[str(spec["id"])] = (
+                                exc.status_code or 500,
+                                {"error": {"code": exc.error_code or "BatchError", "message": exc.message}},
+                            )
+                        return
+
+                    if not isinstance(resp, dict) or not isinstance(resp.get("responses"), list):
+                        await _fallback_individual(pending)
+                        return
+
+                    pending_by_id = {str(spec["id"]): spec for spec in pending}
+                    throttled: List[Dict[str, Any]] = []
+                    max_wait = 0.0
+
+                    for sub in resp["responses"]:
+                        if not isinstance(sub, dict):
+                            continue
+                        sub_id = str(sub.get("id", ""))
+                        status = int(sub.get("status") or 500)
+                        body = sub.get("body")
+                        if status == 429 and attempt < max_batch_retries and sub_id in pending_by_id:
+                            throttled.append(pending_by_id[sub_id])
+                            sub_headers = sub.get("headers") or {}
+                            retry_raw = None
+                            if isinstance(sub_headers, dict):
+                                for hk, hv in sub_headers.items():
+                                    if hk.lower() == "retry-after":
+                                        retry_raw = hv
+                                        break
+                            wait_s = min(2.0 ** attempt, 15.0) + random.uniform(0.1, 0.4)
+                            if retry_raw is not None:
+                                try:
+                                    wait_s = max(0.5, min(float(str(retry_raw).strip()), 30.0))
+                                except ValueError:
+                                    pass
+                            if wait_s > max_wait:
+                                max_wait = wait_s
+                        else:
+                            results[sub_id] = (status, body)
+
+                    # Mark any missing IDs as uncertain
+                    seen_ids = {str(sub.get("id", "")) for sub in resp["responses"] if isinstance(sub, dict)}
+                    for spec in pending:
+                        sid = str(spec["id"])
+                        if sid not in seen_ids:
+                            results[sid] = (500, {"error": {"code": "WriteUncertain", "message": "写入结果待核实，请先核对目录状态"}})
+
+                    if not throttled:
+                        return
+                    pending = throttled
+                    await asyncio.sleep(max_wait)
+
+        await asyncio.gather(*[_run_chunk(c) for c in chunks])
+        return results
 
 
 graph_client = GraphClient()

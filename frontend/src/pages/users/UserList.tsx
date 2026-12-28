@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ChevronLeft,
@@ -25,6 +25,13 @@ import type { BatchTaskType, DomainInfo, PaginatedResponse, RoleSummary, SkuInfo
 import { CollapsibleSection } from '../../components/CollapsibleSection'
 import { useToast } from '../../components/Toast'
 import { useDebouncedValue } from '../../lib/hooks'
+import {
+  applyPatchToUserRow,
+  markUsersDeleted,
+  markUsersPatched,
+  reconcileActiveUsers,
+  useOrgOptimistic,
+} from '../../lib/optimistic'
 import { invalidate, useQuery } from '../../lib/query'
 import {
   Badge,
@@ -100,6 +107,7 @@ export function UserList({
   const [selection, setSelectedIds] = useState<string[]>([])
   const [exporting, setExporting] = useState(false)
   const [batchRunning, setBatchRunning] = useState(false)
+  const [batchElapsed, setBatchElapsed] = useState(0)
 
   // Modals
   const [batchLicMode, setBatchLicMode] = useState<'assign_licenses' | 'remove_licenses' | null>(null)
@@ -153,13 +161,76 @@ export function UserList({
     { staleTime: 60_000, keepPrevious: true },
   )
 
-  const users = data?.items || []
-  const total = data?.total ?? 0
+  const optimistic = useOrgOptimistic(orgId)
+  const noFilters = !search && !roleFilter && !domainFilter && !statusFilter
+
+  const rawUsers = data?.items || []
+  const { users, total, hiddenCount, prependedIds } = useMemo(() => {
+    const serverIds = new Set(rawUsers.map((u) => u.id))
+    let hidden = 0
+    const next: UserRow[] = []
+    for (const u of rawUsers) {
+      if (optimistic.deletedIds.has(u.id)) {
+        hidden += 1
+        continue
+      }
+      const patch = optimistic.patchedUsers.get(u.id)
+      next.push(patch ? applyPatchToUserRow(u, patch) : u)
+    }
+    const prepended = new Set<string>()
+    if (page === 1 && noFilters && optimistic.createdUsers.size > 0) {
+      for (const [id, entry] of optimistic.createdUsers) {
+        if (!serverIds.has(id) && !optimistic.deletedIds.has(id)) {
+          next.unshift(entry.row)
+          prepended.add(id)
+        }
+      }
+    }
+    const baseTotal = data?.total ?? 0
+    return {
+      users: next,
+      total: Math.max(0, baseTotal - hidden + prepended.size),
+      hiddenCount: hidden,
+      prependedIds: prepended,
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawUsers, data?.total, optimistic.version, page, noFilters])
   const totalPages = Math.max(1, data?.total_pages ?? 1)
 
   useEffect(() => {
-    if (data) onTotalChange(data.total)
-  }, [data, onTotalChange])
+    if (!data) return
+    reconcileActiveUsers(orgId, rawUsers, {
+      fullPageWithoutFilters: page === 1 && noFilters,
+      hasNextPage: data.page < data.total_pages,
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, orgId, page, noFilters])
+
+  useEffect(() => {
+    if (data) onTotalChange(Math.max(0, data.total - hiddenCount + prependedIds.size))
+  }, [data, hiddenCount, prependedIds.size, onTotalChange])
+
+  // Gentle auto-convergence refetches while Microsoft Graph directory index settles
+  useEffect(() => {
+    if (!optimistic.isSyncing) return
+    const delays = [4_000, 10_000, 20_000, 35_000]
+    const timers = delays.map((ms) =>
+      window.setTimeout(() => {
+        if (!document.hidden) void refetch(true)
+      }, ms),
+    )
+    return () => timers.forEach((t) => window.clearTimeout(t))
+  }, [optimistic.isSyncing, refetch])
+
+  useEffect(() => {
+    if (!batchRunning) {
+      setBatchElapsed(0)
+      return
+    }
+    const startedAt = Date.now()
+    const timer = window.setInterval(() => setBatchElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000)
+    return () => window.clearInterval(timer)
+  }, [batchRunning])
 
   useEffect(() => {
     if (data && page > Math.max(1, data.total_pages)) setPage(Math.max(1, data.total_pages))
@@ -240,6 +311,23 @@ export function UserList({
         sku_ids: opts.skuIds || [],
         revoke_sessions: Boolean(opts.revoke),
       })
+      const okIds = (res.results || []).filter((r: any) => r.success).map((r: any) => String(r.id))
+      if (okIds.length > 0) {
+        if (action === 'delete') {
+          markUsersDeleted(orgId, okIds)
+        } else if (action === 'enable' || action === 'disable') {
+          markUsersPatched(orgId, okIds, { account_enabled: action === 'enable' })
+        } else if (action === 'assign_licenses' && opts.skuIds?.length) {
+          const addLicenses = opts.skuIds.map((sid) => ({
+            sku_id: sid,
+            product_name: skus.find((s) => s.sku_id === sid)?.product_name || sid,
+          }))
+          markUsersPatched(orgId, okIds, { addLicenses })
+        } else if (action === 'remove_licenses' && opts.skuIds?.length) {
+          markUsersPatched(orgId, okIds, { removeLicenseIds: opts.skuIds })
+        }
+      }
+
       setBatchLicMode(null)
       setBatchConfirm(null)
       setBatchSkuIds([])
@@ -263,6 +351,8 @@ export function UserList({
           revoke: opts.revoke,
           items,
         })
+      } else if (action === 'delete') {
+        showToast(`已删除 ${res.success} 人（微软目录索引同步中，列表已即时更新）`, 'success')
       } else {
         showToast(`已完成 ${res.success} 人`, 'success')
       }
@@ -278,6 +368,22 @@ export function UserList({
       {/* Unified Panel Card: Filter Bar + List/Table + Pagination */}
       <Card padding={false} className="relative overflow-hidden">
         <InlineProgress active={fetching} />
+        {optimistic.isSyncing && (
+          <div className="px-3 sm:px-4 py-1.5 bg-blue-50/75 border-b border-blue-100 flex items-center justify-between gap-2 text-xs text-blue-700">
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0" />
+              <span className="truncate">{optimistic.syncMessage}</span>
+            </span>
+            <button
+              type="button"
+              onClick={handleHardRefresh}
+              disabled={fetching}
+              className="shrink-0 font-medium hover:underline cursor-pointer disabled:opacity-50"
+            >
+              立即刷新
+            </button>
+          </div>
+        )}
 
         {/* Integrated Compact Filter Header */}
         <div className="p-3 sm:p-4 border-b border-slate-200/80 bg-surface">
@@ -565,6 +671,7 @@ export function UserList({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span className="text-sm font-semibold text-slate-900 truncate">{u.display_name}</span>
+                          {prependedIds.has(u.id) && <Badge tone="primary">同步中</Badge>}
                           {u.account_enabled ? (
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" title="已启用" />
                           ) : (
@@ -705,7 +812,10 @@ export function UserList({
                           <div className="flex items-center gap-2.5 min-w-0 max-w-[235px]">
                             <UserAvatar name={u.display_name} upn={u.user_principal_name} />
                             <div className="min-w-0 leading-tight">
-                              <div className="text-sm font-semibold text-slate-900 truncate">{u.display_name}</div>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-sm font-semibold text-slate-900 truncate">{u.display_name}</span>
+                                {prependedIds.has(u.id) && <Badge tone="primary">同步中</Badge>}
+                              </div>
                               <div className="inline-flex items-center gap-1 max-w-full mt-0.5">
                                 <span className="font-mono text-[12.5px] text-slate-500 truncate">
                                   {u.user_principal_name}
@@ -988,6 +1098,14 @@ export function UserList({
               divider: true,
               onClick: () => sendToTask('batch_license'),
             },
+            {
+              label: '批量删除（后台任务）…',
+              hint: '大批量删除可异步追踪进度与日志',
+              icon: <Trash2 className="w-4 h-4" />,
+              danger: true,
+              disabled: hasProtected,
+              onClick: () => sendToTask('batch_delete'),
+            },
           ]}
         />
       </SelectionBar>
@@ -1061,6 +1179,15 @@ export function UserList({
                   </div>
                 </CollapsibleSection>
               )}
+              {batchRunning && batchElapsed >= 1 && (
+                <div className="flex items-center gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-600">
+                  <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse shrink-0" />
+                  <span>
+                    正在批量更新许可证，请稍候…
+                    <span className="tabular-nums text-slate-400 ml-1">（已耗时 {batchElapsed} 秒）</span>
+                  </span>
+                </div>
+              )}
             </div>
           )
         })()}
@@ -1078,6 +1205,11 @@ export function UserList({
         }
         danger={batchConfirm?.action !== 'enable'}
         loading={batchRunning}
+        loadingMessage={
+          batchConfirm?.action === 'delete'
+            ? `正在批量提交删除 ${batchConfirm.ids.length} 人（微软 Graph 并发批处理中）…`
+            : `正在批量处理 ${batchConfirm?.ids.length || 0} 人，请稍候…`
+        }
         confirmText={
           batchConfirm?.action === 'enable' ? '确认启用' : batchConfirm?.action === 'disable'
             ? '确认禁用'
@@ -1109,7 +1241,14 @@ export function UserList({
                 </div>
               ))}
             </div>
-            {batchConfirm?.action === 'delete' && <div className="text-xs">将移入回收站，30 天内可恢复。</div>}
+            {batchConfirm?.action === 'delete' && (
+              <div className="text-xs space-y-1">
+                <div>将移入回收站，30 天内可恢复。删除后微软目录索引需约 5–30 秒同步，页面将即时更新并自动核对。</div>
+                {batchConfirm.ids.length >= 20 && (
+                  <div className="text-rose-700">提示：人数较多时也可通过底部「更多 → 批量删除（后台任务）」异步执行。</div>
+                )}
+              </div>
+            )}
           </div>
         }
         onCancel={() => setBatchConfirm(null)}

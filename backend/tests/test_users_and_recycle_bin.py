@@ -219,3 +219,49 @@ def test_create_user_and_license_retries_and_role_fast_fail(auth_client, create_
     assert len(errs) == 1
     assert len(role_calls) == 1
 
+
+def test_quick_batch_and_recycle_batch_use_graph_batch(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()
+    batch_payloads = []
+
+    async def fake_batch(creds, specs, chunk_size=20, max_concurrency=3):
+        batch_payloads.append([(s["method"], s["url"]) for s in specs])
+        return {
+            str(s["id"]): (
+                (404, {"error": {"message": "missing"}}) if s["url"].endswith("u-miss") else (204, {})
+            )
+            for s in specs
+        }
+
+    async def fake_pages(creds, endpoint, *args, **kwargs):
+        return []
+
+    monkeypatch.setattr(graph_client, "batch_request", fake_batch)
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_pages)
+
+    # Delete batch
+    r_del = auth_client.post(
+        f"/api/orgs/{org['id']}/users/quick-batch",
+        json={"user_ids": ["u1", "u-miss"], "action": "delete"},
+    )
+    assert r_del.status_code == 200
+    assert r_del.json()["success"] == 1 and r_del.json()["fail"] == 1
+
+    # Disable + revoke only runs revoke for succeeded IDs
+    r_dis = auth_client.post(
+        f"/api/orgs/{org['id']}/users/quick-batch",
+        json={"user_ids": ["u1", "u-miss"], "action": "disable", "revoke_sessions": True},
+    )
+    assert r_dis.status_code == 200
+    assert r_dis.json()["success"] == 1 and r_dis.json()["fail"] == 1
+    assert batch_payloads[-1] == [("POST", "/users/u1/revokeSignInSessions")]
+
+    # Recycle bin permanent_delete batch
+    r_rb = auth_client.post(
+        f"/api/orgs/{org['id']}/deleted-users/batch",
+        json={"user_ids": ["d1", "u-miss"], "action": "permanent_delete"},
+    )
+    assert r_rb.status_code == 200
+    assert r_rb.json()["success"] == 1 and r_rb.json()["fail"] == 1
+
+

@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from app.core.security import generate_strong_password
 from app.db.database import db_session
 from app.services.cache import get_or_load_async, invalidate_org_cache, org_cache
-from app.services.graph_client import GraphAPIError, GraphCredentials, graph_client
+from app.services.graph_client import GraphAPIError, GraphCredentials, extract_batch_error_message, graph_client
 from app.services.org_service import get_org_credentials, get_org_domains
 from app.services.sku_service import get_sku_map
 
@@ -1055,20 +1055,28 @@ async def batch_deleted_users_action(
 ) -> Dict[str, Any]:
     if action not in ("restore", "permanent_delete"):
         raise ValueError("action 仅支持 restore 或 permanent_delete")
-    sem = asyncio.Semaphore(8)
+    clean_ids = [uid for uid in user_ids if uid]
+    if not clean_ids:
+        return {"total": 0, "success": 0, "fail": 0, "results": []}
 
-    async def _run(uid: str) -> Dict[str, Any]:
-        async with sem:
-            try:
-                if action == "restore":
-                    await restore_deleted_user(org_id, uid)
-                else:
-                    await permanent_delete_user(org_id, uid)
-                return {"id": uid, "success": True, "message": "操作成功"}
-            except GraphAPIError as exc:
-                return {"id": uid, "success": False, "message": exc.message}
+    creds, _ = get_org_credentials(org_id)
+    specs = [
+        {
+            "id": str(idx),
+            "method": "POST" if action == "restore" else "DELETE",
+            "url": f"/directory/deletedItems/{uid}/restore" if action == "restore" else f"/directory/deletedItems/{uid}",
+        }
+        for idx, uid in enumerate(clean_ids)
+    ]
+    batch_res = await graph_client.batch_request(creds, specs, chunk_size=20, max_concurrency=3)
+    results: List[Dict[str, Any]] = []
+    for idx, uid in enumerate(clean_ids):
+        status_code, body = batch_res.get(str(idx), (500, None))
+        if 200 <= status_code < 300:
+            results.append({"id": uid, "success": True, "message": "操作成功"})
+        else:
+            results.append({"id": uid, "success": False, "message": extract_batch_error_message(status_code, body)})
 
-    results = await asyncio.gather(*[_run(uid) for uid in user_ids if uid])
     ok = sum(1 for r in results if r["success"])
     fail = len(results) - ok
     invalidate_org_cache(org_id)

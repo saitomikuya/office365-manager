@@ -215,6 +215,7 @@ export function ConfirmDialog({
   cancelText = '取消',
   danger = false,
   loading = false,
+  loadingMessage,
   requireText,
   requireCheckLabel,
   extra,
@@ -228,6 +229,7 @@ export function ConfirmDialog({
   cancelText?: string
   danger?: boolean
   loading?: boolean
+  loadingMessage?: string
   requireText?: string
   requireCheckLabel?: string
   extra?: React.ReactNode
@@ -236,6 +238,7 @@ export function ConfirmDialog({
 }) {
   const [typed, setTyped] = useState('')
   const [checked, setChecked] = useState(false)
+  const [elapsed, setElapsed] = useState(0)
 
   useEffect(() => {
     if (open) {
@@ -243,6 +246,18 @@ export function ConfirmDialog({
       setChecked(false)
     }
   }, [open, requireText, requireCheckLabel])
+
+  useEffect(() => {
+    if (!loading || !open) {
+      setElapsed(0)
+      return
+    }
+    const startedAt = Date.now()
+    const timer = window.setInterval(() => {
+      setElapsed(Math.floor((Date.now() - startedAt) / 1000))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [loading, open])
 
   const textOk = !requireText || typed.trim() === requireText
   const checkOk = !requireCheckLabel || checked
@@ -307,6 +322,16 @@ export function ConfirmDialog({
               className="font-mono"
             />
           </Field>
+        )}
+
+        {loading && elapsed >= 1 && (
+          <div className="flex items-center gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-600">
+            <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse shrink-0" />
+            <span>
+              {loadingMessage || '正在与 Microsoft 365 同步处理，请稍候…'}
+              <span className="tabular-nums text-slate-400 ml-1">（已耗时 {elapsed} 秒）</span>
+            </span>
+          </div>
         )}
       </div>
     </Modal>
