@@ -31,10 +31,38 @@ def test_org_crud_no_secret_leak(auth_client, create_sample_org):
     assert tpl.status_code == 200
     assert "cloud_env" in tpl.text
 
-    exp = auth_client.get("/api/orgs/export")
+    # Full migration backup export (CSV & JSON) includes client_secret and can be re-imported cleanly
+    exp = auth_client.get("/api/orgs/export?fmt=csv")
     assert exp.status_code == 200
-    assert "super-secret-value-xyz" not in exp.text
+    assert "organizations_backup.csv" in exp.headers.get("content-disposition", "")
+    assert "super-secret-value-xyz" in exp.text
     assert "Contoso China" in exp.text
+
+    exp_json = auth_client.get("/api/orgs/export?fmt=json")
+    assert exp_json.status_code == 200
+    assert "organizations_backup.json" in exp_json.headers.get("content-disposition", "")
+    exported_items = exp_json.json()
+    assert exported_items[0]["client_secret"] == "super-secret-value-xyz"
+    assert exported_items[0]["name"] == "Contoso China"
+
+    # Regular list endpoint still never exposes client_secret
+    listed = auth_client.get("/api/orgs").json()
+    assert "client_secret" not in listed[0]
+
+    # Delete and restore losslessly from exported CSV backup
+    del_resp = auth_client.delete(f"/api/orgs/{org['id']}")
+    assert del_resp.status_code == 200
+
+    restored = auth_client.post(
+        "/api/orgs/import",
+        files={"file": ("organizations_backup.csv", io.BytesIO(exp.content), "text/csv")},
+    )
+    assert restored.status_code == 200
+    assert restored.json()["added"] == 1
+    with db_session() as db:
+        row = db.query(Organization).filter_by(name="Contoso China").first()
+        assert row is not None
+        assert cipher.decrypt(row.client_secret_enc) == "super-secret-value-xyz"
 
     # CSV import
     csv_data = (
@@ -44,10 +72,6 @@ def test_org_crud_no_secret_leak(auth_client, create_sample_org):
     imp = auth_client.post("/api/orgs/import", files={"file": ("orgs.csv", io.BytesIO(csv_data), "text/csv")})
     assert imp.status_code == 200
     assert imp.json()["added"] == 1
-
-    # Delete
-    del_resp = auth_client.delete(f"/api/orgs/{org['id']}")
-    assert del_resp.status_code == 200
 
 
 def test_org_test_and_summary_alerts(auth_client, create_sample_org, monkeypatch):

@@ -16,6 +16,7 @@ from app.services.org_service import (
     create_organization,
     delete_organization,
     export_orgs_csv,
+    export_orgs_json,
     get_org_domains,
     get_org_skus,
     get_tenant_summary,
@@ -108,12 +109,35 @@ def download_template(admin: str = Depends(get_current_admin)) -> Response:
 
 
 @router.get("/export")
-def export_orgs(admin: str = Depends(get_current_admin), db: Session = Depends(get_db)) -> Response:
+def export_orgs(
+    request: Request,
+    fmt: str = "csv",
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Response:
+    fmt_clean = (fmt or "csv").strip().lower()
+    if fmt_clean not in ("csv", "json"):
+        raise HTTPException(status_code=400, detail="导出格式仅支持 csv 或 json")
+    record_audit(
+        "organization",
+        "导出组织迁移备份",
+        actor=admin,
+        detail=f"格式 {fmt_clean.upper()}",
+        ip_address=get_client_ip(request),
+        db=db,
+    )
+    if fmt_clean == "json":
+        json_text = export_orgs_json(db)
+        return Response(
+            content=json_text.encode("utf-8"),
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=organizations_backup.json"},
+        )
     csv_text = export_orgs_csv(db)
     return Response(
         content=csv_text.encode("utf-8"),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename=organizations_export.csv"},
+        headers={"Content-Disposition": "attachment; filename=organizations_backup.csv"},
     )
 
 

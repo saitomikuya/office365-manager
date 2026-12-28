@@ -1,8 +1,12 @@
 # Office365 Manager
 
-现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.0`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
+现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.1`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
 
 > 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
+
+## 2.6.1 更新
+
+- **组织完整迁移备份导出**：组织管理「导入 / 导出」支持导出含完整 `client_secret` 的 **CSV** 与 **JSON** 备份（表头与导入格式 100% 对齐，可直接一键导入还原迁移，全程写入审计日志）。常规列表接口依然绝不回显密钥。
 
 ## 2.6.0 更新
 
@@ -13,7 +17,7 @@
 
 ## 核心功能
 
-- **双云多租户托管**：同时支持 **国际版 (Global)** 与 **世纪互联 (21Vianet)**；`client_secret` Fernet 加密落盘，前端永不回显明文；一键并发检测全部租户 API 连通性、延迟与状态预警。
+- **双云多租户托管**：同时支持 **国际版 (Global)** 与 **世纪互联 (21Vianet)**；`client_secret` Fernet 加密落盘，常规页面永不回显明文；支持 CSV / JSON 批量导入与完整迁移备份导出（含审计记录）；一键并发检测全部租户 API 连通性、延迟与状态预警。
 - **精细化用户与目录管理**：全局组织切换器、按显示名/UPN/邮箱/域名/目录角色/启用状态筛选、列表多选快捷批量操作（启用/禁用并踢下线/撤销会话/分配或回收许可/删除/Excel & CSV 导出）、单用户详情抽屉与 **30 天回收站**（支持批量恢复与彻底清除）。
 - **异步批量任务引擎（6 类）**：规则批量创建、CSV 导入创建（在线校验预览）、批量删除用户（全分页扫描目录角色防误删管理员、白名单与二次核对）、批量重置密码、批量分配/回收许可、批量启用/禁用。支持暂停、继续、终止、服务重启断点续跑与失败原因归类统计。
 - **敏感凭据保护**：常规导出不含密码，需要导出账号密码时需进入任务详情验证管理员密码后领取（支持 TXT 自定义分隔符 / CSV / Excel / 剪贴板），全程记录审计日志。
@@ -49,7 +53,7 @@ docker compose up -d
 ```
 
 默认镜像地址：
-- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.0`、`:2.6` 标签）
+- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.1`、`:2.6` 标签）
 - Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
 
 默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：

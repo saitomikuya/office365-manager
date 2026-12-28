@@ -416,14 +416,32 @@ def import_orgs_file(db: Session, raw_bytes: bytes, filename: str = "") -> Dict[
 
 
 def export_orgs_csv(db: Session) -> str:
-    """Export organizations without client_secret."""
+    """Export full organization credentials as CSV compatible with one-click migration import."""
     orgs = db.scalars(select(Organization).order_by(Organization.name.asc())).all()
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["name", "cloud_env", "tenant_id", "client_id", "api_status", "api_latency_ms", "notes"])
+    writer.writerow(["name", "cloud_env", "client_id", "tenant_id", "client_secret", "notes"])
     for o in orgs:
-        writer.writerow([o.name, o.cloud_env, o.tenant_id, o.client_id, o.api_status, o.api_latency_ms or "", o.notes or ""])
+        secret = cipher.decrypt(o.client_secret_enc) if o.client_secret_enc else ""
+        writer.writerow([o.name, o.cloud_env, o.client_id, o.tenant_id, secret, o.notes or ""])
     return "\ufeff" + buf.getvalue()
+
+
+def export_orgs_json(db: Session) -> str:
+    """Export full organization credentials as a JSON array compatible with import."""
+    orgs = db.scalars(select(Organization).order_by(Organization.name.asc())).all()
+    payload = [
+        {
+            "name": o.name,
+            "cloud_env": o.cloud_env,
+            "client_id": o.client_id,
+            "tenant_id": o.tenant_id,
+            "client_secret": cipher.decrypt(o.client_secret_enc) if o.client_secret_enc else "",
+            "notes": o.notes or "",
+        }
+        for o in orgs
+    ]
+    return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
 def _parse_iso_dt(val: Optional[str]) -> Optional[datetime]:

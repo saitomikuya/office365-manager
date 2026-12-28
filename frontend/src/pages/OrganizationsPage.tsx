@@ -414,12 +414,23 @@ export function OrganizationsPage() {
                     ),
                 },
                 {
-                  label: '脱敏导出 CSV',
+                  label: '导出 CSV 备份',
+                  hint: '含完整密钥，可直接导入迁移',
                   icon: <Download className="w-4 h-4" />,
                   divider: true,
                   disabled: orgs.length === 0,
                   onClick: () =>
-                    downloadFile('/api/orgs/export', 'organizations_export.csv').catch((e) =>
+                    downloadFile('/api/orgs/export?fmt=csv', 'organizations_backup.csv').catch((e) =>
+                      showToast(e.message, 'error'),
+                    ),
+                },
+                {
+                  label: '导出 JSON 备份',
+                  hint: '含完整密钥，可直接导入迁移',
+                  icon: <Download className="w-4 h-4" />,
+                  disabled: orgs.length === 0,
+                  onClick: () =>
+                    downloadFile('/api/orgs/export?fmt=json', 'organizations_backup.json').catch((e) =>
                       showToast(e.message, 'error'),
                     ),
                 },

@@ -391,7 +391,7 @@ export function Layout() {
                 },
               },
               {
-                label: `版本 v${user?.version || '2.6.0'}`,
+                label: `版本 v${user?.version || '2.6.1'}`,
                 disabled: true,
                 divider: true,
               },
