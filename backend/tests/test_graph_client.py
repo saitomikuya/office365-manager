@@ -1,0 +1,124 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from app.services.graph_client import (
+    GraphAPIError,
+    GraphClient,
+    GraphCredentials,
+    normalize_error_message,
+)
+
+
+def _creds(cloud_env: str = "global", org_id: str = "org-1") -> GraphCredentials:
+    return GraphCredentials(
+        org_id=org_id,
+        cloud_env=cloud_env,
+        tenant_id="11111111-1111-1111-1111-111111111111",
+        client_id="22222222-2222-2222-2222-222222222222",
+        client_secret="secret",
+    )
+
+
+def test_error_normalization():
+    raw1 = "Token acquisition failed Trace ID: 11111111-2222-3333-4444-555555555555 Timestamp: 2026-12-28T01:02:03Z"
+    raw2 = "Token acquisition failed Trace ID: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee Timestamp: 2026-12-28T09:08:07Z"
+    assert normalize_error_message(raw1) == normalize_error_message(raw2)
+    assert "11111111" not in normalize_error_message(raw1)
+
+    raw_json = 'Insufficient privileges {"error":{"code":"Authorization_RequestDenied"}}'
+    assert normalize_error_message(raw_json) == "Insufficient privileges"
+
+
+@pytest.mark.asyncio
+async def test_dual_cloud_routing_and_token_cache():
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        if "oauth2/v2.0/token" in str(request.url):
+            return httpx.Response(200, json={"access_token": "tok-" + request.url.host, "expires_in": 3600})
+        return httpx.Response(200, json={"value": [{"id": "ok"}]})
+
+    gc = GraphClient(max_retries=2)
+    gc._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    # Global cloud concurrent calls share single token request
+    g_creds = _creds("global", "g1")
+    await asyncio.gather(
+        gc.request(g_creds, "GET", "/users"),
+        gc.request(g_creds, "GET", "/subscribedSkus"),
+        gc.request(g_creds, "GET", "/domains"),
+    )
+    g_token_calls = [u for _, u in calls if "login.microsoftonline.com" in u]
+    assert len(g_token_calls) == 1
+    assert any("graph.microsoft.com/v1.0/users" in u for _, u in calls)
+
+    # China (21Vianet) cloud routes to chinacloudapi.cn endpoints
+    c_creds = _creds("china", "c1")
+    await gc.request(c_creds, "GET", "/domains")
+    assert any("login.chinacloudapi.cn" in u for _, u in calls)
+    assert any("microsoftgraph.chinacloudapi.cn/v1.0/domains" in u for _, u in calls)
+
+    await gc.close()
+
+
+@pytest.mark.asyncio
+async def test_429_retry_and_401_refresh():
+    state = {"token_seq": 0, "sku_attempts": 0, "user_attempts": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "oauth2/v2.0/token" in url:
+            state["token_seq"] += 1
+            return httpx.Response(200, json={"access_token": f"tok-{state['token_seq']}", "expires_in": 3600})
+        if url.endswith("/subscribedSkus"):
+            state["sku_attempts"] += 1
+            if state["sku_attempts"] == 1:
+                return httpx.Response(429, headers={"Retry-After": "0.05"}, json={"error": {"message": "throttled"}})
+            return httpx.Response(200, json={"value": []})
+        if url.endswith("/users"):
+            state["user_attempts"] += 1
+            if state["user_attempts"] == 1:
+                return httpx.Response(401, json={"error": {"message": "expired"}})
+            return httpx.Response(200, json={"value": [{"id": "u1"}]})
+        return httpx.Response(404)
+
+    gc = GraphClient(max_retries=3)
+    gc._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    creds = _creds()
+
+    await gc.request(creds, "GET", "/subscribedSkus")
+    assert state["sku_attempts"] == 2
+
+    res = await gc.request(creds, "GET", "/users")
+    assert state["user_attempts"] == 2
+    assert state["token_seq"] == 2
+    assert res["value"][0]["id"] == "u1"
+
+    await gc.close()
+
+
+@pytest.mark.asyncio
+async def test_full_pagination():
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "oauth2/v2.0/token" in url:
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        if "page=2" in url:
+            return httpx.Response(200, json={"value": [{"id": "3"}]})
+        return httpx.Response(
+            200,
+            json={
+                "value": [{"id": "1"}, {"id": "2"}],
+                "@odata.nextLink": "https://graph.microsoft.com/v1.0/users?page=2",
+            },
+        )
+
+    gc = GraphClient()
+    gc._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    items = await gc.get_all_pages(_creds(), "/users")
+    assert [i["id"] for i in items] == ["1", "2", "3"]
+    await gc.close()

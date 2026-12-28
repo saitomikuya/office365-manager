@@ -1,0 +1,355 @@
+import asyncio
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.security import get_client_ip, get_current_admin
+from app.db.database import get_db
+from app.db.models import Organization
+from app.services.audit_service import record_audit
+from app.services.graph_client import GraphAPIError
+from app.services.org_service import (
+    create_organization,
+    delete_organization,
+    export_orgs_csv,
+    get_org_domains,
+    get_org_skus,
+    get_tenant_summary,
+    import_orgs_file,
+    org_csv_template,
+    serialize_org,
+    test_all_organizations,
+    test_credentials,
+    test_organization,
+    update_organization,
+)
+from app.services.org_service import get_org_credentials
+from app.services.user_service import list_activated_roles, list_directory_roles
+
+router = APIRouter(prefix="/api/orgs", tags=["组织管理"])
+
+
+class OrgCreateRequest(BaseModel):
+    name: str
+    cloud_env: str = "global"
+    tenant_id: str
+    client_id: str
+    client_secret: str
+    notes: str = ""
+
+
+class OrgUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    cloud_env: Optional[str] = None
+    tenant_id: Optional[str] = None
+    client_id: Optional[str] = None
+    client_secret: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class TestCredentialsRequest(BaseModel):
+    cloud_env: str = "global"
+    tenant_id: str
+    client_id: str
+    client_secret: Optional[str] = None
+    org_id: Optional[str] = None
+
+
+@router.get("")
+def list_orgs(admin: str = Depends(get_current_admin), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
+    orgs = db.scalars(select(Organization).order_by(Organization.name.asc())).all()
+    return [serialize_org(o) for o in orgs]
+
+
+@router.post("")
+def create_org(
+    payload: OrgCreateRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        org = create_organization(
+            db,
+            name=payload.name,
+            cloud_env=payload.cloud_env,
+            tenant_id=payload.tenant_id,
+            client_id=payload.client_id,
+            client_secret=payload.client_secret,
+            notes=payload.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    record_audit(
+        "organization",
+        "新增组织",
+        actor=admin,
+        org_id=org.id,
+        org_name=org.name,
+        detail=f"cloud_env={org.cloud_env}",
+        ip_address=get_client_ip(request),
+        db=db,
+    )
+    return serialize_org(org)
+
+
+@router.get("/template")
+def download_template(admin: str = Depends(get_current_admin)) -> Response:
+    return Response(
+        content=org_csv_template().encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=organizations_template.csv"},
+    )
+
+
+@router.get("/export")
+def export_orgs(admin: str = Depends(get_current_admin), db: Session = Depends(get_db)) -> Response:
+    csv_text = export_orgs_csv(db)
+    return Response(
+        content=csv_text.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=organizations_export.csv"},
+    )
+
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+@router.post("/import")
+async def import_orgs(
+    request: Request,
+    file: UploadFile = File(...),
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="上传文件大小不能超过 10 MB")
+    try:
+        result = import_orgs_file(db, raw, file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    record_audit(
+        "organization",
+        "批量导入组织 (CSV/JSON)",
+        actor=admin,
+        detail=f"成功 {result['added']} 个，错误 {len(result['errors'])} 条",
+        ip_address=get_client_ip(request),
+        db=db,
+    )
+    return result
+
+
+@router.post("/test-credentials")
+async def test_org_credentials(
+    payload: TestCredentialsRequest,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        return await test_credentials(
+            cloud_env=payload.cloud_env,
+            tenant_id=payload.tenant_id,
+            client_id=payload.client_id,
+            client_secret=payload.client_secret,
+            org_id=payload.org_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/test-all")
+async def test_all(request: Request, admin: str = Depends(get_current_admin)) -> Dict[str, Any]:
+    res = await test_all_organizations()
+    record_audit(
+        "organization",
+        "批量检测全部组织 API",
+        actor=admin,
+        detail=f"共 {res['total']} 个，可用 {res['ok']}，异常 {res['error']}",
+        ip_address=get_client_ip(request),
+    )
+    return res
+
+
+@router.put("/{org_id}")
+def edit_org(
+    org_id: str,
+    payload: OrgUpdateRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        org = update_organization(
+            db,
+            org_id,
+            name=payload.name,
+            cloud_env=payload.cloud_env,
+            tenant_id=payload.tenant_id,
+            client_id=payload.client_id,
+            client_secret=payload.client_secret,
+            notes=payload.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    record_audit(
+        "organization",
+        "更新组织配置",
+        actor=admin,
+        org_id=org.id,
+        org_name=org.name,
+        ip_address=get_client_ip(request),
+        db=db,
+    )
+    return serialize_org(org)
+
+
+@router.delete("/{org_id}")
+def remove_org(
+    org_id: str,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        name = delete_organization(db, org_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    if not name:
+        raise HTTPException(status_code=404, detail="组织不存在")
+    record_audit(
+        "organization",
+        "删除组织",
+        actor=admin,
+        org_id=org_id,
+        org_name=name,
+        ip_address=get_client_ip(request),
+        db=db,
+    )
+    return {"ok": True}
+
+
+@router.post("/{org_id}/test")
+async def test_one(org_id: str, request: Request, admin: str = Depends(get_current_admin)) -> Dict[str, Any]:
+    try:
+        res = await test_organization(org_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    record_audit(
+        "organization",
+        "检测组织 API 连通性",
+        status="success" if res["api_status"] == "ok" else "failed",
+        actor=admin,
+        org_id=org_id,
+        org_name=res["name"],
+        detail=res.get("api_last_error") or f"延迟 {res.get('api_latency_ms')} ms",
+        ip_address=get_client_ip(request),
+    )
+    return res
+
+
+@router.get("/{org_id}/meta")
+async def org_meta(
+    org_id: str,
+    refresh: bool = False,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        get_org_credentials(org_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    async def _run(coro):
+        try:
+            return await coro, None
+        except GraphAPIError as exc:
+            return None, exc.message
+        except Exception as exc:
+            return None, str(exc)
+
+    (dom_res, dom_err), (sku_res, sku_err), (role_res, role_err) = await asyncio.gather(
+        _run(get_org_domains(org_id, force_refresh=refresh)),
+        _run(get_org_skus(org_id, force_refresh=refresh)),
+        _run(list_activated_roles(org_id, force_refresh=refresh)),
+    )
+    errors: Dict[str, str] = {}
+    if dom_err:
+        errors["domains"] = dom_err
+    if sku_err:
+        errors["skus"] = sku_err
+    if role_err:
+        errors["roles"] = role_err
+
+    return {
+        "domains": (dom_res or {}).get("domains", []),
+        "default_domain": (dom_res or {}).get("default_domain"),
+        "skus": sku_res or [],
+        "roles": role_res or [],
+        "errors": errors,
+    }
+
+
+@router.get("/{org_id}/summary")
+async def org_summary(
+    org_id: str,
+    refresh: bool = False,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        return await get_tenant_summary(org_id, force_refresh=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=502, detail=exc.message)
+
+
+@router.get("/{org_id}/domains")
+async def org_domains(
+    org_id: str,
+    refresh: bool = False,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        return await get_org_domains(org_id, force_refresh=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=502, detail=exc.message)
+
+
+@router.get("/{org_id}/skus")
+async def org_skus(
+    org_id: str,
+    refresh: bool = False,
+    admin: str = Depends(get_current_admin),
+) -> List[Dict[str, Any]]:
+    try:
+        return await get_org_skus(org_id, force_refresh=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=502, detail=exc.message)
+
+
+@router.get("/{org_id}/roles")
+async def org_roles(
+    org_id: str,
+    activated_only: bool = False,
+    refresh: bool = False,
+    admin: str = Depends(get_current_admin),
+) -> List[Dict[str, Any]]:
+    try:
+        if activated_only:
+            return await list_activated_roles(org_id, force_refresh=refresh)
+        return await list_directory_roles(org_id, force_refresh=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=502, detail=exc.message)

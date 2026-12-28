@@ -1,0 +1,25 @@
+services:
+  office365-manager:
+    image: ${O365_IMAGE:-ghcr.io/saitomikuya/office365-manager:latest}
+    # 如需本地源码构建，取消下方注释：
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
+    container_name: office365-manager
+    restart: unless-stopped
+    ports:
+      # 默认仅绑定本机回环地址，推荐配合 Caddy / Nginx HTTPS 反向代理对外访问
+      - "${PORT_BIND:-127.0.0.1:5000}:5000"
+    environment:
+      - PORT=5000
+      - DATA_DIR=/data
+      - TZ=Asia/Shanghai
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin}
+      # 启用 HTTPS 反向代理时建议取消注释以下两项：
+      # - COOKIE_SECURE=true
+      # - FORWARDED_ALLOW_IPS=127.0.0.1,172.16.0.0/12
+      # 强烈建议生产环境设置固定加密主密钥（留空则自动生成并持久化至 /data/.master.key）
+      # - ENCRYPTION_KEY=your-strong-random-passphrase-or-fernet-key
+    volumes:
+      - ./data:/data

@@ -1,0 +1,239 @@
+import React, { useCallback, useEffect, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Building2, Plus, Upload } from 'lucide-react'
+import { api } from '../../api/client'
+import type { DeletedUser, OrgMeta, RoleSummary, UserRow } from '../../api/types'
+import { useToast } from '../../components/Toast'
+import { useOrg } from '../../context/OrgContext'
+import { invalidate, useQuery } from '../../lib/query'
+import { Button, Card, EmptyState, Notice, PageHeader, Tabs, TableSkeleton } from '../../ui'
+import { CreateUserModal } from './CreateUserModal'
+import { DeletedUsers } from './DeletedUsers'
+import { ResetPasswordDialog } from './ResetPasswordDialog'
+import { UserDrawer } from './UserDrawer'
+import { UserList } from './UserList'
+
+export function UsersPage() {
+  const { activeOrgId, loading, error } = useOrg()
+  if (!activeOrgId && loading) return <TableSkeleton rows={6} cols={4} />
+  if (!activeOrgId && error) return null
+  // A different tenant must never inherit the previous selection, forms or dialogs.
+  return <TenantUsers key={activeOrgId} />
+}
+
+function TenantUsers() {
+  const { activeOrgId, activeOrg } = useOrg()
+  const { showToast } = useToast()
+  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  const activeTab: 'active' | 'deleted' = searchParams.get('tab') === 'deleted' ? 'deleted' : 'active'
+  const setTab = (next: 'active' | 'deleted') => {
+    setSearchParams(next === 'deleted' ? { tab: 'deleted' } : {}, { replace: true })
+  }
+
+  const [totalUsers, setTotalUsers] = useState<number | null>(null)
+  const [allRoles, setAllRoles] = useState<RoleSummary[]>([])
+  const [createOpen, setCreateOpen] = useState(false)
+  const [drawerUserId, setDrawerUserId] = useState<string | null>(null)
+  const [drawerSeed, setDrawerSeed] = useState<UserRow | null>(null)
+  const [recycleEnabled, setRecycleEnabled] = useState(false)
+  const [resetTarget, setResetTarget] = useState<{ id: string; display_name: string; user_principal_name: string } | null>(
+    null,
+  )
+
+  const { data: meta, error: metaError, loading: metaLoading, refetch: refetchMeta } = useQuery<OrgMeta>(
+    activeOrgId ? `meta:${activeOrgId}` : null,
+    (_, refresh) => api.getOrgMeta(activeOrgId, refresh),
+    { staleTime: 120_000, keepPrevious: false },
+  )
+
+  // Delay recycle bin count fetch so active users & meta load without Graph contention
+  useEffect(() => {
+    if (activeTab === 'deleted') {
+      setRecycleEnabled(true)
+      return
+    }
+    setRecycleEnabled(false)
+    if (!activeOrgId) return
+    const timer = window.setTimeout(() => setRecycleEnabled(true), 1500)
+    return () => window.clearTimeout(timer)
+  }, [activeOrgId, activeTab])
+
+  const { data: deletedList } = useQuery<DeletedUser[]>(
+    activeOrgId && (activeTab === 'deleted' || recycleEnabled) ? `recycle:${activeOrgId}` : null,
+    (signal, refresh) => api.listDeletedUsers(activeOrgId, signal, refresh),
+    { staleTime: 60_000, keepPrevious: false },
+  )
+
+  const verifiedDomains = (meta?.domains || []).filter((d) => d.is_verified !== false)
+  const defaultDomain = verifiedDomains.find((d) => d.id === meta?.default_domain)?.id || verifiedDomains[0]?.id || ''
+
+  useEffect(() => {
+    if (searchParams.get('new') !== '1' || !activeOrgId || metaLoading) return
+    setSearchParams({}, { replace: true })
+    if (defaultDomain) setCreateOpen(true)
+    else showToast('暂时无法创建用户，请检查组织的已验证域名。', 'warning')
+  }, [searchParams, activeOrgId, setSearchParams, metaLoading, defaultDomain, showToast])
+
+  const ensureAllRoles = useCallback(async () => {
+    if (!activeOrgId || allRoles.length > 0) return
+    try {
+      const roles = await api.getOrgRoles(activeOrgId, false, false)
+      setAllRoles(roles)
+    } catch {
+      showToast('角色列表读取失败', 'warning')
+    }
+  }, [activeOrgId, allRoles.length, showToast])
+
+  if (!activeOrgId) {
+    return (
+      <div className="space-y-5 animate-fade-in">
+        <PageHeader title="用户" />
+        <Card>
+          <EmptyState
+            icon={<Building2 className="w-5 h-5" />}
+            title="先接入一个组织"
+            description="连接 Microsoft 365 后即可管理用户与许可。"
+            actions={
+              <>
+                <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => navigate('/orgs?add=1')}>
+                  新增组织
+                </Button>
+                <Button variant="secondary" icon={<Upload className="w-4 h-4" />} onClick={() => navigate('/orgs?import=1')}>
+                  导入配置
+                </Button>
+              </>
+            }
+          />
+        </Card>
+      </div>
+    )
+  }
+
+  const metaErrNames = [
+    meta?.errors?.domains ? '域名' : '',
+    meta?.errors?.skus ? '许可' : '',
+    meta?.errors?.roles ? '角色' : '',
+  ].filter(Boolean)
+
+  return (
+    <div className="space-y-5 animate-fade-in">
+      <PageHeader title="用户管理" actions={
+        activeTab === 'active' && (
+          <Button
+            size="sm"
+            variant="primary"
+            className="shrink-0"
+            loading={metaLoading}
+            disabled={!defaultDomain}
+            title={!defaultDomain ? '等待已验证域名' : undefined}
+            icon={<Plus className="w-3.5 h-3.5" />}
+            onClick={() => setCreateOpen(true)}
+          >
+            {metaLoading ? '读取域名' : '新建用户'}
+          </Button>
+        )
+      } />
+      <Tabs
+        value={activeTab}
+        onChange={setTab}
+        items={[
+          { key: 'active', label: '用户', count: totalUsers ?? undefined },
+          { key: 'deleted', label: '已删除', count: deletedList ? deletedList.length : undefined },
+        ]}
+      />
+
+
+      {(metaError || metaErrNames.length > 0 || (!metaLoading && !defaultDomain)) && (
+        <Notice
+          tone="warning"
+          action={
+            <Button
+              size="xs"
+              variant="secondary"
+              onClick={() => {
+                void refetchMeta(true)
+              }}
+            >
+              重新读取
+            </Button>
+          }
+        >
+          {metaError || (metaErrNames.length ? metaErrNames.join('、') + '暂不可用。' : '没有已验证的域名，暂时无法创建用户。')}
+        </Notice>
+      )}
+
+      {activeTab === 'active' ? (
+        <UserList
+          orgId={activeOrgId}
+          orgName={activeOrg?.name || ''}
+          activatedRoles={meta?.roles || []}
+          allRoles={allRoles}
+          ensureAllRoles={ensureAllRoles}
+          skus={meta?.skus || []}
+          verifiedDomains={verifiedDomains}
+          hasDefaultDomain={Boolean(defaultDomain)}
+          onTotalChange={setTotalUsers}
+          onMetaRefresh={() => {
+            void refetchMeta(true)
+          }}
+          onOpenUser={(u) => {
+            setDrawerSeed(u)
+            setDrawerUserId(u.id)
+          }}
+          onResetPassword={(u) => setResetTarget(u)}
+          onOpenCreate={() => setCreateOpen(true)}
+        />
+      ) : (
+        <DeletedUsers orgId={activeOrgId} orgName={activeOrg?.name || ''} />
+      )}
+
+      {createOpen && <CreateUserModal
+        orgName={activeOrg?.name || ''}
+        open={createOpen}
+        orgId={activeOrgId}
+        domains={verifiedDomains}
+        defaultDomain={defaultDomain}
+        skus={meta?.skus || []}
+        allRoles={allRoles}
+        ensureAllRoles={ensureAllRoles}
+        onClose={() => setCreateOpen(false)}
+        onCreated={() => {
+          invalidate(`users:${activeOrgId}`)
+          invalidate(`meta:${activeOrgId}`)
+          invalidate(`summary:${activeOrgId}`)
+        }}
+      />}
+
+      {drawerUserId && <UserDrawer
+        key={drawerUserId}
+        open={Boolean(drawerUserId)}
+        orgId={activeOrgId}
+        userId={drawerUserId}
+        initialUser={drawerSeed}
+        skus={meta?.skus || []}
+        allRoles={allRoles}
+        ensureAllRoles={ensureAllRoles}
+        onClose={() => {
+          setDrawerUserId(null)
+          setDrawerSeed(null)
+        }}
+        onChanged={() => {
+          invalidate(`users:${activeOrgId}`)
+          invalidate(`recycle:${activeOrgId}`)
+          invalidate(`meta:${activeOrgId}`)
+          invalidate(`summary:${activeOrgId}`)
+        }}
+        onResetPassword={(u) => setResetTarget(u)}
+      />}
+
+      {resetTarget && <ResetPasswordDialog
+        open={Boolean(resetTarget)}
+        orgId={activeOrgId}
+        user={resetTarget}
+        onClose={() => setResetTarget(null)}
+      />}
+    </div>
+  )
+}

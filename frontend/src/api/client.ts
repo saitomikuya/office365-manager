@@ -1,0 +1,406 @@
+import { friendlyError } from '../utils/errors'
+import type {
+  AuditLogItem,
+  AuthUser,
+  BatchTask,
+  BatchTaskDetail,
+  CsvPreviewResult,
+  DashboardData,
+  DeletedUser,
+  DomainInfo,
+  Organization,
+  OrgMeta,
+  PaginatedResponse,
+  RoleSummary,
+  SkuInfo,
+  SkuMappingItem,
+  TenantSummary,
+  TestCredentialsResult,
+  UserDetail,
+  UserRow,
+} from './types'
+
+let inflightCount = 0
+const inflightListeners = new Set<(count: number) => void>()
+
+export function subscribeInflight(listener: (count: number) => void): () => void {
+  inflightListeners.add(listener)
+  listener(inflightCount)
+  return () => {
+    inflightListeners.delete(listener)
+  }
+}
+
+function trackInflight(delta: 1 | -1) {
+  inflightCount = Math.max(0, inflightCount + delta)
+  inflightListeners.forEach((fn) => fn(inflightCount))
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+let onUnauthorized: (() => void) | null = null
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(options.headers as Record<string, string> | undefined),
+  }
+  if (options.body && !(options.body instanceof FormData) && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json'
+  }
+
+  let resp: Response
+  trackInflight(1)
+  try {
+    resp = await fetch(path, {
+      credentials: 'include',
+      ...options,
+      headers,
+    })
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw err
+    throw new ApiError(0, friendlyError(err?.message || 'NetworkError'))
+  } finally {
+    trackInflight(-1)
+  }
+
+  if (resp.status === 401 && !path.includes('/api/auth/login')) {
+    onUnauthorized?.()
+    throw new ApiError(401, '未登录或会话已过期，请重新登录')
+  }
+
+  if (!resp.ok) {
+    let msg = resp.status >= 500 ? '服务暂时无法响应，请稍后重试' : '请求未完成，请检查输入'
+    const raw = await resp.text()
+    try {
+      const data = JSON.parse(raw)
+      const detail = data.detail ?? data.message
+      if (typeof detail === 'string') msg = detail
+      if (Array.isArray(detail)) msg = '部分字段格式不正确，请检查后重新提交'
+    } catch {
+      if (raw && !raw.includes('<') && raw.length < 100 && resp.status < 500) msg = raw
+    }
+    throw new ApiError(resp.status, friendlyError(msg))
+  }
+
+  if (resp.status === 204) return {} as T
+  return resp.json() as Promise<T>
+}
+
+export async function downloadFile(path: string, fallbackName: string, extra: RequestInit = {}) {
+  trackInflight(1)
+  let resp: Response
+  try {
+    resp = await fetch(path, { credentials: 'include', ...extra })
+  } finally {
+    trackInflight(-1)
+  }
+  if (resp.status === 401) {
+    onUnauthorized?.()
+    throw new ApiError(401, '未登录或会话已过期')
+  }
+  if (!resp.ok) {
+    let msg = '下载失败'
+    try {
+      const data = await resp.json()
+      msg = data.detail || msg
+    } catch {
+      // ignore
+    }
+    throw new ApiError(resp.status, friendlyError(msg))
+  }
+  const blob = await resp.blob()
+  const disposition = resp.headers.get('Content-Disposition') || ''
+  let filename = fallbackName
+  const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)
+  if (utf8Match && utf8Match[1]) {
+    try {
+      filename = decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ''))
+    } catch {
+      filename = utf8Match[1].trim().replace(/^"|"$/g, '')
+    }
+  } else {
+    const match = disposition.match(/filename="?([^";]+)"?/i)
+    if (match && match[1]) filename = match[1]
+  }
+
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+export const api = {
+  // Auth
+  login: (username: string, password: string) =>
+    request<AuthUser>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  me: () => request<AuthUser>('/api/auth/me'),
+  changePassword: (current_password: string, new_password: string, confirm_password: string) =>
+    request<{ ok: boolean; is_default_password: boolean }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password, confirm_password }),
+    }),
+
+  // Dashboard
+  dashboard: (signal?: AbortSignal) => request<DashboardData>('/api/dashboard', { signal }),
+
+  // Organizations
+  listOrgs: () => request<Organization[]>('/api/orgs'),
+  createOrg: (body: {
+    name: string
+    cloud_env: 'global' | 'china'
+    tenant_id: string
+    client_id: string
+    client_secret: string
+    notes?: string
+  }) => request<Organization>('/api/orgs', { method: 'POST', body: JSON.stringify(body) }),
+  updateOrg: (
+    orgId: string,
+    body: {
+      name?: string
+      cloud_env?: 'global' | 'china'
+      tenant_id?: string
+      client_id?: string
+      client_secret?: string
+      notes?: string
+    },
+  ) => request<Organization>(`/api/orgs/${orgId}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteOrg: (orgId: string) => request<{ ok: boolean }>(`/api/orgs/${orgId}`, { method: 'DELETE' }),
+  testOrg: (orgId: string) => request<Organization>(`/api/orgs/${orgId}/test`, { method: 'POST' }),
+  testAllOrgs: () =>
+    request<{ total: number; ok: number; error: number; results: Organization[] }>('/api/orgs/test-all', {
+      method: 'POST',
+    }),
+  importOrgs: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<{ added: number; errors: string[] }>('/api/orgs/import', { method: 'POST', body: fd })
+  },
+  getOrgSummary: (orgId: string, refresh = false) =>
+    request<TenantSummary>(`/api/orgs/${orgId}/summary${refresh ? '?refresh=true' : ''}`),
+  getOrgDomains: (orgId: string, refresh = false) =>
+    request<{ domains: DomainInfo[]; default_domain: string | null }>(
+      `/api/orgs/${orgId}/domains${refresh ? '?refresh=true' : ''}`,
+    ),
+  getOrgSkus: (orgId: string, refresh = false) =>
+    request<SkuInfo[]>(`/api/orgs/${orgId}/skus${refresh ? '?refresh=true' : ''}`),
+  getOrgRoles: (orgId: string, activatedOnly = false, refresh = false) => {
+    const qs = new URLSearchParams({ activated_only: String(activatedOnly) })
+    if (refresh) qs.set('refresh', 'true')
+    return request<RoleSummary[]>(`/api/orgs/${orgId}/roles?${qs.toString()}`)
+  },
+  getOrgMeta: async (orgId: string, refresh = false): Promise<OrgMeta> => {
+    try {
+      return await request<OrgMeta>(`/api/orgs/${orgId}/meta${refresh ? '?refresh=true' : ''}`)
+    } catch (err: any) {
+      if (err instanceof ApiError && err.status === 404) {
+        // Fallback for older backends during local proxy debugging
+        const [dom, sku, role] = await Promise.allSettled([
+          api.getOrgDomains(orgId, refresh),
+          api.getOrgSkus(orgId, refresh),
+          api.getOrgRoles(orgId, true, refresh),
+        ])
+        const errors: OrgMeta['errors'] = {}
+        if (dom.status === 'rejected') errors.domains = dom.reason?.message || '域名读取失败'
+        if (sku.status === 'rejected') errors.skus = sku.reason?.message || '许可读取失败'
+        if (role.status === 'rejected') errors.roles = role.reason?.message || '角色读取失败'
+        return {
+          domains: dom.status === 'fulfilled' ? dom.value.domains : [],
+          default_domain: dom.status === 'fulfilled' ? dom.value.default_domain : null,
+          skus: sku.status === 'fulfilled' ? sku.value : [],
+          roles: role.status === 'fulfilled' ? role.value : [],
+          errors,
+        }
+      }
+      throw err
+    }
+  },
+  testCredentials: (body: {
+    cloud_env: 'global' | 'china'
+    tenant_id: string
+    client_id: string
+    client_secret?: string
+    org_id?: string
+  }) =>
+    request<TestCredentialsResult>('/api/orgs/test-credentials', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // Users
+  listUsers: (
+    orgId: string,
+    params: {
+      search?: string
+      role_id?: string
+      domain?: string
+      account_enabled?: string
+      page?: number
+      page_size?: number
+      refresh?: boolean
+    },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams()
+    if (params.search) qs.set('search', params.search)
+    if (params.role_id) qs.set('role_id', params.role_id)
+    if (params.domain) qs.set('domain', params.domain)
+    if (params.account_enabled === 'true' || params.account_enabled === 'false') {
+      qs.set('account_enabled', params.account_enabled)
+    }
+    if (params.refresh) qs.set('refresh', 'true')
+    qs.set('page', String(params.page || 1))
+    qs.set('page_size', String(params.page_size || 50))
+    return request<PaginatedResponse<UserRow>>(`/api/orgs/${orgId}/users?${qs.toString()}`, { signal })
+  },
+  createUser: (orgId: string, body: Record<string, any>) =>
+    request<{ id: string; user_principal_name: string; password: string; warnings: string[] }>(
+      `/api/orgs/${orgId}/users`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  getUserDetail: (orgId: string, userId: string) => request<UserDetail>(`/api/orgs/${orgId}/users/${userId}`),
+  updateUser: (orgId: string, userId: string, body: Record<string, any>) =>
+    request<{ updated: boolean }>(`/api/orgs/${orgId}/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  updateUserLicenses: (orgId: string, userId: string, target_sku_ids: string[]) =>
+    request<{ added: string[]; removed: string[] }>(`/api/orgs/${orgId}/users/${userId}/licenses`, {
+      method: 'PUT',
+      body: JSON.stringify({ target_sku_ids }),
+    }),
+  updateUserRoles: (orgId: string, userId: string, role_definition_ids: string[]) =>
+    request<{ added: string[]; removed: string[] }>(`/api/orgs/${orgId}/users/${userId}/roles`, {
+      method: 'PUT',
+      body: JSON.stringify({ role_definition_ids }),
+    }),
+  revokeUserSessions: (orgId: string, userId: string) =>
+    request<{ revoked: boolean }>(`/api/orgs/${orgId}/users/${userId}/revoke-sessions`, { method: 'POST' }),
+  deleteUser: (orgId: string, userId: string) =>
+    request<{ deleted: boolean }>(`/api/orgs/${orgId}/users/${userId}`, { method: 'DELETE' }),
+  quickBatchUsers: (
+    orgId: string,
+    body: { user_ids: string[]; action: string; sku_ids?: string[]; revoke_sessions?: boolean },
+  ) =>
+    request<{ total: number; success: number; fail: number; results: any[] }>(
+      `/api/orgs/${orgId}/users/quick-batch`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  // Recycle Bin
+  listDeletedUsers: (orgId: string, signal?: AbortSignal, refresh = false) =>
+    request<DeletedUser[]>(`/api/orgs/${orgId}/deleted-users${refresh ? '?refresh=true' : ''}`, { signal }),
+  restoreDeletedUser: (orgId: string, userId: string) =>
+    request<{ restored: boolean }>(`/api/orgs/${orgId}/deleted-users/${userId}/restore`, { method: 'POST' }),
+  permanentDeleteUser: (orgId: string, userId: string) =>
+    request<{ deleted: boolean }>(`/api/orgs/${orgId}/deleted-users/${userId}`, { method: 'DELETE' }),
+  batchDeletedUsers: (orgId: string, user_ids: string[], action: 'restore' | 'permanent_delete') =>
+    request<{ total: number; success: number; fail: number }>(`/api/orgs/${orgId}/deleted-users/batch`, {
+      method: 'POST',
+      body: JSON.stringify({ user_ids, action }),
+    }),
+
+  // Tasks
+  listTasks: (
+    params: { page: number; org_id?: string; status?: string; task_type?: string; search?: string },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams()
+    if (params?.org_id) qs.set('org_id', params.org_id)
+    if (params?.status) qs.set('status', params.status)
+    qs.set('page', String(params.page))
+    qs.set('limit', '25')
+    if (params?.task_type) qs.set('task_type', params.task_type)
+    if (params?.search) qs.set('search', params.search)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return request<PaginatedResponse<BatchTask>>(`/api/tasks${suffix}`, { signal })
+  },
+  getDeletionTargets: (id: number, retry: boolean, signal: AbortSignal) =>
+    request<string[]>('/api/tasks/' + id + '/deletion-targets?retry=' + retry, { signal }),
+  getTaskDetail: (taskId: number, signal?: AbortSignal, failedOnly = false) =>
+    request<BatchTaskDetail>(`/api/tasks/${taskId}?failed_only=${failedOnly}`, { signal }),
+  createTask: (body: Record<string, any>) =>
+    request<BatchTask>('/api/tasks', { method: 'POST', body: JSON.stringify(body) }),
+  updateTask: (taskId: number, body: Record<string, any>) =>
+    request<BatchTask>(`/api/tasks/${taskId}`, { method: 'PUT', body: JSON.stringify(body) }),
+  startTask: (taskId: number) => request<{ ok: boolean }>(`/api/tasks/${taskId}/start`, { method: 'POST' }),
+  pauseTask: (taskId: number) => request<{ ok: boolean }>(`/api/tasks/${taskId}/pause`, { method: 'POST' }),
+  resumeTask: (taskId: number) => request<{ ok: boolean }>(`/api/tasks/${taskId}/resume`, { method: 'POST' }),
+  cancelTask: (taskId: number) => request<{ ok: boolean }>(`/api/tasks/${taskId}/cancel`, { method: 'POST' }),
+  retryFailedTask: (taskId: number) =>
+    request<{ ok: boolean; retried: number }>(`/api/tasks/${taskId}/retry-failed`, { method: 'POST' }),
+  deleteTask: (taskId: number) => request<{ ok: boolean }>(`/api/tasks/${taskId}`, { method: 'DELETE' }),
+  previewCsv: (file: File, defaultDomain: string, defaultSkuIds: string[]) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('default_domain', defaultDomain)
+    fd.append('default_sku_ids', defaultSkuIds.join(','))
+    return request<CsvPreviewResult>('/api/tasks/preview-csv', { method: 'POST', body: fd })
+  },
+  previewDelete: (org_id: string, exclude_upns: string[], upn_text?: string) =>
+    request<{
+      review_token: string
+      count: number
+      sample: { id: string; display_name: string; user_principal_name: string }[]
+    }>('/api/tasks/preview-delete', { method: 'POST', body: JSON.stringify({ org_id, exclude_upns, upn_text }) }),
+
+  // Settings, SKUs, Audit
+  getSettings: () => request<Record<string, string>>('/api/settings'),
+  updateSettings: (settings: Record<string, string>) =>
+    request<Record<string, string>>('/api/settings', { method: 'PUT', body: JSON.stringify({ settings }) }),
+  listSkuMappings: (
+    params: { search?: string; custom_only?: boolean; page?: number; page_size?: number },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams()
+    if (params.search) qs.set('search', params.search)
+    if (params.custom_only) qs.set('custom_only', 'true')
+    qs.set('page', String(params.page || 1))
+    qs.set('page_size', String(params.page_size || 50))
+    return request<PaginatedResponse<SkuMappingItem>>(`/api/skus?${qs.toString()}`, { signal })
+  },
+  saveSkuMapping: (sku_part_number: string, product_name: string) =>
+    request<SkuMappingItem>('/api/skus', {
+      method: 'POST',
+      body: JSON.stringify({ sku_part_number, product_name }),
+    }),
+  deleteSkuMapping: (sku_part_number: string) =>
+    request<{ ok: boolean; action?: string }>(`/api/skus/${encodeURIComponent(sku_part_number)}`, { method: 'DELETE' }),
+  importSkuMappings: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<{ added: number; updated: number; skipped: number }>('/api/skus/import', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  listAuditLogs: (
+    params: { category?: string; org_id?: string; status?: string; search?: string; page?: number },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams()
+    if (params.category) qs.set('category', params.category)
+    if (params.org_id) qs.set('org_id', params.org_id)
+    if (params.status) qs.set('status', params.status)
+    if (params.search) qs.set('search', params.search)
+    qs.set('page', String(params.page || 1))
+    qs.set('page_size', '50')
+    return request<PaginatedResponse<AuditLogItem>>(`/api/audit-logs?${qs.toString()}`, { signal })
+  },
+}

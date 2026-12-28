@@ -1,0 +1,100 @@
+import json
+from typing import Dict
+
+from sqlalchemy import func, select, text
+
+from app.config import settings
+from app.core.security import hash_password
+from app.db import database
+from app.db.models import AdminUser, BatchTask, SkuMapping, SystemSetting, utcnow
+
+DEFAULT_SETTINGS: Dict[str, str] = {
+    "license_low_threshold": "5",
+    "license_low_percent": "10",
+    "license_expiry_warning_days": "30",
+    "default_concurrency": "8",
+    "timezone": settings.timezone,
+}
+
+
+def init_db() -> None:
+    """Initialize SQLite schema, seed defaults, and recover interrupted tasks."""
+    database.configure_database()
+    database.Base.metadata.create_all(bind=database.engine)
+
+    # Ensure composite indexes exist on pre-existing databases
+    with database.engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_task_items_task_status_seq "
+                "ON batch_task_items (task_id, status, seq)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_task_items_task_status_processed "
+                "ON batch_task_items (task_id, status, processed_at)"
+            )
+        )
+
+    with database.db_session() as db:
+        # Ensure master key is initialized
+        settings.get_encryption_key()
+
+        # 1. Seed default admin user if table is empty
+        admin_count = db.scalar(select(func.count(AdminUser.id))) or 0
+        if admin_count == 0:
+            is_default = settings.admin_password == "admin"
+            db.add(
+                AdminUser(
+                    username=settings.admin_username,
+                    password_hash=hash_password(settings.admin_password),
+                    is_default_password=is_default,
+                    updated_at=utcnow(),
+                )
+            )
+
+        # 2. Seed or refresh built-in SKU product mappings from JSON (preserve custom overrides)
+        sku_count = db.scalar(select(func.count(SkuMapping.sku_part_number))) or 0
+        if settings.seed_sku_path.exists():
+            try:
+                raw_data = json.loads(settings.seed_sku_path.read_text(encoding="utf-8"))
+                if isinstance(raw_data, dict):
+                    now = utcnow()
+                    if sku_count == 0:
+                        objects = [
+                            SkuMapping(
+                                sku_part_number=str(k).strip(),
+                                product_name=str(v).strip(),
+                                is_custom=False,
+                                updated_at=now,
+                            )
+                            for k, v in raw_data.items()
+                            if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+                        ]
+                        db.bulk_save_objects(objects)
+                    else:
+                        existing_builtins = db.scalars(
+                            select(SkuMapping).where(SkuMapping.is_custom.is_(False))
+                        ).all()
+                        for row in existing_builtins:
+                            seed_val = raw_data.get(row.sku_part_number)
+                            if isinstance(seed_val, str) and seed_val.strip() and row.product_name != seed_val.strip():
+                                row.product_name = seed_val.strip()
+                                row.updated_at = now
+            except Exception as exc:
+                print(f"[init_db] Failed to seed SKU mappings: {exc}")
+
+        # 3. Seed default system settings keys if missing
+        existing_keys = set(db.scalars(select(SystemSetting.key)).all())
+        now = utcnow()
+        for key, value in DEFAULT_SETTINGS.items():
+            if key not in existing_keys:
+                db.add(SystemSetting(key=key, value=value, updated_at=now))
+
+        # 4. Restart recovery: mark any previously running tasks as paused so they can resume
+        running_tasks = db.scalars(select(BatchTask).where(BatchTask.status == "running")).all()
+        for task in running_tasks:
+            task.status = "paused"
+            task.last_error = "服务重启中断，可点击继续从断点恢复"
+            task.updated_at = now

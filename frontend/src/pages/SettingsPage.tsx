@@ -1,0 +1,1057 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { ChevronLeft, ChevronRight, Download, Eye, EyeOff, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
+import { api, downloadFile } from '../api/client'
+import type { AuditLogItem, SkuMappingItem } from '../api/types'
+import { useToast } from '../components/Toast'
+import { useAuth } from '../context/AuthContext'
+import { useOrg } from '../context/OrgContext'
+import { useDebouncedValue } from '../lib/hooks'
+import { invalidate, setQueryData, useQuery } from '../lib/query'
+import {
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  ConfirmDialog,
+  EmptyState,
+  Field,
+  IconButton,
+  InlineProgress,
+  Input,
+  Modal,
+  Notice,
+  PageHeader,
+  Select,
+  TableSkeleton,
+  Tabs,
+} from '../ui'
+import {
+  AUDIT_CATEGORY_LABELS,
+  AUDIT_STATUS_LABELS,
+  formatDateTime,
+  getPasswordStrength,
+  setDefaultTimeZone,
+} from '../utils/format'
+
+type TabKey = 'general' | 'security' | 'audit' | 'advanced'
+
+const COMMON_TIMEZONES = [
+  'Asia/Shanghai',
+  'Asia/Hong_Kong',
+  'Asia/Taipei',
+  'Asia/Tokyo',
+  'Asia/Singapore',
+  'UTC',
+  'Europe/London',
+  'America/New_York',
+  'America/Los_Angeles',
+]
+
+function normalizeTab(raw: string | null): TabKey {
+  if (raw === 'security' || raw === 'audit' || raw === 'general' || raw === 'advanced') return raw
+  if (raw === 'alerts') return 'general'
+  if (raw === 'skus') return 'advanced'
+  return 'general'
+}
+
+export function SettingsPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const { logout, refreshMe, user } = useAuth()
+  const { orgs } = useOrg()
+  const { showToast } = useToast()
+
+  const tab = normalizeTab(searchParams.get('tab'))
+  const [pendingTab, setPendingTab] = useState<TabKey | null>(null)
+
+  // General settings
+  const { data: remoteSettings, error: settingsQueryError, refetch: refetchSettings } = useQuery<Record<string, string>>(
+    'settings',
+    () => api.getSettings(),
+    { staleTime: 300_000 },
+  )
+  const [sysSettings, setSysSettings] = useState<Record<string, string>>({
+    license_low_threshold: '5',
+    license_low_percent: '10',
+    license_expiry_warning_days: '30',
+    default_concurrency: '8',
+    timezone: 'Asia/Shanghai',
+  })
+  const [saved, setSaved] = useState<Record<string, string> | null>(null)
+  const loaded = Boolean(saved)
+  const dirty = !!saved && Object.keys(sysSettings).some((key) => sysSettings[key] !== saved[key])
+  const configError = Boolean(settingsQueryError && !saved)
+  const [customTzMode, setCustomTzMode] = useState(false)
+  const [savingSettings, setSavingSettings] = useState(false)
+
+  useEffect(() => {
+    if (!remoteSettings) return
+    setSysSettings((prev) => (dirty ? prev : remoteSettings))
+    setSaved(remoteSettings)
+    if (!dirty) {
+      setCustomTzMode(Boolean(remoteSettings.timezone && !COMMON_TIMEZONES.includes(remoteSettings.timezone)))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remoteSettings])
+
+  const switchTab = (next: TabKey) => {
+    if (next === tab) return
+    if (tab === 'general' && dirty) {
+      setPendingTab(next)
+      return
+    }
+    setSearchParams({ tab: next })
+  }
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!loaded || !dirty || savingSettings || configError) return
+    setSavingSettings(true)
+    try {
+      const updated = await api.updateSettings(sysSettings)
+      setSysSettings(updated)
+      setSaved(updated)
+      setQueryData('settings', updated)
+      invalidate('summary:')
+      invalidate('meta:')
+      if (updated.timezone) setDefaultTimeZone(updated.timezone)
+      await refreshMe()
+      showToast('已保存', 'success')
+    } catch (err: any) {
+      showToast(err.message || '保存失败', 'error')
+    } finally {
+      setSavingSettings(false)
+    }
+  }
+
+  // Security tab
+  const [pwForm, setPwForm] = useState({ current_password: '', new_password: '', confirm_password: '' })
+  const [showPw, setShowPw] = useState(false)
+  const [savingPw, setSavingPw] = useState(false)
+  useEffect(() => {
+    if (tab !== 'security') {
+      setShowPw(false)
+      setPwForm({ current_password: '', new_password: '', confirm_password: '' })
+    }
+  }, [tab])
+  const pwStrength = getPasswordStrength(pwForm.new_password)
+  const pwMismatch = Boolean(pwForm.confirm_password && pwForm.new_password !== pwForm.confirm_password)
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (pwMismatch) return
+    setSavingPw(true)
+    try {
+      await api.changePassword(pwForm.current_password, pwForm.new_password, pwForm.confirm_password)
+      setPwForm({ current_password: '', new_password: '', confirm_password: '' })
+      showToast('密码已更新，请重新登录', 'success')
+      await logout()
+    } catch (err: any) {
+      showToast(err.message || '修改失败', 'error')
+    } finally {
+      setSavingPw(false)
+    }
+  }
+
+  // Audit tab
+  const [auditPage, setAuditPage] = useState(1)
+  const [auditCategory, setAuditCategory] = useState('')
+  const [auditStatus, setAuditStatus] = useState('')
+  const [auditOrgId, setAuditOrgId] = useState('')
+  const [auditSearchInput, setAuditSearchInput] = useState('')
+  const auditSearch = useDebouncedValue(auditSearchInput.trim(), 250)
+  const [selectedAudit, setSelectedAudit] = useState<AuditLogItem | null>(null)
+
+  const auditKey =
+    tab === 'audit' ? `audit:${auditCategory}:${auditStatus}:${auditOrgId}:${auditSearch}:${auditPage}` : null
+  const { data: auditData, error: auditError, refetch: reloadAudit, loading: auditLoading, fetching: auditFetching } = useQuery<{
+    items: AuditLogItem[]
+    total: number
+  }>(
+    auditKey,
+    (signal) =>
+      api.listAuditLogs(
+        {
+          category: auditCategory || undefined,
+          status: auditStatus || undefined,
+          org_id: auditOrgId || undefined,
+          search: auditSearch || undefined,
+          page: auditPage,
+        },
+        signal,
+      ),
+    { staleTime: 10_000, keepPrevious: true },
+  )
+
+  // Advanced / SKU tab
+  const [skuPage, setSkuPage] = useState(1)
+  const [skuSearchInput, setSkuSearchInput] = useState('')
+  const skuSearch = useDebouncedValue(skuSearchInput.trim(), 250)
+  const [skuCustomOnly, setSkuCustomOnly] = useState(false)
+  const [skuModalOpen, setSkuModalOpen] = useState(false)
+  const [editingSkuKey, setEditingSkuKey] = useState<string | null>(null)
+  const [skuForm, setSkuForm] = useState({ sku_part_number: '', product_name: '' })
+  const [savingSku, setSavingSku] = useState(false)
+  const [deletingSku, setDeletingSku] = useState<SkuMappingItem | null>(null)
+  const [deletingSkuBusy, setDeletingSkuBusy] = useState(false)
+  const skuFileRef = useRef<HTMLInputElement>(null)
+
+  const skuKey = tab === 'advanced' ? `skus:${skuSearch}:${skuCustomOnly}:${skuPage}` : null
+  const {
+    data: skuData,
+    error: skuError,
+    loading: skuLoading,
+    fetching: skuFetching,
+    refetch: refetchSkus,
+  } = useQuery<{ items: SkuMappingItem[]; total: number }>(
+    skuKey,
+    (signal) =>
+      api.listSkuMappings({ search: skuSearch, custom_only: skuCustomOnly, page: skuPage, page_size: 50 }, signal),
+    { staleTime: 30_000, keepPrevious: true },
+  )
+
+  const refreshMappings = () => {
+    for (const prefix of ['skus:', 'meta:', 'users:', 'summary:']) invalidate(prefix)
+  }
+
+  const handleSaveSku = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSavingSku(true)
+    try {
+      await api.saveSkuMapping(skuForm.sku_part_number.trim(), skuForm.product_name.trim())
+      showToast('已保存', 'success')
+      setSkuModalOpen(false)
+      refreshMappings()
+    } catch (err: any) {
+      showToast(err.message || '保存失败', 'error')
+    } finally {
+      setSavingSku(false)
+    }
+  }
+
+  const handleDeleteSku = async () => {
+    if (!deletingSku) return
+    setDeletingSkuBusy(true)
+    try {
+      const res = await api.deleteSkuMapping(deletingSku.sku_part_number)
+      showToast(res.action === 'reset' ? '已恢复默认' : '已删除', 'success')
+      setDeletingSku(null)
+      refreshMappings()
+    } catch (err: any) {
+      showToast(err.message || '删除失败', 'error')
+    } finally {
+      setDeletingSkuBusy(false)
+    }
+  }
+
+  const [importOpen, setImportOpen] = useState(false)
+  const [skuDragging, setSkuDragging] = useState(false)
+  const [pendingSku, setPendingSku] = useState<File | null>(null)
+  const [importing, setImporting] = useState(false)
+  const handleImportSku = async () => {
+    const file = pendingSku
+    if (!file || importing) return
+    setImporting(true)
+    try {
+      const res = await api.importSkuMappings(file)
+      showToast(`导入完成：新增 ${res.added}，更新 ${res.updated}，跳过 ${res.skipped}`, 'success')
+      setImportOpen(false)
+      refreshMappings()
+    } catch (err: any) {
+      showToast(err.message || '导入失败', 'error')
+    } finally {
+      setImporting(false)
+      setPendingSku(null)
+    }
+  }
+
+  const handleExportAudit = () => {
+    const qs = new URLSearchParams()
+    if (auditCategory) qs.set('category', auditCategory)
+    if (auditStatus) qs.set('status', auditStatus)
+    if (auditOrgId) qs.set('org_id', auditOrgId)
+    if (auditSearch) qs.set('search', auditSearch)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    downloadFile(`/api/audit-logs/export${suffix}`, 'audit_logs.csv').catch((e) => showToast(e.message, 'error'))
+  }
+
+  return (
+    <div className="space-y-5 animate-fade-in">
+      <PageHeader title="系统设置" meta={`已托管 ${orgs.length} 个租户 · v${user?.version || '2.6.0'}`} />
+      <div className="border-b border-slate-200">
+        <Tabs
+          value={tab}
+          onChange={switchTab}
+          className="border-b-0"
+          items={[
+            { key: 'general', label: dirty ? '常规 · 未保存' : '常规' },
+            { key: 'security', label: '安全' },
+            { key: 'audit', label: '审计日志' },
+            { key: 'advanced', label: 'SKU 映射' },
+          ]}
+        />
+      </div>
+
+      {tab === 'general' && (
+        <div className="max-w-2xl space-y-3">
+          {configError && (
+            <Notice
+              tone="danger"
+              action={
+                <Button size="xs" variant="secondary" onClick={() => void refetchSettings(true)}>
+                  重新加载
+                </Button>
+              }
+            >
+              读取设置失败，已暂停保存。
+            </Notice>
+          )}
+          <Card>
+            <form onSubmit={handleSaveSettings}>
+              <fieldset className="min-w-0 space-y-5" disabled={!loaded || savingSettings || configError}>
+                <h2 className="font-semibold text-base text-slate-900">许可预警与任务设置</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Field label="许可余量预警阈值（个）" hint="剩余席位 ≤ 此数值时预警">
+                    <Input
+                      type="number" required
+                      min={0}
+                      value={sysSettings.license_low_threshold ?? '5'}
+                      onChange={(e) => setSysSettings({ ...sysSettings, license_low_threshold: e.target.value })}
+                    />
+                  </Field>
+                  <Field label="许可余量预警百分比（%）" hint="剩余比例 ≤ 此值时预警">
+                    <Input
+                      type="number" required
+                      min={0}
+                      max={100}
+                      value={sysSettings.license_low_percent ?? '10'}
+                      onChange={(e) => setSysSettings({ ...sysSettings, license_low_percent: e.target.value })}
+                    />
+                  </Field>
+                  <Field label="订阅到期提前提醒（天）" hint="到期或续订前开始提醒">
+                    <Input
+                      type="number" required
+                      min={0}
+                      value={sysSettings.license_expiry_warning_days ?? '30'}
+                      onChange={(e) => setSysSettings({ ...sysSettings, license_expiry_warning_days: e.target.value })}
+                    />
+                  </Field>
+                  <Field label="默认批量并发数（1-20）" hint="新建批量任务的初始线程数">
+                    <Input
+                      type="number" required
+                      min={1}
+                      max={20}
+                      value={sysSettings.default_concurrency ?? '8'}
+                      onChange={(e) => setSysSettings({ ...sysSettings, default_concurrency: e.target.value })}
+                    />
+                  </Field>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-sm font-medium text-slate-700">显示时区</label>
+                    <button
+                      type="button"
+                      onClick={() => setCustomTzMode((v) => !v)}
+                      className="text-xs text-blue-600 hover:underline cursor-pointer"
+                    >
+                      {customTzMode ? '选择常用时区' : '自定义'}
+                    </button>
+                  </div>
+                  {customTzMode ? (
+                    <Input
+                      className="font-mono"
+                      value={sysSettings.timezone ?? 'Asia/Shanghai'}
+                      onChange={(e) => setSysSettings({ ...sysSettings, timezone: e.target.value })}
+                      placeholder="例如：Asia/Shanghai"
+                    />
+                  ) : (
+                    <Select
+                      value={sysSettings.timezone ?? 'Asia/Shanghai'}
+                      onChange={(e) => setSysSettings({ ...sysSettings, timezone: e.target.value })}
+                    >
+                      {COMMON_TIMEZONES.map((tz) => (
+                        <option key={tz} value={tz}>
+                          {tz}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-3 items-center pt-1">
+                  <Button size="sm" type="submit" variant="primary" loading={savingSettings} disabled={!dirty}>
+                    {loaded ? '保存设置' : configError ? '暂不可用' : '正在读取…'}
+                  </Button>
+                  {dirty && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        if (!saved) return
+                        setSysSettings(saved)
+                        setCustomTzMode(!COMMON_TIMEZONES.includes(saved.timezone))
+                      }}
+                    >
+                      撤销修改
+                    </Button>
+                  )}
+                </div>
+              </fieldset>
+            </form>
+          </Card>
+        </div>
+      )}
+
+      {tab === 'security' && (
+        <Card className="max-w-xl">
+          <form onSubmit={handleChangePassword} className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900">修改管理员密码</h2>
+              <button
+                type="button"
+                onClick={() => setShowPw((v) => !v)}
+                className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                {showPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                {showPw ? '隐藏' : '显示'}
+              </button>
+            </div>
+
+            <Field label="当前密码" required>
+              <Input
+                type={showPw ? 'text' : 'password'}
+                required
+                autoComplete="current-password"
+                value={pwForm.current_password}
+                onChange={(e) => setPwForm({ ...pwForm, current_password: e.target.value })}
+              />
+            </Field>
+
+            <Field label="新密码（至少 5 位）" required>
+              <Input
+                type={showPw ? 'text' : 'password'}
+                required
+                minLength={5}
+                autoComplete="new-password"
+                value={pwForm.new_password}
+                onChange={(e) => setPwForm({ ...pwForm, new_password: e.target.value })}
+              />
+              {pwForm.new_password && (
+                <div className="mt-2 space-y-1">
+                  <div className="flex gap-1">
+                    {[1, 2, 3, 4].map((lvl) => (
+                      <div
+                        key={lvl}
+                        className={`h-1 flex-1 rounded-full ${pwStrength.score >= lvl ? pwStrength.color : 'bg-slate-200'}`}
+                      />
+                    ))}
+                  </div>
+                  <div className="text-[12.5px] text-slate-500">强度：{pwStrength.label}</div>
+                </div>
+              )}
+            </Field>
+
+            <Field label="确认新密码" required error={pwMismatch ? '两次输入的新密码不一致' : undefined}>
+              <Input
+                type={showPw ? 'text' : 'password'}
+                required
+                minLength={5}
+                invalid={pwMismatch}
+                autoComplete="new-password"
+                value={pwForm.confirm_password}
+                onChange={(e) => setPwForm({ ...pwForm, confirm_password: e.target.value })}
+              />
+            </Field>
+
+            <Button type="submit" variant="primary" loading={savingPw} disabled={pwMismatch}>
+              更新密码
+            </Button>
+          </form>
+        </Card>
+      )}
+
+      {tab === 'audit' && (
+        <Card padding={false} className="relative overflow-hidden">
+          <InlineProgress active={auditFetching} />
+          <div className="p-3 sm:p-4 border-b border-slate-200/80 bg-surface space-y-1.5 sm:space-y-0 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+            <div className="relative sm:w-56 lg:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Input
+                data-search-input="true"
+                value={auditSearchInput}
+                onChange={(e) => {
+                  setAuditSearchInput(e.target.value)
+                  setAuditPage(1)
+                }}
+                placeholder="搜索操作、目标或详情…"
+                className="pl-8 text-xs"
+              />
+            </div>
+            <div className={`grid gap-1.5 sm:flex sm:items-center sm:gap-2 ${orgs.length > 0 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+              <Select
+                value={auditCategory}
+                onChange={(e) => {
+                  setAuditPage(1)
+                  setAuditCategory(e.target.value)
+                }}
+                className="sm:w-auto text-xs"
+              >
+                <option value="">全部分类</option>
+                {Object.entries(AUDIT_CATEGORY_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                value={auditStatus}
+                onChange={(e) => {
+                  setAuditPage(1)
+                  setAuditStatus(e.target.value)
+                }}
+                className="sm:w-auto text-xs"
+              >
+                <option value="">全部结果</option>
+                <option value="success">成功</option>
+                <option value="warning">警告</option>
+                <option value="failed">失败</option>
+              </Select>
+              {orgs.length > 0 && (
+                <Select
+                  value={auditOrgId}
+                  onChange={(e) => {
+                    setAuditPage(1)
+                    setAuditOrgId(e.target.value)
+                  }}
+                  className="sm:w-auto text-xs"
+                >
+                  <option value="">全部组织</option>
+                  {orgs.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 sm:ml-auto">
+              <IconButton label="刷新" size="sm" variant="secondary" disabled={auditFetching} onClick={() => reloadAudit(true)}>
+                <RefreshCw className={`w-3.5 h-3.5 ${auditFetching ? 'animate-spin' : ''}`} />
+              </IconButton>
+              <Button size="xs" variant="secondary" icon={<Download className="w-3.5 h-3.5" />} onClick={handleExportAudit}>
+                导出 CSV
+              </Button>
+            </div>
+          </div>
+
+          {auditError ? <Notice tone="danger" action={<Button onClick={() => reloadAudit()}>重试</Button>}>{auditError}</Notice>
+            : auditLoading && !auditData ? (
+            <TableSkeleton rows={6} cols={6} />
+          ) : !auditData || auditData.items.length === 0 ? (
+            <EmptyState icon={<Search className="w-5 h-5" />} title="暂无匹配的审计记录" />
+          ) : (
+            <>
+              {/* Mobile compact 2-line audit rows */}
+              <div className="md:hidden divide-y divide-slate-100">
+                {auditData.items.map((l) => (
+                  <button
+                    key={l.id}
+                    type="button"
+                    onClick={() => setSelectedAudit(l)}
+                    className="w-full px-3 py-2 text-left active:bg-slate-50 space-y-0.5 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium text-slate-900 truncate">{l.action}</span>
+                      <Badge
+                        tone={l.status === 'success' ? 'success' : l.status === 'warning' ? 'warning' : 'danger'}
+                      >
+                        {AUDIT_STATUS_LABELS[l.status] || l.status}
+                      </Badge>
+                    </div>
+                    <div className="text-[12.5px] text-slate-500 truncate tabular-nums">
+                      {[
+                        formatDateTime(l.timestamp).slice(5, 16),
+                        AUDIT_CATEGORY_LABELS[l.category] || l.category,
+                        l.org_name,
+                        l.ip_address,
+                        l.target,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {/* PC / Tablet dense table */}
+              <div className="hidden md:block tbl-wrap" key={auditKey}>
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>分类</th>
+                      <th>操作</th>
+                      <th>组织</th>
+                      <th className="hidden xl:table-cell">目标 / 详情</th>
+                      <th className="hidden 2xl:table-cell">来源 IP</th>
+                      <th>状态</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {auditData.items.map((l) => (
+                      <tr
+                        key={l.id}
+                        className="row-clickable"
+                        onClick={() => setSelectedAudit(l)}
+                      >
+                        <td className="text-xs text-slate-500 whitespace-nowrap tabular-nums">
+                          {formatDateTime(l.timestamp)}
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <Badge tone="neutral">{AUDIT_CATEGORY_LABELS[l.category] || l.category}</Badge>
+                        </td>
+                        <td className="font-medium text-slate-900">
+                          <button type="button" className="text-left hover:text-blue-600">{l.action}</button>
+                        </td>
+                        <td className="text-xs text-slate-600 max-w-[135px] truncate">
+                          {l.org_name || '—'}
+                        </td>
+                        <td className="hidden xl:table-cell text-xs text-slate-500 max-w-[190px] truncate">
+                          {[l.target, l.detail].filter(Boolean).join(' · ') || '—'}
+                        </td>
+                        <td className="hidden 2xl:table-cell font-mono text-xs text-slate-500 max-w-[162px] truncate">
+                          {l.ip_address || '—'}
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <Badge
+                            tone={l.status === 'success' ? 'success' : l.status === 'warning' ? 'warning' : 'danger'}
+                          >
+                            {AUDIT_STATUS_LABELS[l.status] || l.status}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {auditData && (
+            <div className="px-3 py-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+              <span className="tabular-nums">
+                {auditPage}/{Math.max(1, Math.ceil(auditData.total / 50))} 页 · 共 {auditData.total} 条
+              </span>
+              <div className="flex items-center gap-1.5">
+                <IconButton
+                  label="上一页"
+                  size="sm"
+                  variant="secondary"
+                  disabled={auditPage <= 1}
+                  onClick={() => setAuditPage((p) => p - 1)}
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </IconButton>
+                <IconButton
+                  label="下一页"
+                  size="sm"
+                  variant="secondary"
+                  disabled={auditPage * 50 >= auditData.total}
+                  onClick={() => setAuditPage((p) => p + 1)}
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </IconButton>
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {tab === 'advanced' && (
+        <Card padding={false} className="relative overflow-hidden">
+          <InlineProgress active={skuFetching} />
+          <div className="p-3 sm:p-4 border-b border-slate-200/80 bg-surface flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[200px]">
+              <div className="relative flex-1 min-w-[160px] max-w-xs">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <Input
+                  data-search-input="true"
+                  value={skuSearchInput}
+                  onChange={(e) => {
+                    setSkuSearchInput(e.target.value)
+                    setSkuPage(1)
+                  }}
+                  placeholder="搜索 SKU 或中文产品名…"
+                  className="pl-8 text-xs"
+                />
+              </div>
+              <Checkbox
+                checked={skuCustomOnly}
+                onChange={(e) => {
+                  setSkuPage(1)
+                  setSkuCustomOnly(e.target.checked)
+                }}
+                label={<span className="text-xs text-slate-600">仅自定义</span>}
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="secondary"
+                icon={<Upload className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  setPendingSku(null)
+                  setImportOpen(true)
+                }}
+              >
+                导入
+              </Button>
+              <Button
+                size="xs"
+                variant="secondary"
+                icon={<Download className="w-3.5 h-3.5" />}
+                onClick={() =>
+                  downloadFile('/api/skus/export', 'sku_product_mapping.json').catch((e) =>
+                    showToast(e.message, 'error'),
+                  )
+                }
+              >
+                导出
+              </Button>
+              <Button
+                size="xs"
+                variant="primary"
+                icon={<Plus className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  setEditingSkuKey(null)
+                  setSkuForm({ sku_part_number: '', product_name: '' })
+                  setSkuModalOpen(true)
+                }}
+              >
+                新增
+              </Button>
+            </div>
+          </div>
+
+          {skuError ? <Notice tone="danger" action={<Button onClick={() => refetchSkus()}>重试</Button>}>{skuError}</Notice>
+            : skuLoading && !skuData ? (
+            <TableSkeleton rows={6} cols={4} />
+          ) : !skuData || skuData.items.length === 0 ? (
+            <EmptyState icon={<Search className="w-5 h-5" />} title="未找到匹配的 SKU 映射" />
+          ) : (
+            <>
+              {/* Mobile compact 2-line SKU rows */}
+              <div className="sm:hidden divide-y divide-slate-100">
+                {skuData.items.map((it) => (
+                  <div key={it.sku_part_number} className="px-3 py-2 flex items-center gap-2">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-sm font-medium text-slate-900 truncate">{it.product_name}</span>
+                        {it.is_custom && <Badge tone="primary">自定义</Badge>}
+                      </div>
+                      <div className="text-[12.5px] font-mono text-slate-400 truncate mt-0.5">{it.sku_part_number}</div>
+                    </div>
+                    <div className="inline-flex items-center gap-0.5 shrink-0">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          setEditingSkuKey(it.sku_part_number)
+                          setSkuForm({ sku_part_number: it.sku_part_number, product_name: it.product_name })
+                          setSkuModalOpen(true)
+                        }}
+                      >
+                        编辑
+                      </Button>
+                      {it.is_custom && (
+                        <IconButton
+                          label={it.is_builtin ? '恢复默认名称' : '删除映射'}
+                          size="sm"
+                          variant={it.is_builtin ? 'ghost' : 'danger-soft'}
+                          onClick={() => setDeletingSku(it)}
+                        >
+                          {it.is_builtin ? <RotateCcw className="w-3.5 h-3.5" /> : <Trash2 className="w-3.5 h-3.5" />}
+                        </IconButton>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* PC / Tablet dense table */}
+              <div className="hidden sm:block tbl-wrap" key={skuKey}>
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th>SKU 标识</th>
+                      <th>中文名称</th>
+                      <th>来源</th>
+                      <th className="w-[1%] whitespace-nowrap text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {skuData.items.map((it) => (
+                      <tr key={it.sku_part_number}>
+                        <td className="font-mono text-xs text-slate-700">
+                          {it.sku_part_number}
+                        </td>
+                        <td className="font-medium text-slate-900">
+                          {it.product_name}
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <Badge tone={it.is_custom ? 'primary' : 'neutral'}>
+                            {it.is_custom ? (it.is_builtin ? '已自定义' : '自定义') : '内置'}
+                          </Badge>
+                        </td>
+                        <td className="w-[1%] text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => {
+                                setEditingSkuKey(it.sku_part_number)
+                                setSkuForm({ sku_part_number: it.sku_part_number, product_name: it.product_name })
+                                setSkuModalOpen(true)
+                              }}
+                            >
+                              编辑
+                            </Button>
+                            {it.is_custom && (
+                              it.is_builtin ? (
+                                <Button size="xs" variant="ghost" onClick={() => setDeletingSku(it)}>
+                                  恢复默认
+                                </Button>
+                              ) : (
+                                <IconButton
+                                  label="删除映射"
+                                  size="sm"
+                                  variant="danger-soft"
+                                  onClick={() => setDeletingSku(it)}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </IconButton>
+                              )
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {skuData && (
+            <div className="px-3 py-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+              <span className="tabular-nums">
+                {skuPage}/{Math.max(1, Math.ceil(skuData.total / 50))} 页 · 共 {skuData.total} 条
+              </span>
+              <div className="flex items-center gap-1.5">
+                <IconButton
+                  label="上一页"
+                  size="sm"
+                  variant="secondary"
+                  disabled={skuPage <= 1}
+                  onClick={() => setSkuPage((p) => p - 1)}
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </IconButton>
+                <IconButton
+                  label="下一页"
+                  size="sm"
+                  variant="secondary"
+                  disabled={skuPage * 50 >= skuData.total}
+                  onClick={() => setSkuPage((p) => p + 1)}
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </IconButton>
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
+
+      <Modal
+        open={skuModalOpen}
+        title={editingSkuKey ? '编辑 SKU 映射' : '新增 SKU 映射'}
+        busy={savingSku}
+        onClose={() => setSkuModalOpen(false)}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setSkuModalOpen(false)} disabled={savingSku}>
+              取消
+            </Button>
+            <Button variant="primary" type="submit" form="sku-form" loading={savingSku}>
+              保存
+            </Button>
+          </>
+        }
+      >
+        <form id="sku-form" onSubmit={handleSaveSku} className="space-y-4">
+          <Field label="SKU 标识 (skuPartNumber)" required>
+            <Input
+              required
+              readOnly={Boolean(editingSkuKey)}
+              disabled={Boolean(editingSkuKey)}
+              className="font-mono"
+              value={skuForm.sku_part_number}
+              onChange={(e) => setSkuForm({ ...skuForm, sku_part_number: e.target.value })}
+              placeholder="例如：SPE_E3"
+            />
+          </Field>
+          <Field label="中文产品名称" required>
+            <Input
+              required
+              value={skuForm.product_name}
+              onChange={(e) => setSkuForm({ ...skuForm, product_name: e.target.value })}
+              placeholder="例如：Microsoft 365 E3"
+            />
+          </Field>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(selectedAudit)}
+        title="审计记录详情"
+        onClose={() => setSelectedAudit(null)}
+        size="md"
+        footer={
+          <Button variant="secondary" onClick={() => setSelectedAudit(null)}>
+            关闭
+          </Button>
+        }
+      >
+        {selectedAudit && (
+          <div className="bg-slate-50 border border-slate-200 rounded-xl divide-y divide-slate-200 text-sm">
+            {[
+              { k: '时间', v: formatDateTime(selectedAudit.timestamp) },
+              { k: '操作', v: selectedAudit.action },
+              { k: '分类', v: AUDIT_CATEGORY_LABELS[selectedAudit.category] || selectedAudit.category },
+              { k: '状态', v: AUDIT_STATUS_LABELS[selectedAudit.status] || selectedAudit.status },
+              { k: '操作人', v: selectedAudit.actor },
+              { k: '组织', v: selectedAudit.org_name || '—' },
+              { k: '来源 IP', v: selectedAudit.ip_address || '—' },
+              { k: '目标', v: selectedAudit.target || '—' },
+              { k: '详情', v: selectedAudit.detail || '—' },
+            ].map((row) => (
+              <div key={row.k} className="px-4 py-2.5 flex items-start justify-between gap-4">
+                <span className="text-xs text-slate-500 shrink-0">{row.k}</span>
+                <span className="text-xs text-slate-900 font-mono text-right break-all">{row.v}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={importOpen}
+        title="导入 SKU 映射"
+        subtitle="支持 JSON 字典或微软官方 Licensing CSV，相同 SKU 会更新为新名称。"
+        busy={importing}
+        onClose={() => {
+          setPendingSku(null)
+          setImportOpen(false)
+        }}
+        size="md"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              disabled={importing}
+              onClick={() => {
+                setPendingSku(null)
+                setImportOpen(false)
+              }}
+            >
+              取消
+            </Button>
+            <Button variant="primary" loading={importing} disabled={!pendingSku} onClick={handleImportSku}>
+              确认导入
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <input
+            ref={skuFileRef}
+            type="file"
+            accept=".json,.csv"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0] || null
+              setPendingSku(f)
+              e.target.value = ''
+            }}
+          />
+          <button
+            type="button"
+            disabled={importing}
+            onDragOver={(e) => {
+              e.preventDefault()
+              setSkuDragging(true)
+            }}
+            onDragLeave={() => setSkuDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault()
+              setSkuDragging(false)
+              const f = e.dataTransfer.files?.[0]
+              if (f) setPendingSku(f)
+            }}
+            onClick={() => skuFileRef.current?.click()}
+            className={`w-full border-2 border-dashed rounded-xl p-8 text-center transition-colors cursor-pointer ${
+              skuDragging ? 'border-blue-500 bg-blue-50' : 'border-slate-200 hover:border-slate-300 bg-slate-50/50'
+            }`}
+          >
+            <Upload className="w-6 h-6 text-slate-400 mx-auto mb-2" />
+            <div className="text-sm font-medium text-slate-800 break-all">
+              {pendingSku?.name || '点击选择文件或拖拽到这里'}
+            </div>
+            <div className="text-xs text-slate-500 mt-1">
+              {pendingSku ? '点击可重新选择' : '支持 .json 或 .csv（含 String_Id / Product_Display_Name），最大 10 MB'}
+            </div>
+          </button>
+        </div>
+      </Modal>
+      <ConfirmDialog
+        open={Boolean(pendingTab)}
+        title="放弃未保存的修改？"
+        message="常规设置中有未保存的更改，切换标签页后会丢失。"
+        confirmText="放弃修改"
+        danger
+        onCancel={() => setPendingTab(null)}
+        onConfirm={() => {
+          const next = pendingTab
+          setPendingTab(null)
+          if (saved) {
+            setSysSettings(saved)
+            setCustomTzMode(!COMMON_TIMEZONES.includes(saved.timezone))
+          }
+          if (next) setSearchParams({ tab: next })
+        }}
+      />
+      <ConfirmDialog
+        open={!!deletingSku}
+        title={deletingSku?.is_builtin ? '恢复默认 SKU 映射' : '删除 SKU 映射'}
+        message={
+          deletingSku?.is_builtin ? (
+            <>
+              确定将 <strong>{deletingSku?.sku_part_number}</strong> 恢复为内置默认名称吗？
+            </>
+          ) : (
+            <>
+              确定删除 <strong>{deletingSku?.sku_part_number}</strong>（{deletingSku?.product_name}）吗？
+            </>
+          )
+        }
+        confirmText={deletingSku?.is_builtin ? '恢复默认' : '确认删除'}
+        danger={!deletingSku?.is_builtin}
+        loading={deletingSkuBusy}
+        onConfirm={handleDeleteSku}
+        onCancel={() => setDeletingSku(null)}
+      />
+    </div>
+  )
+}

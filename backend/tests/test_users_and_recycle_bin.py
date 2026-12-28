@@ -1,0 +1,146 @@
+from datetime import datetime, timedelta, timezone
+
+from app.services.graph_client import graph_client
+
+
+def test_users_crud_roles_sessions_and_recycle_bin(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()
+    recorded = []
+
+    async def fake_request(creds, method, endpoint, params=None, json_body=None, extra_headers=None, allow_404=False):
+        recorded.append((method, endpoint, json_body))
+        if method == "GET" and endpoint == "/organization":
+            return {"value": [{"countryLetterCode": "CN"}]}
+        if method == "GET" and endpoint == "/users":
+            return {
+                "value": [
+                    {
+                        "id": "u1",
+                        "displayName": "Alice Zhang",
+                        "givenName": "Alice",
+                        "surname": "Zhang",
+                        "userPrincipalName": "alice@contoso.com",
+                        "accountEnabled": True,
+                        "assignedLicenses": [{"skuId": "sku-e3"}],
+                    }
+                ],
+                "@odata.count": 1,
+            }
+        if method == "GET" and endpoint == "/users/u1":
+            return {
+                "id": "u1",
+                "displayName": "Alice Zhang",
+                "givenName": "Alice",
+                "surname": "Zhang",
+                "userPrincipalName": "alice@contoso.com",
+                "accountEnabled": True,
+                "usageLocation": "",
+                "assignedLicenses": [{"skuId":"sku-e3"}],
+            }
+        if method == "POST" and endpoint == "/users":
+            return {"id": "u-new", "userPrincipalName": json_body["userPrincipalName"]}
+        if method == "POST" and endpoint == "/users/u1/revokeSignInSessions":
+            return {"value": True}
+        if method == "POST" and endpoint == "/directory/deletedItems/del-1/restore":
+            return {"id": "del-1"}
+        return {}
+
+    async def fake_get_all_pages(creds, endpoint, params=None, extra_headers=None, max_pages=200):
+        if endpoint == "/domains":
+            return [{"id":"contoso.com","isVerified":True}]
+        if endpoint == "/roleManagement/directory/roleDefinitions":
+            return [
+                {"id": "role-ga", "displayName": "Global Administrator", "isBuiltIn": True, "isEnabled": True},
+                {"id": "role-hd", "displayName": "Helpdesk Administrator", "isBuiltIn": True, "isEnabled": True},
+            ]
+        if endpoint == "/roleManagement/directory/roleAssignments":
+            return [
+                {
+                    "id": "assign-1",
+                    "principalId": "u1",
+                    "principal":{"@odata.type":"#microsoft.graph.user"},
+                    "roleDefinitionId": "role-hd",
+                    "roleDefinition": {"id": "role-hd", "displayName": "Helpdesk Administrator"},
+                }
+            ]
+        if endpoint == "/subscribedSkus":
+            return [{"skuId": "sku-e3", "skuPartNumber": "SPE_E3"}]
+        if endpoint == "/users/u1/licenseDetails":
+            return [{"skuId": "sku-e3", "skuPartNumber": "SPE_E3"}]
+        if endpoint == "/directory/deletedItems/microsoft.graph.user":
+            return [
+                {
+                    "id": "del-1",
+                    "displayName": "Former User",
+                    "userPrincipalName": "former@contoso.com",
+                    "deletedDateTime": (datetime.now(timezone.utc) - timedelta(days=5)).isoformat(),
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(graph_client, "request", fake_request)
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_get_all_pages)
+
+    # List users
+    lst = auth_client.get(f"/api/orgs/{org['id']}/users")
+    assert lst.status_code == 200
+    assert lst.json()["items"][0]["roles"][0]["display_name"] == "Helpdesk Administrator"
+
+    # Dynamic roles endpoint
+    roles = auth_client.get(f"/api/orgs/{org['id']}/roles")
+    assert roles.status_code == 200
+    assert len(roles.json()) == 2
+
+    # Create user with auto country code, multi-SKU, and role
+    crt = auth_client.post(
+        f"/api/orgs/{org['id']}/users",
+        json={
+            "display_name": "Bob Li",
+            "given_name": "Bob",
+            "surname": "Li",
+            "local_part": "bob.li",
+            "domain": "contoso.com",
+            "sku_ids": ["sku-e3", "sku-f3"],
+            "role_definition_ids": ["role-hd"],
+        },
+    )
+    assert crt.status_code == 200
+    assert crt.json()["usage_location"] == "CN"
+    assert crt.json()["id"] == "u-new"
+
+    # Revoke sessions
+    rev = auth_client.post(f"/api/orgs/{org['id']}/users/u1/revoke-sessions")
+    assert rev.status_code == 200
+    assert any(ep == "/users/u1/revokeSignInSessions" for _, ep, _ in recorded)
+
+    # Update licenses (removes sku-e3, adds sku-e5; ensures usageLocation patched)
+    lic_upd = auth_client.put(
+        f"/api/orgs/{org['id']}/users/u1/licenses",
+        json={"target_sku_ids": ["sku-e5"]},
+    )
+    assert lic_upd.status_code == 200
+    assert lic_upd.json()["added"] == ["sku-e5"]
+    assert lic_upd.json()["removed"] == ["sku-e3"]
+
+    # Never revoke a privileged user's assignments as a side effect of deletion.
+    d = auth_client.delete(f"/api/orgs/{org['id']}/users/u1")
+    assert d.status_code == 400
+    assert not any(m == "DELETE" for m, _, _ in recorded)
+    assert auth_client.delete(f"/api/orgs/{org['id']}/users/u2").status_code == 200
+    assert any(m == "DELETE" and ep == "/users/u2" for m,ep,_ in recorded)
+
+    # Recycle bin list, restore, and permanent delete
+    rb = auth_client.get(f"/api/orgs/{org['id']}/deleted-users")
+    assert rb.status_code == 200
+    assert rb.json()[0]["days_remaining"] in (24, 25)
+
+    res = auth_client.post(f"/api/orgs/{org['id']}/deleted-users/del-1/restore")
+    assert res.status_code == 200
+
+    purge = auth_client.delete(f"/api/orgs/{org['id']}/deleted-users/del-1")
+    assert purge.status_code == 200
+
+    # Export Excel
+    exp = auth_client.get(f"/api/orgs/{org['id']}/users/export?fmt=xlsx")
+    assert exp.status_code == 200
+    assert len(exp.content) > 100

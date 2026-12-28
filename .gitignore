@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.coverage
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+npm-debug.log*
+
+# Runtime / Secrets / Data
+/data/
+*.db
+*.db-shm
+*.db-wal
+.master.key
+.env
+.env.*
+setup.env
+!.env.example
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/

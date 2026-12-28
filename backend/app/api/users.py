@@ -1,0 +1,599 @@
+import asyncio
+import csv
+import io
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
+from openpyxl import Workbook
+from pydantic import BaseModel
+
+from app.core.security import check_password_complexity, get_client_ip, get_current_admin
+from app.services.audit_service import record_audit
+from app.services.cache import invalidate_org_cache
+from app.services.graph_client import GraphAPIError
+from app.services.org_service import get_org_credentials
+from app.services.user_service import (
+    batch_deleted_users_action,
+    create_user,
+    delete_user,
+    get_user_detail,
+    list_deleted_users,
+    list_protected_admin_principals,
+    list_users,
+    permanent_delete_user,
+    restore_deleted_user,
+    revoke_user_sessions,
+    update_user,
+    update_user_licenses,
+    update_user_roles,
+)
+
+router = APIRouter(prefix="/api/orgs/{org_id}", tags=["用户与回收站"])
+
+
+class CreateUserRequest(BaseModel):
+    display_name: str
+    local_part: str
+    domain: str
+    given_name: Optional[str] = None
+    surname: Optional[str] = None
+    password: Optional[str] = None
+    force_change_password: bool = True
+    usage_location: Optional[str] = None
+    account_enabled: bool = True
+    sku_ids: List[str] = []
+    role_definition_ids: List[str] = []
+
+
+class UpdateUserRequest(BaseModel):
+    display_name: Optional[str] = None
+    given_name: Optional[str] = None
+    surname: Optional[str] = None
+    usage_location: Optional[str] = None
+    account_enabled: Optional[bool] = None
+    new_password: Optional[str] = None
+    force_change_password: bool = False
+
+
+class UpdateLicensesRequest(BaseModel):
+    target_sku_ids: Optional[List[str]] = None
+    add_sku_ids: Optional[List[str]] = None
+    remove_sku_ids: Optional[List[str]] = None
+    ensure_usage_location: Optional[str] = None
+
+
+class UpdateRolesRequest(BaseModel):
+    role_definition_ids: List[str]
+
+
+class QuickBatchUsersRequest(BaseModel):
+    user_ids: List[str]
+    action: str  # enable | disable | delete | assign_licenses | remove_licenses | revoke_sessions
+    sku_ids: List[str] = []
+    revoke_sessions: bool = False
+
+
+class DeletedBatchRequest(BaseModel):
+    user_ids: List[str]
+    action: str  # restore | permanent_delete
+
+
+@router.get("/users")
+async def get_users(
+    org_id: str,
+    search: str = "",
+    role_id: str = "",
+    domain: str = "",
+    account_enabled: Optional[bool] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=10, le=200),
+    refresh: bool = False,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        return await list_users(
+            org_id,
+            search=search,
+            role_id=role_id,
+            domain=domain,
+            account_enabled=account_enabled,
+            page=page,
+            page_size=page_size,
+            force_refresh=refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=502, detail=exc.message)
+
+
+@router.post("/users")
+async def add_user(
+    org_id: str,
+    payload: CreateUserRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    if payload.password:
+        ok, msg = check_password_complexity(payload.password)
+        if not ok:
+            raise HTTPException(status_code=400, detail=msg or "密码不符合复杂度要求")
+    try:
+        _, org_name = get_org_credentials(org_id)
+        result = await create_user(
+            org_id,
+            display_name=payload.display_name,
+            local_part=payload.local_part,
+            domain=payload.domain,
+            given_name=payload.given_name,
+            surname=payload.surname,
+            password=payload.password,
+            force_change_password=payload.force_change_password,
+            usage_location=payload.usage_location,
+            account_enabled=payload.account_enabled,
+            sku_ids=payload.sku_ids,
+            role_definition_ids=payload.role_definition_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+
+    record_audit(
+        "user",
+        "创建用户",
+        actor=admin,
+        org_id=org_id,
+        org_name=org_name,
+        target=result["user_principal_name"],
+        detail=f"licenses={len(payload.sku_ids)}, roles={len(payload.role_definition_ids)}",
+        ip_address=get_client_ip(request),
+    )
+    return result
+
+
+@router.post("/users/quick-batch")
+async def quick_batch_users(
+    org_id: str,
+    payload: QuickBatchUsersRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    if not payload.user_ids:
+        raise HTTPException(status_code=400, detail="请至少选择一个用户")
+    valid_actions = {"enable", "disable", "delete", "assign_licenses", "remove_licenses", "revoke_sessions"}
+    if payload.action not in valid_actions:
+        raise HTTPException(status_code=400, detail="不支持的批量操作")
+    if payload.action in ("assign_licenses", "remove_licenses") and not payload.sku_ids:
+        raise HTTPException(status_code=400, detail="请选择至少一个许可证")
+
+    try:
+        creds, org_name = get_org_credentials(org_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+    if len(set(payload.user_ids)) != len(payload.user_ids):
+        raise HTTPException(400, "请勿重复选择同一账号")
+    checked = None
+    if payload.action == "delete":
+        try:
+            checked = await list_protected_admin_principals(creds)
+        except GraphAPIError as exc:
+            raise HTTPException(409, "角色未核实，已停止删除。" + exc.message)
+        if any(uid.lower() in checked[0] | checked[1] for uid in payload.user_ids):
+            raise HTTPException(409, "所选用户包含管理员，请取消勾选后重试")
+    sem = asyncio.Semaphore(8)
+
+    async def _run_one(uid: str) -> Dict[str, Any]:
+        async with sem:
+            try:
+                if payload.action == "enable":
+                    await update_user(org_id, uid, account_enabled=True)
+                elif payload.action == "disable":
+                    await update_user(org_id, uid, account_enabled=False)
+                    if payload.revoke_sessions:
+                        await revoke_user_sessions(org_id, uid)
+                elif payload.action == "delete":
+                    await delete_user(org_id, uid, checked)
+                elif payload.action == "assign_licenses":
+                    await update_user_licenses(org_id, uid, add_sku_ids=payload.sku_ids)
+                elif payload.action == "remove_licenses":
+                    await update_user_licenses(org_id, uid, remove_sku_ids=payload.sku_ids)
+                elif payload.action == "revoke_sessions":
+                    await revoke_user_sessions(org_id, uid)
+                return {"id": uid, "success": True, "message": "成功"}
+            except GraphAPIError as exc:
+                return {"id": uid, "success": False, "message": exc.message}
+            except ValueError as exc:
+                return {"id": uid, "success": False, "message": str(exc)}
+
+    results = await asyncio.gather(*[_run_one(uid) for uid in payload.user_ids])
+    ok_count = sum(1 for r in results if r["success"])
+    fail_count = len(results) - ok_count
+    invalidate_org_cache(org_id)
+
+    record_audit(
+        "user",
+        f"列表快捷批量操作: {payload.action}",
+        status="success" if fail_count == 0 else "warning",
+        actor=admin,
+        org_id=org_id,
+        org_name=org_name,
+        detail=f"共 {len(results)} 个，成功 {ok_count}，失败 {fail_count}",
+        ip_address=get_client_ip(request),
+    )
+    return {"total": len(results), "success": ok_count, "fail": fail_count, "results": results}
+
+
+@router.get("/users/export")
+async def export_users(
+    org_id: str,
+    fmt: str = "csv",
+    search: str = "",
+    role_id: str = "",
+    domain: str = "",
+    account_enabled: Optional[bool] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(200, ge=10, le=200),
+    scope: str = "page",
+    ids: str = "",
+    admin: str = Depends(get_current_admin),
+) -> Response:
+    try:
+        _, org_name = get_org_credentials(org_id)
+        data = await list_users(
+            org_id, search=search, role_id=role_id, domain=domain, account_enabled=account_enabled, page=page, page_size=page_size
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=502, detail=exc.message)
+
+    if scope not in ("all","page","selected"):
+        raise HTTPException(400, "请选择导出范围")
+    # list_users returns a shared cached page. Never append export rows to it.
+    items = list(data.get("items", []))
+    if scope == "selected":
+        selected = set(ids.split(","))
+        items = [r for r in items if r["id"] in selected]
+        if len(items) != len(selected):
+            raise HTTPException(409, "本页名单已变化，请刷新后重新选择")
+    elif scope == "all":
+        if page != 1:
+            raise HTTPException(400,"导出全部请从第一页开始")
+        try:
+            for page_num in range(2, data["total_pages"]+1):
+                part = await list_users(org_id, search=search, role_id=role_id, domain=domain, account_enabled=account_enabled,
+                                        page=page_num, page_size=page_size)
+                items.extend(part["items"])
+        except GraphAPIError as exc:
+            raise HTTPException(502, exc.message)
+        if len(items) != data["total"] or len({r["id"] for r in items}) != data["total"]:
+            raise HTTPException(409, "名单已变化，请刷新后重新导出")
+    record_audit("user","导出用户",actor=admin,org_id=org_id,org_name=org_name,detail=f"{fmt} · {len(items)} 人")
+    return await asyncio.to_thread(_render_user_export, items, fmt, page)
+
+
+def _render_user_export(items: List[Dict[str, Any]], fmt: str, page: int) -> Response:
+    # Keep workbook generation off the event loop. Iterate rows once for large exports.
+    headers = ["显示名称", "姓", "名", "登录名 (UPN)", "邮箱", "状态", "地区", "目录角色", "许可证", "创建时间"]
+    rows = (
+        [
+            u["display_name"],
+            u["surname"],
+            u["given_name"],
+            u["user_principal_name"],
+            u["mail"],
+            "启用" if u["account_enabled"] else "禁用",
+            u["usage_location"],
+            "; ".join(r["display_name"] for r in u["roles"]),
+            "; ".join(l["product_name"] for l in u["licenses"]),
+            u.get("created_at") or "",
+        ]
+        for u in items
+    )
+
+    fmt_clean = fmt.lower().strip()
+    if fmt_clean == "txt":
+        text = "\n".join(u["user_principal_name"] for u in items) + ("\n" if items else "")
+        return Response(
+            content=text.encode("utf-8"),
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename=users_page{page}.txt"},
+        )
+    if fmt_clean == "xlsx":
+        wb = Workbook(write_only=True)
+        ws = wb.create_sheet("用户列表")
+        ws.append(headers)
+        for r in rows:
+            ws.append(r)
+        out = io.BytesIO()
+        wb.save(out)
+        return Response(
+            content=out.getvalue(),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=users_page{page}.xlsx"},
+        )
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(headers)
+    writer.writerows(rows)
+    return Response(
+        content=("\ufeff" + buf.getvalue()).encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=users_page{page}.csv"},
+    )
+
+
+@router.get("/users/{user_id}")
+async def user_detail(org_id: str, user_id: str, admin: str = Depends(get_current_admin)) -> Dict[str, Any]:
+    try:
+        return await get_user_detail(org_id, user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        status_code = 404 if exc.status_code == 404 else 502
+        raise HTTPException(status_code=status_code, detail=exc.message)
+
+
+@router.patch("/users/{user_id}")
+async def patch_user(
+    org_id: str,
+    user_id: str,
+    payload: UpdateUserRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    if payload.new_password:
+        ok, msg = check_password_complexity(payload.new_password)
+        if not ok:
+            raise HTTPException(status_code=400, detail=msg or "密码不符合复杂度要求")
+    try:
+        _, org_name = get_org_credentials(org_id)
+        res = await update_user(
+            org_id,
+            user_id,
+            display_name=payload.display_name,
+            given_name=payload.given_name,
+            surname=payload.surname,
+            usage_location=payload.usage_location,
+            account_enabled=payload.account_enabled,
+            new_password=payload.new_password,
+            force_change_password=payload.force_change_password,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+
+    record_audit(
+        "user",
+        "更新用户信息",
+        actor=admin,
+        org_id=org_id,
+        org_name=org_name,
+        target=user_id,
+        detail=f"fields={','.join(res.get('fields', []))}",
+        ip_address=get_client_ip(request),
+    )
+    return res
+
+
+@router.put("/users/{user_id}/licenses")
+async def put_user_licenses(
+    org_id: str,
+    user_id: str,
+    payload: UpdateLicensesRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        _, org_name = get_org_credentials(org_id)
+        res = await update_user_licenses(
+            org_id,
+            user_id,
+            target_sku_ids=payload.target_sku_ids,
+            add_sku_ids=payload.add_sku_ids,
+            remove_sku_ids=payload.remove_sku_ids,
+            ensure_usage_location=payload.ensure_usage_location,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+
+    record_audit(
+        "user",
+        "变更用户许可证",
+        actor=admin,
+        org_id=org_id,
+        org_name=org_name,
+        target=user_id,
+        detail=f"+{len(res['added'])} / -{len(res['removed'])}",
+        ip_address=get_client_ip(request),
+    )
+    return res
+
+
+@router.put("/users/{user_id}/roles")
+async def put_user_roles(
+    org_id: str,
+    user_id: str,
+    payload: UpdateRolesRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        _, org_name = get_org_credentials(org_id)
+        res = await update_user_roles(org_id, user_id, payload.role_definition_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+
+    record_audit(
+        "user",
+        "变更用户目录角色",
+        actor=admin,
+        org_id=org_id,
+        org_name=org_name,
+        target=user_id,
+        detail=f"+{len(res['added'])} / -{len(res['removed'])}",
+        ip_address=get_client_ip(request),
+    )
+    return res
+
+
+@router.post("/users/{user_id}/revoke-sessions")
+async def revoke_sessions(
+    org_id: str,
+    user_id: str,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        _, org_name = get_org_credentials(org_id)
+        res = await revoke_user_sessions(org_id, user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+
+    record_audit(
+        "user",
+        "撤销用户登录会话",
+        actor=admin,
+        org_id=org_id,
+        org_name=org_name,
+        target=user_id,
+        ip_address=get_client_ip(request),
+    )
+    return res
+
+
+@router.delete("/users/{user_id}")
+async def remove_user(
+    org_id: str,
+    user_id: str,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        _, org_name = get_org_credentials(org_id)
+        res = await delete_user(org_id, user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+
+    record_audit(
+        "user",
+        "删除用户（移入回收站）",
+        actor=admin,
+        org_id=org_id,
+        org_name=org_name,
+        target=user_id,
+        ip_address=get_client_ip(request),
+    )
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Recycle Bin (Deleted Users)
+# ---------------------------------------------------------------------------
+
+@router.get("/deleted-users")
+async def get_deleted_users(
+    org_id: str,
+    refresh: bool = False,
+    admin: str = Depends(get_current_admin),
+) -> List[Dict[str, Any]]:
+    try:
+        return await list_deleted_users(org_id, force_refresh=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=502, detail=exc.message)
+
+
+@router.post("/deleted-users/{user_id}/restore")
+async def restore_user(
+    org_id: str,
+    user_id: str,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        _, org_name = get_org_credentials(org_id)
+        res = await restore_deleted_user(org_id, user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+
+    record_audit(
+        "recycle_bin",
+        "恢复已删除用户",
+        actor=admin,
+        org_id=org_id,
+        org_name=org_name,
+        target=user_id,
+        ip_address=get_client_ip(request),
+    )
+    return res
+
+
+@router.delete("/deleted-users/{user_id}")
+async def purge_user(
+    org_id: str,
+    user_id: str,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        _, org_name = get_org_credentials(org_id)
+        res = await permanent_delete_user(org_id, user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+
+    record_audit(
+        "recycle_bin",
+        "彻底清除已删除用户",
+        actor=admin,
+        org_id=org_id,
+        org_name=org_name,
+        target=user_id,
+        ip_address=get_client_ip(request),
+    )
+    return res
+
+
+@router.post("/deleted-users/batch")
+async def batch_deleted(
+    org_id: str,
+    payload: DeletedBatchRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+) -> Dict[str, Any]:
+    try:
+        _, org_name = get_org_credentials(org_id)
+        res = await batch_deleted_users_action(org_id, payload.user_ids, payload.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
+
+    record_audit(
+        "recycle_bin",
+        f"回收站批量操作: {payload.action}",
+        status="success" if res["fail"] == 0 else "warning",
+        actor=admin,
+        org_id=org_id,
+        org_name=org_name,
+        detail=f"共 {res['total']} 个，成功 {res['success']}，失败 {res['fail']}",
+        ip_address=get_client_ip(request),
+    )
+    return res

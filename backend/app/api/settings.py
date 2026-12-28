@@ -1,0 +1,346 @@
+import csv
+import io
+from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.security import build_content_disposition, get_client_ip, get_current_admin
+from app.db.database import get_db
+from app.db.models import SystemSetting, to_utc_iso, utcnow
+from app.services.cache import org_cache
+from app.services.audit_service import list_audit_logs, record_audit
+from app.services.sku_service import (
+    delete_sku_mapping,
+    export_sku_mappings_json,
+    get_builtin_sku_seed,
+    import_sku_mappings_csv,
+    import_sku_mappings_json,
+    list_sku_mappings,
+    upsert_sku_mapping,
+)
+
+router = APIRouter(prefix="/api", tags=["设置、SKU 与审计"])
+
+
+class UpdateSettingsRequest(BaseModel):
+    settings: Dict[str, str]
+
+
+class SkuUpsertRequest(BaseModel):
+    sku_part_number: str
+    product_name: str
+
+
+@router.get("/settings")
+def get_settings(admin: str = Depends(get_current_admin), db: Session = Depends(get_db)) -> Dict[str, str]:
+    rows = db.scalars(select(SystemSetting)).all()
+    return {r.key: r.value for r in rows}
+
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+def _validate_setting(key: str, raw_val: str) -> str:
+    clean_val = str(raw_val).strip()
+    if key == "license_low_threshold":
+        try:
+            v = int(clean_val)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="许可证余量阈值必须为整数")
+        if v < 0:
+            raise HTTPException(status_code=400, detail="许可证余量阈值不能为负数")
+        return str(v)
+    if key == "license_low_percent":
+        try:
+            v = int(clean_val)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="许可证百分比阈值必须为整数")
+        if not (0 <= v <= 100):
+            raise HTTPException(status_code=400, detail="许可证百分比阈值需在 0-100 之间")
+        return str(v)
+    if key == "license_expiry_warning_days":
+        try:
+            v = int(clean_val)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="到期提醒天数必须为整数")
+        if v < 0:
+            raise HTTPException(status_code=400, detail="到期提醒天数不能为负数")
+        return str(v)
+    if key == "default_concurrency":
+        try:
+            v = int(clean_val)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="默认并发数必须为整数")
+        if not (1 <= v <= 20):
+            raise HTTPException(status_code=400, detail="默认并发数需在 1-20 之间")
+        return str(v)
+    if key == "timezone":
+        if not clean_val:
+            raise HTTPException(status_code=400, detail="时区不能为空")
+        try:
+            ZoneInfo(clean_val)
+        except (ZoneInfoNotFoundError, Exception):
+            raise HTTPException(status_code=400, detail="无效的时区名称")
+        return clean_val
+    return clean_val
+
+
+@router.put("/settings")
+def put_settings(
+    payload: UpdateSettingsRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, str]:
+    allowed_keys = {
+        "license_low_threshold",
+        "license_low_percent",
+        "license_expiry_warning_days",
+        "default_concurrency",
+        "timezone",
+    }
+    validated: Dict[str, str] = {}
+    for key, val in payload.settings.items():
+        if key not in allowed_keys:
+            continue
+        validated[key] = _validate_setting(key, val)
+
+    now = utcnow()
+    for key, clean_val in validated.items():
+        row = db.get(SystemSetting, key)
+        if row:
+            row.value = clean_val
+            row.updated_at = now
+        else:
+            db.add(SystemSetting(key=key, value=clean_val, updated_at=now))
+    db.commit()
+
+    org_cache.clear()
+    record_audit(
+        "settings",
+        "更新系统与预警配置",
+        actor=admin,
+        detail=", ".join(f"{k}={v}" for k, v in validated.items()),
+        ip_address=get_client_ip(request),
+        db=db,
+    )
+    rows = db.scalars(select(SystemSetting)).all()
+    return {r.key: r.value for r in rows}
+
+
+# ---------------------------------------------------------------------------
+# SKU mappings
+# ---------------------------------------------------------------------------
+
+@router.get("/skus")
+def get_skus(
+    search: str = "",
+    custom_only: bool = False,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=10, le=200),
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    items, total = list_sku_mappings(db, search=search, page=page, page_size=page_size, custom_only=custom_only)
+    seed_map = get_builtin_sku_seed()
+    return {
+        "items": [
+            {
+                "sku_part_number": it.sku_part_number,
+                "product_name": it.product_name,
+                "is_custom": bool(it.is_custom),
+                "is_builtin": it.sku_part_number in seed_map,
+                "updated_at": to_utc_iso(it.updated_at),
+            }
+            for it in items
+        ],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": max(1, (total + page_size - 1) // page_size),
+    }
+
+
+@router.post("/skus")
+def save_sku(
+    payload: SkuUpsertRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        it = upsert_sku_mapping(db, payload.sku_part_number, payload.product_name, is_custom=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    seed_map = get_builtin_sku_seed()
+    org_cache.clear()
+    record_audit(
+        "sku",
+        "保存 SKU 中文映射",
+        actor=admin,
+        target=it.sku_part_number,
+        detail=it.product_name,
+        ip_address=get_client_ip(request),
+        db=db,
+    )
+    return {
+        "sku_part_number": it.sku_part_number,
+        "product_name": it.product_name,
+        "is_custom": bool(it.is_custom),
+        "is_builtin": it.sku_part_number in seed_map,
+        "updated_at": to_utc_iso(it.updated_at),
+    }
+
+
+@router.delete("/skus/{sku_part_number}")
+def remove_sku(
+    sku_part_number: str,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        action = delete_sku_mapping(db, sku_part_number)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not action:
+        raise HTTPException(status_code=404, detail="SKU 映射不存在")
+    org_cache.clear()
+    record_audit(
+        "sku",
+        "恢复 SKU 默认映射" if action == "reset" else "删除 SKU 映射",
+        actor=admin,
+        target=sku_part_number,
+        ip_address=get_client_ip(request),
+        db=db,
+    )
+    return {"ok": True, "action": action}
+
+
+@router.get("/skus/export")
+def export_skus(admin: str = Depends(get_current_admin), db: Session = Depends(get_db)) -> Response:
+    content = export_sku_mappings_json(db)
+    return Response(
+        content=content.encode("utf-8"),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=sku_product_mapping.json"},
+    )
+
+
+@router.post("/skus/import")
+async def import_skus(
+    request: Request,
+    file: UploadFile = File(...),
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, int]:
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="上传文件大小不能超过 10 MB")
+    filename = (file.filename or "").lower()
+    try:
+        if filename.endswith(".csv"):
+            res = import_sku_mappings_csv(db, raw)
+        else:
+            res = import_sku_mappings_json(db, raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    org_cache.clear()
+    record_audit(
+        "sku",
+        "导入 SKU 映射表",
+        actor=admin,
+        target=file.filename or "upload",
+        detail=f"新增 {res['added']}，更新 {res['updated']}，跳过 {res['skipped']}",
+        ip_address=get_client_ip(request),
+        db=db,
+    )
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Audit logs
+# ---------------------------------------------------------------------------
+
+@router.get("/audit-logs/export")
+def export_audit_logs(
+    category: Optional[str] = None,
+    org_id: Optional[str] = None,
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Response:
+    items, _total = list_audit_logs(
+        db,
+        category=category or None,
+        org_id=org_id or None,
+        status=status or None,
+        search=search or None,
+        page=1,
+        page_size=5000,
+    )
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["时间 (UTC)", "操作人", "分类", "操作", "组织", "目标", "详情", "状态", "来源 IP"])
+    for it in items:
+        writer.writerow([
+            to_utc_iso(it.timestamp) or "",
+            it.actor,
+            it.category,
+            it.action,
+            it.org_name or "",
+            it.target or "",
+            it.detail or "",
+            it.status,
+            it.ip_address or "",
+        ])
+    return Response(
+        content=("\ufeff" + buf.getvalue()).encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": build_content_disposition("audit_logs.csv")},
+    )
+
+
+@router.get("/audit-logs")
+def get_audit_logs(
+    category: Optional[str] = None,
+    org_id: Optional[str] = None,
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=10, le=200),
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    items, total = list_audit_logs(
+        db, category=category, org_id=org_id, status=status, search=search, page=page, page_size=page_size
+    )
+    return {
+        "items": [
+            {
+                "id": it.id,
+                "timestamp": to_utc_iso(it.timestamp),
+                "actor": it.actor,
+                "category": it.category,
+                "action": it.action,
+                "org_id": it.org_id,
+                "org_name": it.org_name,
+                "target": it.target,
+                "detail": it.detail,
+                "status": it.status,
+                "ip_address": it.ip_address,
+            }
+            for it in items
+        ],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": max(1, (total + page_size - 1) // page_size),
+    }

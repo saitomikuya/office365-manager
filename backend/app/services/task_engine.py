@@ -1,0 +1,1122 @@
+import asyncio
+import time
+import csv
+import io
+import json
+import random
+import re
+import shutil
+import string
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import quote
+
+from openpyxl import Workbook
+from sqlalchemy import desc, func, select
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.core.security import check_password_complexity, cipher, generate_strong_password
+from app.db.database import db_session
+from app.db.models import BatchTask, BatchTaskItem, Organization, to_utc_iso, utcnow
+from app.services.cache import invalidate_org_cache
+from app.services.graph_client import (
+    GraphAPIError,
+    GraphCredentials,
+    graph_client,
+    normalize_error_message,
+)
+from app.services.org_service import get_org_credentials
+from app.services.user_service import get_tenant_country_code, list_normal_users_for_delete
+
+TASK_TYPE_LABELS: Dict[str, str] = {
+    "batch_create_rule": "规则批量创建",
+    "batch_create_csv": "CSV 导入创建",
+    "batch_delete": "批量删除用户",
+    "batch_reset_password": "批量重置密码",
+    "batch_license": "批量分配/回收许可",
+    "batch_status": "批量启用/禁用",
+}
+
+TASK_STATUS_LABELS: Dict[str, str] = {
+    "pending": "未启动",
+    "running": "运行中",
+    "paused": "暂停中",
+    "completed": "已完成",
+    "cancelled": "已终止",
+    "failed": "失败",
+}
+
+FIRST_NAMES = [
+    "James", "Mary", "Robert", "Patricia", "John", "Jennifer",
+    "Michael", "Linda", "William", "Elizabeth", "David", "Barbara",
+    "Richard", "Susan", "Joseph", "Jessica", "Thomas", "Sarah",
+    "Charles", "Karen", "Christopher", "Nancy", "Daniel", "Lisa",
+    "Matthew", "Betty", "Anthony", "Margaret", "Mark", "Sandra",
+    "Donald", "Ashley", "Steven", "Kimberly", "Paul", "Donna",
+    "Andrew", "Emily", "Joshua", "Michelle", "Kenneth", "Carol",
+    "Kevin", "Amanda", "Brian", "Melissa", "Edward", "Rebecca",
+]
+
+LAST_NAMES = [
+    "Smith", "Johnson", "Williams", "Jones", "Brown", "Davis",
+    "Miller", "Wilson", "Moore", "Taylor", "Anderson", "Thomas",
+    "Jackson", "White", "Harris", "Martin", "Thompson", "Garcia",
+    "Martinez", "Robinson", "Clark", "Rodriguez", "Lewis", "Lee",
+    "Walker", "Hall", "Allen", "Young", "King", "Wright",
+    "Scott", "Torres", "Nguyen", "Hill", "Flores", "Green",
+    "Adams", "Nelson", "Baker", "Hall", "Rivera", "Campbell",
+]
+
+
+def valid_upn(value: str) -> bool:
+    if not isinstance(value, str) or len(value) > 254:
+        return False
+    return bool(re.fullmatch(r"[a-zA-Z0-9_!#^~.'-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+", value))
+
+
+def parse_upn_list(raw_text: str) -> List[str]:
+    """Parse pasted or uploaded account lines (supports 'user@domain ---- password' or plain 'user@domain')."""
+    seen: Set[str] = set()
+    result: List[str] = []
+    for idx, line in enumerate((raw_text or "").splitlines(), 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if "----" in s:
+            upn = s.split("----", 1)[0].strip()
+        elif "," in s:
+            upn = s.split(",", 1)[0].strip()
+        elif "\t" in s:
+            upn = s.split("\t", 1)[0].strip()
+        else:
+            upn = s.split()[0].strip()
+        if not valid_upn(upn):
+            raise ValueError(f"第 {idx} 行登录名格式无效")
+        if upn.lower() not in seen:
+            seen.add(upn.lower())
+            result.append(upn)
+    return result
+
+
+def _sanitize_filename(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff_-]+", "_", name.strip())
+    return cleaned[:48] or "task"
+
+
+def _suffix_length(total_count: int) -> int:
+    n = 3
+    while 36 ** n < max(total_count, 1):
+        n += 1
+    return n
+
+
+def _generate_username_local(
+    prefix_type: str,
+    prefix_value: str,
+    suffix_type: str,
+    seq: int,
+    total_count: int,
+    first_name: str,
+    last_name: str,
+) -> str:
+    slen = _suffix_length(total_count)
+    if prefix_type == "custom":
+        base = re.sub(r"[^a-zA-Z0-9._-]", "", (prefix_value or "user").strip()) or "user"
+    elif prefix_type == "random":
+        base = "".join(random.choices(string.ascii_lowercase + string.digits, k=max(6, slen)))
+    else:
+        base = f"{first_name.lower()}.{last_name.lower()}"
+
+    if suffix_type == "random_digits":
+        suffix = "".join(random.choices(string.digits, k=max(4, slen)))
+    elif suffix_type == "sequential":
+        width = max(3, len(str(total_count)))
+        suffix = str(seq).zfill(width)
+    else:
+        suffix = ""
+
+    return f"{base}{suffix}"
+
+
+def preview_create_csv(raw_bytes: bytes, default_domain: str = "", default_sku_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Parse and validate a CSV file for batch_create_csv before creating a task."""
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw_bytes.decode("gb18030", errors="replace")
+
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        raise ValueError("CSV 文件缺少表头")
+
+    rows: List[Dict[str, Any]] = []
+    valid_count = 0
+    error_count = 0
+    seen_upns: Set[str] = set()
+
+    for idx, raw_row in enumerate(reader, start=2):
+        if idx > 5001:
+            raise ValueError("单次最多导入 5000 行")
+        norm = {k.strip().lower(): (v or "").strip() for k, v in raw_row.items() if k}
+        username = norm.get("username") or norm.get("local_part") or norm.get("upn") or norm.get("user_principal_name") or ""
+        domain = norm.get("domain") or default_domain.strip()
+        display_name = norm.get("display_name") or norm.get("name") or ""
+        given_name = norm.get("given_name") or norm.get("first_name") or ""
+        surname = norm.get("surname") or norm.get("last_name") or ""
+        password = norm.get("password") or ""
+        usage_location = (norm.get("usage_location") or "").upper()
+        sku_field = norm.get("sku_ids") or norm.get("licenses") or ""
+        row_skus = [s.strip() for s in re.split(r"[;|,]", sku_field) if s.strip()] if sku_field else list(default_sku_ids or [])
+
+        errors: List[str] = []
+        if None in raw_row:
+            errors.append("列数超出表头，请检查逗号和引号")
+        if "@" in username:
+            local_part, extracted_domain = username.split("@", 1)
+            upn = f"{local_part.strip()}@{extracted_domain.strip()}"
+            domain = extracted_domain.strip()
+        else:
+            local_part = username.strip()
+            if not local_part:
+                errors.append("缺少 username/upn")
+            if not domain:
+                errors.append("缺少 domain")
+            upn = f"{local_part}@{domain}" if local_part and domain else local_part
+
+        if not display_name:
+            if given_name or surname:
+                display_name = f"{given_name} {surname}".strip()
+            elif local_part:
+                display_name = local_part
+            else:
+                errors.append("缺少 display_name")
+
+        if not valid_upn(upn):
+            errors.append("请填写完整、有效的登录名和域名")
+        if upn and "@" in upn:
+            if upn.lower() in seen_upns:
+                errors.append("文件中 UPN 重复")
+            else:
+                seen_upns.add(upn.lower())
+
+        if password:
+            ok, msg = check_password_complexity(password)
+            if not ok:
+                errors.append(msg or "密码不符合复杂度")
+
+        if usage_location and not re.fullmatch("[A-Z]{2}", usage_location):
+            errors.append("usage_location 应为 2 位国家代码（如 US/CN）")
+
+        is_valid = len(errors) == 0
+        if is_valid:
+            valid_count += 1
+        else:
+            error_count += 1
+
+        rows.append(
+            {
+                "row_num": idx,
+                "display_name": display_name,
+                "given_name": given_name,
+                "surname": surname,
+                "username": local_part,
+                "domain": domain,
+                "upn": upn,
+                "password": password,
+                "auto_password": not bool(password),
+                "sku_ids": row_skus,
+                "usage_location": usage_location,
+                "valid": is_valid,
+                "errors": errors,
+            }
+        )
+
+    return {
+        "total": len(rows),
+        "valid_count": valid_count,
+        "error_count": error_count,
+        "rows": rows,
+    }
+
+
+def csv_create_template() -> str:
+    return "display_name,given_name,surname,username,domain,password,sku_ids,usage_location\n张三,三,张,zhang.san,example.com,,\"\",US\n"
+
+
+def serialize_task(task: BatchTask) -> Dict[str, Any]:
+    eta_seconds: Optional[int] = None
+    rate_per_min: Optional[float] = None
+    if task.status == "running" and task.started_at and task.processed_count > 0:
+        started = task.started_at
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        elapsed = max((datetime.now(timezone.utc) - started).total_seconds(), 0.5)
+        rate_per_sec = task.processed_count / elapsed
+        rate_per_min = round(rate_per_sec * 60, 1)
+        remaining = max(task.total_count - task.processed_count, 0)
+        if rate_per_sec > 0 and remaining > 0:
+            eta_seconds = int(remaining / rate_per_sec)
+
+    try:
+        cfg = json.loads(task.config_json or "{}")
+    except Exception:
+        cfg = {}
+    # Never leak custom_password plaintext outside detail/export carelessly; mask flag provided
+    safe_cfg = {k:v for k,v in cfg.items() if "password" not in k and not k.startswith("_")}
+    safe_cfg["has_custom_password"] = bool(cfg.get("custom_password_enc"))
+    for key in ("password_rule","force_change_password"):
+        if key in cfg:
+            safe_cfg[key] = cfg[key]
+    if safe_cfg.get("custom_password"):
+        safe_cfg["has_custom_password"] = True
+        safe_cfg.pop("custom_password", None)
+
+    skipped = max(0, task.total_count - task.processed_count) if task.status in ("completed","cancelled") else 0
+    progress_percent = round(((task.processed_count + skipped) / task.total_count) * 100, 1) if task.total_count > 0 else 0
+    return {
+        "id": task.id,
+        "name": task.name,
+        "org_id": task.org_id,
+        "org_name": task.org_name_snapshot,
+        "task_type": task.task_type,
+        "task_type_label": TASK_TYPE_LABELS.get(task.task_type, task.task_type),
+        "status": task.status,
+        "status_label": ("部分失败" if task.success_count else "全部失败") if task.status == "completed" and task.fail_count else ("重试结束，部分未执行" if task.status=="completed" and skipped else TASK_STATUS_LABELS.get(task.status, task.status)),
+        "skipped_count": skipped,
+        "config": safe_cfg,
+        "total_count": task.total_count,
+        "processed_count": task.processed_count,
+        "success_count": task.success_count,
+        "fail_count": task.fail_count,
+        "progress_percent": progress_percent,
+        "concurrency": task.concurrency,
+        "eta_seconds": eta_seconds,
+        "rate_per_min": rate_per_min,
+        "last_error": task.last_error,
+        "created_at": to_utc_iso(task.created_at),
+        "started_at": to_utc_iso(task.started_at),
+        "completed_at": to_utc_iso(task.completed_at),
+    }
+
+
+def get_task_failure_summary(db: Session, task_id: int) -> List[Dict[str, Any]]:
+    rows = db.execute(
+        select(BatchTaskItem.normalized_error, func.count(BatchTaskItem.id))
+        .where(BatchTaskItem.task_id == task_id, BatchTaskItem.status == "failed")
+        .group_by(BatchTaskItem.normalized_error)
+        .order_by(desc(func.count(BatchTaskItem.id)))
+    ).all()
+    return [{"reason": r[0] or "未知错误", "count": int(r[1])} for r in rows]
+
+
+def _encode_user_ref(ref: str) -> str:
+    """URL-encode user IDs or UPNs (preserving @, ., -, _) so guest #EXT# UPNs work safely."""
+    return quote(ref, safe="@.-_")
+
+
+def read_task_log_tail(task_dir: Optional[str], limit: int = 120, max_bytes: int = 131072) -> Tuple[List[str], bool]:
+    if not task_dir:
+        return [], False
+    log_path = Path(task_dir) / "task.log"
+    if not log_path.exists():
+        return [], False
+    try:
+        size = log_path.stat().st_size
+        truncated_by_bytes = False
+        with open(log_path, "rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+                truncated_by_bytes = True
+            chunk = fh.read()
+        text = chunk.decode("utf-8", errors="replace")
+        lines = text.splitlines()
+        if truncated_by_bytes and lines:
+            lines = lines[1:]
+        if len(lines) > limit:
+            return lines[-limit:], True
+        return lines, truncated_by_bytes
+    except Exception:
+        return [], False
+
+
+def create_batch_task(
+    db: Session,
+    org_id: str,
+    name: str,
+    task_type: str,
+    config: Dict[str, Any],
+    concurrency: int = 8,
+    prebuilt_items: Optional[List[Dict[str, Any]]] = None,
+) -> BatchTask:
+    if task_type not in TASK_TYPE_LABELS:
+        raise ValueError(f"不支持的任务类型: {task_type}")
+    org = db.get(Organization, org_id)
+    if not org:
+        raise ValueError("未找到指定组织")
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("任务名称不能为空")
+    concurrency = max(1, min(int(concurrency or 8), 20))
+
+    stored_config = dict(config or {})
+    if prebuilt_items and len(prebuilt_items) > 5000:
+        raise ValueError("单次最多处理 5000 人，请分批提交")
+    if stored_config.get("prefix_type") == "custom" and stored_config.get("suffix_type") == "none" and int(stored_config.get("total_count") or 0) > 1:
+        raise ValueError("多个账号使用相同前缀时，请添加后缀")
+    # Validate per task type
+    if task_type == "batch_create_rule":
+        total = int(stored_config.get("total_count") or 0)
+        if total > 5000:
+            raise ValueError("单次最多创建 5000 人，请分批处理")
+        if total <= 0:
+            raise ValueError("创建数量必须大于 0")
+        if not stored_config.get("domain"):
+            raise ValueError("请选择域名")
+        pw_rule = stored_config.get("password_rule", "random")
+        if pw_rule == "same":
+            pw = str(stored_config.get("custom_password") or "")
+            ok, msg = check_password_complexity(pw)
+            if not ok:
+                raise ValueError(msg or "统一密码不符合复杂度要求")
+            stored_config["custom_password_enc"] = cipher.encrypt(pw)
+            stored_config.pop("custom_password", None)
+        total_count = total
+
+    elif task_type == "batch_create_csv":
+        if not prebuilt_items:
+            raise ValueError("CSV 导入任务至少需要 1 条有效账号记录")
+        total_count = len(prebuilt_items)
+
+    elif task_type == "batch_delete":
+        delete_all = bool(stored_config.get("delete_all_normal"))
+        if delete_all:
+            total_count = len(prebuilt_items or [])
+            if not total_count:
+                raise ValueError("请重新核对待删除名单")
+        else:
+            if not prebuilt_items:
+                raise ValueError("请提供要删除的账号列表")
+            total_count = len(prebuilt_items)
+
+    elif task_type == "batch_reset_password":
+        if not prebuilt_items:
+            raise ValueError("请提供要重置密码的账号列表")
+        pw_rule = stored_config.get("password_rule", "random")
+        if pw_rule == "same":
+            pw = str(stored_config.get("custom_password") or "")
+            ok, msg = check_password_complexity(pw)
+            if not ok:
+                raise ValueError(msg or "统一密码不符合复杂度要求")
+            stored_config["custom_password_enc"] = cipher.encrypt(pw)
+            stored_config.pop("custom_password", None)
+        total_count = len(prebuilt_items)
+
+    elif task_type == "batch_license":
+        if not prebuilt_items:
+            raise ValueError("请提供要操作的账号列表")
+        add_skus = [s for s in stored_config.get("add_sku_ids", []) if s]
+        rem_skus = [s for s in stored_config.get("remove_sku_ids", []) if s]
+        if set(add_skus) & set(rem_skus):
+            raise ValueError("同一许可不能同时添加和移除")
+        if not add_skus and not rem_skus:
+            raise ValueError("请至少选择一个要添加或移除的许可证")
+        total_count = len(prebuilt_items)
+
+    elif task_type == "batch_status":
+        if not prebuilt_items:
+            raise ValueError("请提供要操作的账号列表")
+        if "account_enabled" not in stored_config:
+            raise ValueError("请指定目标启用状态")
+        total_count = len(prebuilt_items)
+    else:
+        total_count = len(prebuilt_items or [])
+
+    # Ensure we never persist raw custom_password plaintext in config_json
+    stored_config.pop("custom_password", None)
+
+    task = BatchTask(
+        name=clean_name,
+        org_id=org.id,
+        org_name_snapshot=org.name,
+        task_type=task_type,
+        status="pending",
+        config_json=json.dumps(stored_config, ensure_ascii=False),
+        total_count=total_count,
+        processed_count=0,
+        success_count=0,
+        fail_count=0,
+        concurrency=concurrency,
+    )
+    db.add(task)
+    db.flush()
+
+    settings.ensure_dirs()
+    task_dir = settings.tasks_dir / f"task_{task.id}_{_sanitize_filename(clean_name)}"
+    task_dir.mkdir(parents=True, exist_ok=True)
+    task.task_dir = str(task_dir)
+
+    if prebuilt_items:
+        item_objs: List[BatchTaskItem] = []
+        for idx, item in enumerate(prebuilt_items, start=1):
+            pw_plain = item.get("password") or ""
+            pw_enc = cipher.encrypt(pw_plain) if pw_plain else None
+            extra = item.get("extra") or {}
+            item_objs.append(
+                BatchTaskItem(
+                    task_id=task.id,
+                    seq=idx,
+                    target_upn=item["target_upn"],
+                    display_name=item.get("display_name"),
+                    given_name=item.get("given_name"),
+                    surname=item.get("surname"),
+                    password_enc=pw_enc,
+                    extra_json=json.dumps(extra, ensure_ascii=False),
+                    status="pending",
+                )
+            )
+        db.bulk_save_objects(item_objs)
+
+    db.commit()
+    db.refresh(task)
+    return task
+
+
+def export_task_results(db: Session, task_id: int, fmt: str = "txt", separator: str = " ---- ", sensitive: bool = False) -> Tuple[bytes, str, str]:
+    task = db.get(BatchTask, task_id)
+    if not task:
+        raise ValueError("任务不存在")
+    items = list(
+        db.scalars(
+            select(BatchTaskItem)
+            .where(BatchTaskItem.task_id == task_id)
+            .order_by(BatchTaskItem.seq.asc(), BatchTaskItem.id.asc())
+        ).all()
+    )
+    fmt = fmt.lower().strip()
+    base_name = f"{_sanitize_filename(task.name)}_task{task.id}"
+
+    def _dec_pw(item: BatchTaskItem) -> str:
+        if not sensitive or not item.password_enc:
+            return ""
+        try:
+            return cipher.decrypt(item.password_enc)
+        except Exception:
+            return ""
+
+    if fmt == "txt":
+        lines: List[str] = []
+        for item in items:
+            if sensitive and task.task_type in ("batch_create_rule", "batch_create_csv", "batch_reset_password"):
+                if item.status != "success" and not json.loads(item.extra_json or "{}").get("created_id"):
+                    continue
+                pw = _dec_pw(item)
+                lines.append(f"{item.target_upn}{separator}{pw}")
+            else:
+                lines.append(f"{item.target_upn}{separator}{item.status}{separator}{item.message or ''}")
+        content = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
+        return content, "text/plain; charset=utf-8", f"{base_name}.txt"
+
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["序号", "账号 (UPN)", "显示名称", "姓", "名", "密码", "状态", "详情", "处理时间"])
+        for item in items:
+            writer.writerow([
+                item.seq,
+                item.target_upn,
+                item.display_name or "",
+                item.surname or "",
+                item.given_name or "",
+                _dec_pw(item) if item.status == "success" or json.loads(item.extra_json or "{}").get("created_id") else "",
+                item.status,
+                item.message or "",
+                to_utc_iso(item.processed_at) or "",
+            ])
+        return ("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"{base_name}.csv"
+
+    if fmt == "xlsx":
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "任务结果"
+        ws.append(["序号", "账号 (UPN)", "显示名称", "姓", "名", "密码", "状态", "详情", "处理时间"])
+        for item in items:
+            ws.append([
+                item.seq,
+                item.target_upn,
+                item.display_name or "",
+                item.surname or "",
+                item.given_name or "",
+                _dec_pw(item) if item.status == "success" or json.loads(item.extra_json or "{}").get("created_id") else "",
+                item.status,
+                item.message or "",
+                to_utc_iso(item.processed_at) or "",
+            ])
+        out = io.BytesIO()
+        wb.save(out)
+        return (
+            out.getvalue(),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            f"{base_name}.xlsx",
+        )
+
+    raise ValueError("导出格式仅支持 txt、csv、xlsx")
+
+
+@dataclass
+class TaskRunState:
+    task_id: int
+    pause_event: asyncio.Event = field(default_factory=asyncio.Event)
+    cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    async_task: Optional[asyncio.Task] = None
+
+
+class TaskEngine:
+    """In-process async batch task orchestrator backed by SQLite WAL for durability."""
+
+    def __init__(self) -> None:
+        self._runs: Dict[int, TaskRunState] = {}
+        self._lock = asyncio.Lock()
+
+    async def _validate_delete(self, task_id: int, failed_only: bool = False) -> None:
+        with db_session() as db:
+            task = db.get(BatchTask, task_id)
+            if not task or task.task_type != "batch_delete":
+                return
+            org_id = task.org_id
+            cfg = json.loads(task.config_json)
+            initial = not task.started_at
+            if initial and time.time() - cfg.get("_reviewed_at", 0) > 600:
+                raise ValueError("删除预览已过期，请重新核对名单并创建任务")
+            rows = db.scalars(select(BatchTaskItem).where(
+                BatchTaskItem.task_id == task_id,
+                BatchTaskItem.status == ("failed" if failed_only else "pending")
+            )).all()
+            snapshot = {r.target_upn.lower(): json.loads(r.extra_json).get("user_id") for r in rows}
+        if not snapshot or not all(snapshot.values()):
+            raise ValueError("没有已核实的账号，请重新预览并创建任务")
+        try:
+            live = await list_normal_users_for_delete(org_id, cfg.get("exclude_upns") or [])
+        except GraphAPIError as exc:
+            raise ValueError("角色核验未完成，已停止删除。" + exc.message) from exc
+        current = {r["user_principal_name"].lower():r["id"] for r in live}
+        if ((initial and cfg.get("delete_all_normal") and snapshot != current)
+                or any(current.get(upn) != uid for upn,uid in snapshot.items())):
+            raise ValueError("名单或角色已变化，未执行删除。请重新预览")
+
+    async def start_or_resume(self, task_id: int) -> None:
+        await self._validate_delete(task_id)
+        async with self._lock:
+            existing = self._runs.get(task_id)
+            if existing and existing.async_task and not existing.async_task.done():
+                if existing.cancel_event.is_set():
+                    raise ValueError("任务正在收尾，请稍后再试")
+                existing.pause_event.set()
+                with db_session() as db:
+                    task = db.get(BatchTask, task_id)
+                    if task:
+                        task.status = "running"
+                        task.last_error = None
+                        task.updated_at = utcnow()
+                return
+
+            with db_session() as db:
+                task = db.get(BatchTask, task_id)
+                if not task:
+                    raise ValueError("任务不存在")
+                if task.status not in ("pending", "paused", "failed"):
+                    raise ValueError(f"当前状态（{TASK_STATUS_LABELS.get(task.status, task.status)}）无法启动")
+                if not task.org_id:
+                    raise ValueError("任务关联的组织已被删除，无法执行")
+                task.status = "running"
+                task.last_error = None
+                if task.started_at is None:
+                    task.started_at = utcnow()
+                task.updated_at = utcnow()
+
+            state = TaskRunState(task_id=task_id)
+            state.pause_event.set()
+            state.async_task = asyncio.create_task(self._run_task(state), name=f"batch-task-{task_id}")
+            self._runs[task_id] = state
+
+    async def pause(self, task_id: int) -> None:
+        async with self._lock:
+            state = self._runs.get(task_id)
+            if state and state.async_task and not state.async_task.done():
+                state.pause_event.clear()
+            with db_session() as db:
+                task = db.get(BatchTask, task_id)
+                if not task:
+                    raise ValueError("任务不存在")
+                if task.status != "running":
+                    raise ValueError("仅运行中的任务可以暂停")
+                task.status = "paused"
+                task.updated_at = utcnow()
+
+    async def cancel(self, task_id: int) -> None:
+        async with self._lock:
+            state = self._runs.get(task_id)
+            if state and state.async_task and not state.async_task.done():
+                state.cancel_event.set()
+                state.pause_event.set()
+            with db_session() as db:
+                task = db.get(BatchTask, task_id)
+                if not task:
+                    raise ValueError("任务不存在")
+                if task.status not in ("pending", "running", "paused"):
+                    raise ValueError("当前状态无法终止")
+                task.status = "cancelled"
+                task.completed_at = utcnow()
+                task.updated_at = utcnow()
+
+    async def retry_failed_items(self, task_id: int) -> int:
+        await self._validate_delete(task_id, failed_only=True)
+        async with self._lock:
+            existing = self._runs.get(task_id)
+            if existing and existing.async_task and not existing.async_task.done():
+                raise ValueError("任务正在运行中，请先暂停或等待完成后再重试失败项")
+
+            with db_session() as db:
+                task = db.get(BatchTask, task_id)
+                if not task:
+                    raise ValueError("任务不存在")
+                if task.status == "running":
+                    raise ValueError("任务正在运行中，无法重试")
+                if not task.org_id:
+                    raise ValueError("任务关联的组织已被删除，无法重试")
+
+                failed_items = list(
+                    db.scalars(
+                        select(BatchTaskItem).where(
+                            BatchTaskItem.task_id == task_id,
+                            BatchTaskItem.status == "failed",
+                        )
+                    ).all()
+                )
+                if not failed_items:
+                    raise ValueError("没有可重试的失败记录")
+
+                if any(json.loads(item.extra_json or "{}").get("uncertain") for item in failed_items):
+                    raise ValueError("含结果待核实的操作，请先核对目录，避免重复执行")
+                # Freeze never-attempted rows after termination. They cannot be picked up by a retry.
+                if task.status == "cancelled":
+                    db.query(BatchTaskItem).filter_by(task_id=task_id, status="pending").update(
+                        {"status":"skipped","message":"已终止，未执行"})
+                elif db.scalar(select(BatchTaskItem.id).filter_by(task_id=task_id, status="pending").limit(1)):
+                    raise ValueError("仍有未处理项目，请先继续或终止原任务")
+                for item in failed_items:
+                    item.status = "pending"
+                    item.message = None
+                    item.normalized_error = None
+                    item.processed_at = None
+
+                success_count = db.scalar(
+                    select(func.count(BatchTaskItem.id)).where(
+                        BatchTaskItem.task_id == task_id,
+                        BatchTaskItem.status == "success",
+                    )
+                ) or 0
+                task.success_count = int(success_count)
+                task.processed_count = int(success_count)
+                task.fail_count = 0
+                task.status = "paused"
+                task.completed_at = None
+                task.last_error = None
+                task.updated_at = utcnow()
+                reset_count = len(failed_items)
+
+        await self.start_or_resume(task_id)
+        return reset_count
+
+    async def delete_task_artifacts(self, task_id: int) -> None:
+        await self.cancel_if_active(task_id)
+        with db_session() as db:
+            task = db.get(BatchTask, task_id)
+            if not task:
+                raise ValueError("任务不存在")
+            task_dir = task.task_dir
+            db.delete(task)
+        if task_dir:
+            shutil.rmtree(task_dir, ignore_errors=True)
+
+    async def cancel_if_active(self, task_id: int) -> None:
+        state = self._runs.get(task_id)
+        if state and state.async_task and not state.async_task.done():
+            state.cancel_event.set()
+            state.pause_event.set()
+            try:
+                await asyncio.wait_for(state.async_task, timeout=5.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                state.async_task.cancel()
+
+    async def shutdown(self) -> None:
+        """Gracefully mark running tasks as paused on shutdown so they can resume after restart."""
+        active = [s for s in self._runs.values() if s.async_task and not s.async_task.done()]
+        active_ids = [s.task_id for s in active]
+        for s in active:
+            s.cancel_event.set()
+            s.pause_event.set()
+        if active:
+            await asyncio.gather(*[s.async_task for s in active if s.async_task], return_exceptions=True)
+        if active_ids:
+            now = utcnow()
+            with db_session() as db:
+                tasks = db.scalars(
+                    select(BatchTask).where(BatchTask.id.in_(active_ids), BatchTask.status == "running")
+                ).all()
+                for task in tasks:
+                    task.status = "paused"
+                    task.last_error = "服务重启中断，可点击继续从断点恢复"
+                    task.updated_at = now
+
+    def _append_log(self, log_path: Optional[Path], upn: str, status: str, message: str) -> None:
+        if not log_path:
+            return
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(f"[{ts}]\t{status.upper()}\t{upn}\t{message}\n")
+        except Exception:
+            pass
+
+    def _prepare_pending_items(
+        self, task_id: int, org_id: str, task_type: str, cfg: Dict[str, Any], creds: GraphCredentials
+    ) -> None:
+        """Generate BatchTaskItem rows lazily for rule-create or delete-all tasks if not yet created."""
+        with db_session() as db:
+            existing_count = db.scalar(
+                select(func.count(BatchTaskItem.id)).where(BatchTaskItem.task_id == task_id)
+            ) or 0
+            if existing_count > 0:
+                return
+
+        if task_type == "batch_create_rule":
+            total = int(cfg.get("total_count") or 0)
+            domain = cfg.get("domain", "")
+            prefix_type = cfg.get("prefix_type", "name")
+            prefix_value = cfg.get("prefix_value", "")
+            suffix_type = cfg.get("suffix_type", "random_digits")
+            pw_rule = cfg.get("password_rule", "random")
+            same_pw = ""
+            if pw_rule == "same" and cfg.get("custom_password_enc"):
+                same_pw = cipher.decrypt(cfg["custom_password_enc"])
+
+            used_locals: Set[str] = set()
+            items_to_add: List[BatchTaskItem] = []
+            for seq in range(1, total + 1):
+                first = random.choice(FIRST_NAMES)
+                last = random.choice(LAST_NAMES)
+                # Ensure unique local part within task
+                for _ in range(50):
+                    local = _generate_username_local(prefix_type, prefix_value, suffix_type, seq, total, first, last)
+                    if local.lower() not in used_locals:
+                        used_locals.add(local.lower())
+                        break
+                    first = random.choice(FIRST_NAMES)
+                    last = random.choice(LAST_NAMES)
+                else:
+                    local = f"{local}{seq}"
+                    used_locals.add(local.lower())
+
+                pw = same_pw if (pw_rule == "same" and same_pw) else generate_strong_password()
+                items_to_add.append(
+                    BatchTaskItem(
+                        task_id=task_id,
+                        seq=seq,
+                        target_upn=f"{local}@{domain}",
+                        display_name=f"{first} {last}",
+                        given_name=first,
+                        surname=last,
+                        password_enc=cipher.encrypt(pw),
+                        extra_json=json.dumps({"sku_ids": cfg.get("sku_ids") or []}, ensure_ascii=False),
+                        status="pending",
+                    )
+                )
+            with db_session() as db:
+                db.bulk_save_objects(items_to_add)
+                task = db.get(BatchTask, task_id)
+                if task:
+                    task.total_count = len(items_to_add)
+
+        elif task_type == "batch_delete":
+            raise ValueError("缺少已复核的删除名单，已停止执行")
+
+    async def _run_task(self, state: TaskRunState) -> None:
+        task_id = state.task_id
+        log_path: Optional[Path] = None
+        try:
+            with db_session() as db:
+                task = db.get(BatchTask, task_id)
+                if not task:
+                    return
+                org_id = task.org_id
+                task_type = task.task_type
+                concurrency = max(1, min(task.concurrency, 20))
+                cfg = json.loads(task.config_json or "{}")
+                if task.task_dir:
+                    log_path = Path(task.task_dir) / "task.log"
+
+            if not org_id:
+                raise RuntimeError("任务关联组织不存在")
+
+            creds, _ = get_org_credentials(org_id)
+            default_loc = (cfg.get("usage_location") or cfg.get("ensure_usage_location") or "").strip().upper()
+            if not default_loc and task_type in ("batch_create_rule", "batch_create_csv", "batch_license"):
+                default_loc = await get_tenant_country_code(creds)
+
+            # Lazily populate items for rule create / delete all
+            await asyncio.to_thread(self._prepare_pending_items, task_id, org_id, task_type, cfg, creds)
+
+            with db_session() as db:
+                pending_ids = list(
+                    db.scalars(
+                        select(BatchTaskItem.id)
+                        .where(BatchTaskItem.task_id == task_id, BatchTaskItem.status == "pending")
+                        .order_by(BatchTaskItem.seq.asc(), BatchTaskItem.id.asc())
+                    ).all()
+                )
+
+            if not pending_ids:
+                with db_session() as db:
+                    task = db.get(BatchTask, task_id)
+                    if task and task.status == "running":
+                        task.status = "completed"
+                        task.completed_at = utcnow()
+                return
+
+            # Precompute shared password for batch_reset_password if rule == 'same'
+            shared_reset_pw: Optional[str] = None
+            if task_type == "batch_reset_password" and cfg.get("password_rule") == "same" and cfg.get("custom_password_enc"):
+                shared_reset_pw = cipher.decrypt(cfg["custom_password_enc"])
+
+            sem = asyncio.Semaphore(concurrency)
+
+            async def _worker(item_id: int) -> None:
+                await state.pause_event.wait()
+                if state.cancel_event.is_set():
+                    return
+
+                async with sem:
+                    await state.pause_event.wait()
+                    if state.cancel_event.is_set():
+                        return
+
+                    with db_session() as db:
+                        item = db.get(BatchTaskItem, item_id)
+                        if not item or item.status != "pending":
+                            return
+                        upn = item.target_upn
+                        display_name = item.display_name or upn.split("@")[0]
+                        given_name = item.given_name
+                        surname = item.surname
+                        pw_enc = item.password_enc
+                        extra = json.loads(item.extra_json or "{}")
+                        prior_in_flight = bool(extra.get("in_flight"))
+                        if not prior_in_flight:
+                            extra["in_flight"] = True
+                            item.extra_json = json.dumps(extra, ensure_ascii=False)
+
+                    def checkpoint() -> None:
+                        with db_session() as db:
+                            row = db.get(BatchTaskItem, item_id)
+                            if row:
+                                row.extra_json = json.dumps(extra, ensure_ascii=False)
+                                row.password_enc = new_pw_enc
+
+                    success = False
+                    message = ""
+                    new_pw_enc: Optional[str] = pw_enc
+
+                    try:
+                        if prior_in_flight:
+                            raise GraphAPIError("中断前的写入结果待核实，请核对外部状态", error_code="WriteUncertain")
+                        if task_type in ("batch_create_rule", "batch_create_csv"):
+                            pw_plain = cipher.decrypt(pw_enc) if pw_enc else generate_strong_password()
+                            new_pw_enc = cipher.encrypt(pw_plain)
+                            loc = (extra.get("usage_location") or default_loc or "US").upper()
+                            local_part = upn.split("@", 1)[0]
+                            payload: Dict[str, Any] = {
+                                "accountEnabled": True,
+                                "userType": "Member",
+                                "displayName": display_name,
+                                "mailNickname": local_part,
+                                "userPrincipalName": upn,
+                                "usageLocation": loc,
+                                "passwordProfile": {
+                                    "password": pw_plain,
+                                    "forceChangePasswordNextSignIn": bool(cfg.get("force_change_password", False)),
+                                },
+                            }
+                            if given_name:
+                                payload["givenName"] = given_name
+                            if surname:
+                                payload["surname"] = surname
+                            uid = extra.get("created_id")
+                            if not uid:
+                                if not pw_enc:
+                                    checkpoint()
+                                created = await graph_client.request(creds, "POST", "/users", json_body=payload)
+                                uid = created.get("id")
+                                if not uid:
+                                    raise GraphAPIError("未收到新账号标识，请核对目录", error_code="WriteUncertain")
+                                extra["created_id"] = uid
+                                checkpoint()
+                            sku_ids = [s for s in (extra.get("sku_ids") or cfg.get("sku_ids") or []) if s]
+                            if uid and sku_ids:
+                                await graph_client.request(
+                                    creds,
+                                    "POST",
+                                    f"/users/{uid}/assignLicense",
+                                    json_body={
+                                        "addLicenses": [{"skuId": sid, "disabledPlans": []} for sid in sku_ids],
+                                        "removeLicenses": [],
+                                    },
+                                )
+                                message = f"创建成功并分配 {len(sku_ids)} 个许可"
+                            else:
+                                message = "创建成功"
+                            success = True
+
+                        elif task_type == "batch_delete":
+                            target = _encode_user_ref(extra["user_id"])
+                            await graph_client.request(creds, "DELETE", f"/users/{target}")
+                            message = "删除成功"
+                            success = True
+
+                        elif task_type == "batch_reset_password":
+                            new_pw = shared_reset_pw or generate_strong_password()
+                            new_pw_enc = cipher.encrypt(new_pw)
+                            checkpoint()
+                            encoded_upn = _encode_user_ref(upn)
+                            await graph_client.request(
+                                creds,
+                                "PATCH",
+                                f"/users/{encoded_upn}",
+                                json_body={
+                                    "passwordProfile": {
+                                        "password": new_pw,
+                                        "forceChangePasswordNextSignIn": bool(cfg.get("force_change_password", False)),
+                                    }
+                                },
+                            )
+                            message = "密码重置成功"
+                            success = True
+
+                        elif task_type == "batch_license":
+                            add_skus = [s for s in (cfg.get("add_sku_ids") or []) if s]
+                            rem_skus = [s for s in (cfg.get("remove_sku_ids") or []) if s]
+                            encoded_upn = _encode_user_ref(upn)
+                            if add_skus:
+                                u_info = await graph_client.request(creds, "GET", f"/users/{encoded_upn}", params={"$select": "id,usageLocation"})
+                                if isinstance(u_info, dict) and not u_info.get("usageLocation"):
+                                    await graph_client.request(
+                                        creds, "PATCH", f"/users/{encoded_upn}", json_body={"usageLocation": default_loc or "US"}
+                                    )
+                            await graph_client.request(
+                                creds,
+                                "POST",
+                                f"/users/{encoded_upn}/assignLicense",
+                                json_body={
+                                    "addLicenses": [{"skuId": sid, "disabledPlans": []} for sid in add_skus],
+                                    "removeLicenses": rem_skus,
+                                },
+                            )
+                            message = f"已更新许可（+{len(add_skus)} / -{len(rem_skus)}）"
+                            success = True
+
+                        elif task_type == "batch_status":
+                            target_enabled = bool(cfg.get("account_enabled"))
+                            encoded_upn = _encode_user_ref(upn)
+                            if not extra.get("status_updated"):
+                                await graph_client.request(
+                                    creds, "PATCH", f"/users/{encoded_upn}", json_body={"accountEnabled": target_enabled}
+                                )
+                                extra["status_updated"] = True
+                                checkpoint()
+                            msg_parts = ["已启用" if target_enabled else "已禁用"]
+                            if not target_enabled and cfg.get("revoke_sessions"):
+                                await graph_client.request(creds, "POST", f"/users/{encoded_upn}/revokeSignInSessions")
+                                msg_parts.append("已撤销会话")
+                            message = "，".join(msg_parts)
+                            success = True
+
+                    except GraphAPIError as exc:
+                        success = False
+                        message = exc.message
+                        if extra.get("created_id"):
+                            message = "账号已创建，许可未分配。" + message
+                        if extra.get("status_updated"):
+                            message = "状态已更新，会话未撤销。" + message
+                        if exc.error_code == "WriteUncertain":
+                            extra["uncertain"] = True
+                    except Exception as exc:
+                        success = False
+                        message = str(exc)
+
+                    extra.pop("in_flight", None)
+                    norm_err = None if success else normalize_error_message(message)
+                    with db_session() as db:
+                        item = db.get(BatchTaskItem, item_id)
+                        task = db.get(BatchTask, task_id)
+                        if item and task:
+                            item.status = "success" if success else "failed"
+                            item.message = message[:1000]
+                            item.normalized_error = norm_err
+                            item.password_enc = new_pw_enc
+                            item.extra_json = json.dumps(extra, ensure_ascii=False)
+                            item.processed_at = utcnow()
+                            task.processed_count += 1
+                            if success:
+                                task.success_count += 1
+                            else:
+                                task.fail_count += 1
+                            task.updated_at = utcnow()
+
+                    self._append_log(log_path, upn, "success" if success else "failed", message)
+
+            queue = iter(pending_ids)
+
+            async def consume():
+                for iid in queue:
+                    if state.cancel_event.is_set():
+                        break
+                    await _worker(iid)
+                    await asyncio.sleep(0)
+
+            await asyncio.gather(*(consume() for _ in range(min(concurrency,len(pending_ids)))))
+
+            # Finalize status if not cancelled externally
+            with db_session() as db:
+                task = db.get(BatchTask, task_id)
+                if task and not state.cancel_event.is_set():
+                    remaining = db.scalar(
+                        select(func.count(BatchTaskItem.id)).where(
+                            BatchTaskItem.task_id == task_id, BatchTaskItem.status == "pending"
+                        )
+                    ) or 0
+                    if remaining == 0 and task.status in ("running", "paused"):
+                        task.status = "completed"
+                        task.completed_at = utcnow()
+                        task.updated_at = utcnow()
+
+        except Exception as exc:
+            with db_session() as db:
+                task = db.get(BatchTask, task_id)
+                if task and not state.cancel_event.is_set():
+                    task.status = "failed"
+                    task.last_error = str(exc)[:1000]
+                    task.updated_at = utcnow()
+            self._append_log(log_path, "SYSTEM", "failed", str(exc))
+        finally:
+            try:
+                if "org_id" in locals() and org_id:
+                    invalidate_org_cache(org_id)
+            except Exception:
+                pass
+            self._runs.pop(task_id, None)
+
+
+task_engine = TaskEngine()

@@ -1,0 +1,184 @@
+from datetime import datetime, timedelta, timezone
+import io
+import json
+
+from app.core.security import cipher
+from app.db.database import db_session
+from app.db.models import Organization
+from app.services.graph_client import graph_client
+
+
+def test_org_crud_no_secret_leak(auth_client, create_sample_org):
+    org = create_sample_org(name="Contoso CN", cloud_env="china")
+    assert org["cloud_env"] == "china"
+    assert org["cloud_env_label"] == "世纪互联"
+    assert "client_secret" not in org
+    assert "client_secret_enc" not in org
+
+    # Ensure secret is encrypted at rest in DB
+    with db_session() as db:
+        row = db.get(Organization, org["id"])
+        assert row is not None
+        assert "super-secret-value-xyz" not in row.client_secret_enc
+
+    # Update without secret keeps existing secret
+    upd = auth_client.put(f"/api/orgs/{org['id']}", json={"name": "Contoso China", "notes": "updated"})
+    assert upd.status_code == 200
+    assert upd.json()["name"] == "Contoso China"
+
+    # CSV template & export omit secret
+    tpl = auth_client.get("/api/orgs/template")
+    assert tpl.status_code == 200
+    assert "cloud_env" in tpl.text
+
+    exp = auth_client.get("/api/orgs/export")
+    assert exp.status_code == 200
+    assert "super-secret-value-xyz" not in exp.text
+    assert "Contoso China" in exp.text
+
+    # CSV import
+    csv_data = (
+        "name,cloud_env,client_id,tenant_id,client_secret,notes\n"
+        "Imported Org,global,cid-1,tid-1,sec-1,from csv\n"
+    ).encode("utf-8")
+    imp = auth_client.post("/api/orgs/import", files={"file": ("orgs.csv", io.BytesIO(csv_data), "text/csv")})
+    assert imp.status_code == 200
+    assert imp.json()["added"] == 1
+
+    # Delete
+    del_resp = auth_client.delete(f"/api/orgs/{org['id']}")
+    assert del_resp.status_code == 200
+
+
+def test_org_test_and_summary_alerts(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()
+    soon = (datetime.now(timezone.utc) + timedelta(days=10)).isoformat()
+
+    async def fake_request(creds, method, endpoint, params=None, json_body=None, extra_headers=None, allow_404=False):
+        if endpoint == "/organization":
+            return {"value": [{"displayName": "Test Tenant", "countryLetterCode": "SG"}]}
+        if endpoint == "/users/$count":
+            return "42"
+        if endpoint == "/subscribedSkus":
+            return {"value": []}
+        return {}
+
+    async def fake_get_all_pages(creds, endpoint, params=None, extra_headers=None, max_pages=200):
+        if endpoint == "/subscribedSkus":
+            return [
+                {
+                    "skuId": "sku-e3",
+                    "skuPartNumber": "SPE_E3",
+                    "capabilityStatus": "Enabled",
+                    "consumedUnits": 98,
+                    "prepaidUnits": {"enabled": 100, "warning": 0, "suspended": 0},
+                }
+            ]
+        if endpoint == "/directory/subscriptions":
+            return [{"skuId": "sku-e3", "status": "Enabled", "nextLifecycleDateTime": soon}]
+        if endpoint == "/domains":
+            return [{"id": "contoso.com", "isVerified": True, "isDefault": True, "isInitial": False}]
+        if endpoint == "/directoryRoles":
+            return [{"id": "r-ga", "displayName": "Global Administrator"}]
+        if endpoint == "/directoryRoles/r-ga/members":
+            return [{"id": "admin-1"}, {"id": "admin-2"}]
+        return []
+
+    monkeypatch.setattr(graph_client, "request", fake_request)
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_get_all_pages)
+
+    test_res = auth_client.post(f"/api/orgs/{org['id']}/test")
+    assert test_res.status_code == 200
+    assert test_res.json()["api_status"] == "ok"
+
+    summary = auth_client.get(f"/api/orgs/{org['id']}/summary")
+    assert summary.status_code == 200
+    data = summary.json()
+    assert data["total_users"] == 42
+    assert data["country_code"] == "SG"
+    assert data["global_admin_count"] == 2
+    lic = data["licenses"][0]
+    assert lic["sku_part_number"] == "SPE_E3"
+    assert "E3" in lic["product_name"]
+    assert lic["is_low_stock"] is True
+    assert lic["is_expiring_soon"] is True
+    assert len(lic["alerts"]) == 2
+
+
+def test_import_legacy_config_json_and_csv(auth_client):
+    # 1. Legacy office365-manager config.json (ignores password_hash and old id, encrypts secret)
+    legacy_cfg = {
+        "password_hash": "8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918",
+        "organizations": [
+            {
+                "id": "old-id-1",
+                "name": "Legacy Global A",
+                "client_id": "legacy-cid-a",
+                "tenant_id": "legacy-tid-a",
+                "client_secret": "legacy-secret-alpha",
+            },
+            {
+                "id": "old-id-2",
+                "name": "Legacy Global A",  # duplicate name should be skipped
+                "client_id": "legacy-cid-dup",
+                "tenant_id": "legacy-tid-dup",
+                "client_secret": "legacy-secret-dup",
+            },
+            {
+                "id": "old-id-3",
+                "name": "Legacy Invalid",
+                "client_id": "legacy-cid-bad",
+                "tenant_id": "none",
+                "client_secret": "legacy-secret-bad",
+            },
+        ],
+    }
+    raw_cfg = json.dumps(legacy_cfg).encode("utf-8")
+    r1 = auth_client.post("/api/orgs/import", files={"file": ("config.json", io.BytesIO(raw_cfg), "application/json")})
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["added"] == 1
+    assert len(r1.json()["errors"]) == 2
+
+    # 2. Legacy 4-column CSV without cloud_env or notes
+    legacy_csv = (
+        "name,client_id,tenant_id,client_secret\n"
+        "Legacy CSV Org,csv-cid-1,csv-tid-1,csv-secret-1\n"
+    ).encode("utf-8")
+    r2 = auth_client.post("/api/orgs/import", files={"file": ("old_orgs.csv", io.BytesIO(legacy_csv), "text/csv")})
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["added"] == 1
+    assert r2.json()["errors"] == []
+
+    # 3. Plain JSON array with explicit china cloud_env
+    arr_json = json.dumps(
+        [
+            {
+                "name": "Array CN Org",
+                "cloud_env": "china",
+                "client_id": "cn-cid-1",
+                "tenant_id": "cn-tid-1",
+                "client_secret": "cn-secret-1",
+                "notes": "21v",
+            }
+        ]
+    ).encode("utf-8")
+    r3 = auth_client.post("/api/orgs/import", files={"file": ("export.json", io.BytesIO(arr_json), "application/json")})
+    assert r3.status_code == 200, r3.text
+    assert r3.json()["added"] == 1
+
+    # Verify API responses never leak secrets, while DB stores Fernet-encrypted secrets
+    orgs = auth_client.get("/api/orgs").json()
+    by_name = {o["name"]: o for o in orgs}
+    assert set(by_name.keys()) >= {"Legacy Global A", "Legacy CSV Org", "Array CN Org"}
+    assert by_name["Legacy Global A"]["cloud_env"] == "global"
+    assert by_name["Legacy Global A"]["id"] != "old-id-1"
+    assert "client_secret" not in by_name["Legacy Global A"]
+    assert by_name["Legacy CSV Org"]["cloud_env"] == "global"
+    assert by_name["Array CN Org"]["cloud_env"] == "china"
+
+    with db_session() as db:
+        row = db.get(Organization, by_name["Legacy Global A"]["id"])
+        assert row is not None
+        assert "legacy-secret-alpha" not in row.client_secret_enc
+        assert cipher.decrypt(row.client_secret_enc) == "legacy-secret-alpha"
+

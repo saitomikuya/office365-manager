@@ -1,0 +1,992 @@
+import asyncio
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from app.core.security import generate_strong_password
+from app.db.database import db_session
+from app.services.cache import get_or_load_async, invalidate_org_cache, org_cache
+from app.services.graph_client import GraphAPIError, GraphCredentials, graph_client
+from app.services.org_service import get_org_credentials, get_org_domains
+from app.services.sku_service import get_sku_map
+
+_ROLE_CACHE_TTL = 600.0
+
+
+async def get_tenant_country_code(creds: GraphCredentials) -> str:
+    try:
+        info = await graph_client.request(creds, "GET", "/organization", params={"$select": "countryLetterCode"})
+        if isinstance(info, dict) and info.get("value"):
+            code = info["value"][0].get("countryLetterCode")
+            if code and isinstance(code, str) and len(code.strip()) == 2:
+                return code.strip().upper()
+    except Exception:
+        pass
+    return "US"
+
+
+async def list_directory_roles(org_id: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
+    """Return all directory role definitions merged with active role info for an organization."""
+    cache_key = f"{org_id}:role_defs"
+
+    async def _load():
+        creds, _ = get_org_credentials(org_id)
+        role_defs = await graph_client.get_all_pages(
+            creds,
+            "/roleManagement/directory/roleDefinitions",
+            params={"$select": "id,displayName,description,isBuiltIn,isEnabled"},
+        )
+        roles = [
+            {
+                "id": r.get("id"),
+                "display_name": r.get("displayName") or "",
+                "description": r.get("description") or "",
+                "is_built_in": bool(r.get("isBuiltIn", True)),
+                "is_enabled": bool(r.get("isEnabled", True)),
+            }
+            for r in role_defs
+            if r.get("id") and r.get("isEnabled", True)
+        ]
+        roles.sort(key=lambda r: (
+            0 if r["display_name"] == "Global Administrator" else (1 if r["display_name"] == "Privileged Role Administrator" else 2),
+            r["display_name"],
+        ))
+        return roles
+
+    return await get_or_load_async(org_cache, cache_key, _ROLE_CACHE_TTL, _load, force_refresh=force_refresh)
+
+
+async def list_activated_roles(org_id: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
+    """Return activated directory roles currently holding members in the tenant (cached)."""
+    cache_key = f"{org_id}:activated_roles"
+
+    async def _load() -> List[Dict[str, Any]]:
+        creds, _ = get_org_credentials(org_id)
+        activated = await graph_client.get_all_pages(creds, "/directoryRoles")
+        roles = [
+            {
+                "id": r.get("roleTemplateId") or r.get("id"),
+                "role_template_id": r.get("roleTemplateId"),
+                "display_name": r.get("displayName") or "",
+                "description": r.get("description") or "",
+            }
+            for r in activated
+            if r.get("id")
+        ]
+        roles.sort(key=lambda r: (
+            0 if r["display_name"] == "Global Administrator" else (1 if r["display_name"] == "Privileged Role Administrator" else 2),
+            r["display_name"],
+        ))
+        return roles
+
+    return await get_or_load_async(org_cache, cache_key, 120.0, _load, force_refresh=force_refresh)
+
+
+async def _get_role_assignment_map(
+    creds: GraphCredentials, force_refresh: bool = False
+) -> Tuple[Dict[str, List[Dict[str, str]]], Dict[str, str]]:
+    """Fetch all role assignments expanded with roleDefinition to map principalId -> list of roles."""
+    cache_key = f"{creds.org_id}:role_assignments"
+
+    async def _load():
+        assignments = await graph_client.get_all_pages(
+            creds,
+            "/roleManagement/directory/roleAssignments",
+            params={"$expand": "roleDefinition($select=id,displayName)"},
+        )
+        user_roles: Dict[str, List[Dict[str, str]]] = {}
+        role_names: Dict[str, str] = {}
+        for a in assignments:
+            pid = a.get("principalId")
+            rd = a.get("roleDefinition") or {}
+            rid = rd.get("id") or a.get("roleDefinitionId")
+            rname = rd.get("displayName") or rid or ""
+            if rid and rname:
+                role_names[rid] = rname
+            if pid and rid:
+                user_roles.setdefault(pid, []).append({"id": rid, "display_name": rname, "assignment_id": a.get("id", "")})
+        result = (user_roles, role_names)
+        return result
+
+    return await get_or_load_async(org_cache, cache_key, 60.0, _load, force_refresh=force_refresh)
+
+
+def _format_user_row(
+    u: Dict[str, Any],
+    user_roles_map: Dict[str, List[Dict[str, str]]],
+    sku_id_to_name: Dict[str, str],
+) -> Dict[str, Any]:
+    uid = u.get("id") or ""
+    assigned = u.get("assignedLicenses") or []
+    license_labels = [
+        {
+            "sku_id": lic.get("skuId"),
+            "product_name": sku_id_to_name.get(lic.get("skuId") or "", lic.get("skuId") or ""),
+        }
+        for lic in assigned
+        if lic.get("skuId")
+    ]
+    roles = (user_roles_map or {}).get(uid, [])
+    return {
+        "id": uid,
+        "roles_unknown": user_roles_map is None,
+        "display_name": u.get("displayName") or "",
+        "given_name": u.get("givenName") or "",
+        "surname": u.get("surname") or "",
+        "user_principal_name": u.get("userPrincipalName") or "",
+        "mail": u.get("mail") or "",
+        "account_enabled": bool(u.get("accountEnabled", True)),
+        "usage_location": u.get("usageLocation") or "",
+        "created_at": u.get("createdDateTime"),
+        "roles": [{"id": r["id"], "display_name": r["display_name"]} for r in roles],
+        "licenses": license_labels,
+    }
+
+
+async def _get_sku_id_to_product_name(creds: GraphCredentials, force_refresh: bool = False) -> Dict[str, str]:
+    cache_key = f"{creds.org_id}:sku_names"
+
+    async def _load():
+        with db_session() as db:
+            sku_map = get_sku_map(db)
+        skus = await graph_client.get_all_pages(creds, "/subscribedSkus", params={"$select": "skuId,skuPartNumber"})
+        out: Dict[str, str] = {}
+        for s in skus:
+            sid = s.get("skuId")
+            part = s.get("skuPartNumber") or ""
+            if sid:
+                out[sid] = sku_map.get(part) or part.replace("_", " ").title()
+        return out
+
+    try:
+        return await get_or_load_async(org_cache, cache_key, 120.0, _load, force_refresh=force_refresh)
+    except Exception:
+        return {}
+
+
+async def list_users(
+    org_id: str,
+    search: str = "",
+    role_id: str = "",
+    domain: str = "",
+    account_enabled: Optional[bool] = None,
+    page: int = 1,
+    page_size: int = 50,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    page = max(1, page)
+    page_size = max(10, min(page_size, 200))
+    search_clean = search.strip()
+    domain_clean = domain.strip().lstrip("@").lower()
+    if domain_clean and not re.fullmatch(r"[a-z0-9.-]+", domain_clean):
+        domain_clean = ""
+
+    page_cache_key = (
+        f"{org_id}:users_page:{search_clean.lower()}:{role_id}:{domain_clean}:{account_enabled}:{page}:{page_size}"
+    )
+    cursor_key = f"{org_id}:users_cursor:{search_clean.lower()}:{domain_clean}:{account_enabled}:{page_size}"
+    updated_cursor: Dict[str, Any] = {}
+
+    def store_cursor() -> None:
+        if updated_cursor:
+            org_cache.set(cursor_key, updated_cursor, ttl_seconds=60.0)
+
+    async def _load() -> Dict[str, Any]:
+        creds, _ = get_org_credentials(org_id)
+        select_fields = "id,displayName,givenName,surname,userPrincipalName,mail,accountEnabled,usageLocation,createdDateTime,assignedLicenses"
+
+        # Fetch role map and SKU names in parallel (best-effort, cached)
+        async def _safe(coro, default):
+            try:
+                return await coro
+            except Exception:
+                return default
+
+        meta = asyncio.gather(
+            _safe(_get_role_assignment_map(creds, force_refresh=force_refresh), (None, {})),
+            _get_sku_id_to_product_name(creds, force_refresh=force_refresh),
+        )
+
+        # Mode 1: Filtering by a specific directory role ID
+        if role_id:
+            role_assignments = await graph_client.get_all_pages(
+                creds,
+                "/roleManagement/directory/roleAssignments",
+                params={"$filter": f"roleDefinitionId eq '{role_id}'", "$expand": "principal($select=id)"},
+            )
+            principal_ids_set: Set[str] = set()
+            group_ids: Set[str] = set()
+            for a in role_assignments:
+                pid = a.get("principalId")
+                if not pid:
+                    continue
+                principal = a.get("principal")
+                if isinstance(principal, dict) and "@odata.type" in principal:
+                    ptype = str(principal.get("@odata.type") or "")
+                    if ptype == "#microsoft.graph.user":
+                        principal_ids_set.add(pid)
+                    elif ptype == "#microsoft.graph.group":
+                        group_ids.add(pid)
+                    # Skip servicePrincipals and non-user objects so Graph never throws 404
+                else:
+                    # Compatibility fallback if principal wasn't expanded (e.g. unit test mocks)
+                    principal_ids_set.add(pid)
+
+            for gid in group_ids:
+                members = await _safe(
+                    graph_client.get_all_pages(creds, f"/groups/{gid}/transitiveMembers", params={"$select": "id"}),
+                    [],
+                )
+                for m in members:
+                    mid = m.get("id")
+                    mtype = str(m.get("@odata.type") or "")
+                    if mid and (not mtype or mtype == "#microsoft.graph.user"):
+                        principal_ids_set.add(mid)
+
+            principal_ids = list(principal_ids_set)
+            if not principal_ids:
+                await meta
+                return {"items": [], "total": 0, "page": 1, "page_size": page_size, "total_pages": 1}
+
+            # Batch fetch users using $filter=id in (...) (max 15 per Graph request) to avoid N+1
+            chunks = [principal_ids[i : i + 15] for i in range(0, len(principal_ids), 15)]
+            sem = asyncio.Semaphore(4)
+
+            async def _fetch_chunk(ids: List[str]) -> List[Dict[str, Any]]:
+                async with sem:
+                    escaped = ",".join("'" + str(uid).replace("'", "''") + "'" for uid in ids)
+                    try:
+                        resp = await graph_client.request(
+                            creds,
+                            "GET",
+                            "/users",
+                            params={"$filter": f"id in ({escaped})", "$select": select_fields},
+                        )
+                        return resp.get("value", []) if isinstance(resp, dict) else []
+                    except GraphAPIError as exc:
+                        if exc.status_code == 404 or "does not exist" in (exc.message or "").lower():
+                            # Individual fallback so a stale/non-user reference never crashes the batch
+                            recovered: List[Dict[str, Any]] = []
+                            for uid in ids:
+                                one = await graph_client.request(
+                                    creds,
+                                    "GET",
+                                    f"/users/{uid}",
+                                    params={"$select": select_fields},
+                                    allow_404=True,
+                                )
+                                if isinstance(one, dict) and one.get("id"):
+                                    recovered.append(one)
+                            return recovered
+                        raise
+
+            chunk_results = await asyncio.gather(*[_fetch_chunk(c) for c in chunks])
+            fetched = [u for batch in chunk_results for u in batch]
+            filtered: List[Dict[str, Any]] = []
+            q = search_clean.lower()
+            for u in fetched:
+                if not u:
+                    continue
+                if account_enabled is not None and bool(u.get("accountEnabled", True)) != account_enabled:
+                    continue
+                if domain_clean and not (u.get("userPrincipalName") or "").lower().endswith(f"@{domain_clean}"):
+                    continue
+                if q:
+                    hay = " ".join([
+                        u.get("displayName") or "",
+                        u.get("userPrincipalName") or "",
+                        u.get("givenName") or "",
+                        u.get("surname") or "",
+                        u.get("mail") or "",
+                    ]).lower()
+                    if q not in hay:
+                        continue
+                filtered.append(u)
+
+            (roles_by_user, _), sku_id_map = await meta
+            total = len(filtered)
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            eff_page = min(page, total_pages)
+            slice_users = filtered[(eff_page - 1) * page_size : eff_page * page_size]
+            return {
+                "items": [_format_user_row(u, roles_by_user, sku_id_map) for u in slice_users],
+                "total": total,
+                "page": eff_page,
+                "page_size": page_size,
+                "total_pages": total_pages,
+            }
+
+        # Mode 2: Standard listing with optional search, domain, and status filter
+        filters: List[str] = []
+        headers: Dict[str, str] = {"ConsistencyLevel": "eventual"}
+        if domain_clean:
+            safe_dom = domain_clean.replace("'", "''")
+            filters.append(f"endswith(userPrincipalName,'@{safe_dom}')")
+        if search_clean:
+            safe_q = search_clean.replace("'", "''")
+            if search_clean.startswith("@") and len(search_clean) > 1:
+                filters.append(f"endswith(userPrincipalName,'{safe_q}')")
+            else:
+                filters.append(
+                    f"(startswith(displayName,'{safe_q}') or startswith(userPrincipalName,'{safe_q}') "
+                    f"or startswith(givenName,'{safe_q}') or startswith(surname,'{safe_q}') or startswith(mail,'{safe_q}'))"
+                )
+        if account_enabled is not None:
+            filters.append(f"accountEnabled eq {'true' if account_enabled else 'false'}")
+
+        params: Dict[str, Any] = {"$select": select_fields, "$top": str(page_size), "$count": "true"}
+        if filters:
+            params["$filter"] = " and ".join(filters)
+
+        # Walk nextLink to reach the requested page using cached cursors to avoid re-crawling from page 1
+        cursor_state = None if force_refresh else org_cache.get(cursor_key)
+        if not isinstance(cursor_state, dict):
+            cursor_state = {"links": {}, "total": None}
+        cursor_state = dict(cursor_state)
+        links: Dict[int, str] = dict(cursor_state.get("links") or {})
+        total_count: Optional[int] = cursor_state.get("total")
+
+        start_page = 1
+        next_url: Optional[str] = "/users"
+        current_params: Optional[Dict[str, Any]] = params
+
+        # Mid-string matching on small tenants uses local paging, not the empty
+        # startsWith cursor. Keep only references to the bounded scan results.
+        if page > 1 and "matches" in cursor_state:
+            matches = cursor_state["matches"]
+            (roles_by_user, _), sku_id_map = await meta
+            offset = (page - 1) * page_size
+            return {
+                "items": [_format_user_row(u, roles_by_user, sku_id_map) for u in matches[offset:offset + page_size]],
+                "total": len(matches), "page": page, "page_size": page_size,
+                "total_pages": max(1, (len(matches) + page_size - 1) // page_size),
+            }
+
+        if page > 1 and links:
+            best_prev = max((p for p in links.keys() if p < page), default=0)
+            if best_prev >= 1 and links.get(best_prev):
+                start_page = best_prev + 1
+                next_url = links[best_prev]
+                current_params = None
+
+        current_data: Dict[str, Any] = {}
+        for p_idx in range(start_page, page + 1):
+            resp = await graph_client.request(creds, "GET", next_url, params=current_params, extra_headers=headers)
+            current_params = None
+            if not isinstance(resp, dict) or not isinstance(resp.get("value"), list):
+                raise GraphAPIError("用户列表响应不完整，请重试")
+            if p_idx == 1:
+                links.clear()
+                total_count = None
+                cursor_state.pop("matches", None)
+            if total_count is None and "@odata.count" in resp:
+                try:
+                    total_count = int(resp["@odata.count"])
+                except Exception:
+                    pass
+            current_data = resp
+            next_link = resp.get("@odata.nextLink")
+            if next_link:
+                links[p_idx] = str(next_link)
+            if p_idx < page:
+                if not next_link:
+                    current_data = {"value": []}
+                    break
+                next_url = str(next_link)
+            else:
+                next_url = str(next_link) if next_link else None
+
+        raw_items = current_data.get("value", []) if isinstance(current_data, dict) else []
+
+        # No prefix matches. A direct page request must also use the fallback.
+        if (
+            start_page == 1 and not links
+            and not raw_items
+            and search_clean
+            and not search_clean.startswith("@")
+            and re.search(r"[A-Za-z0-9\u4e00-\u9fff._-]", search_clean)
+        ):
+            q_tok = re.sub(r'["\\]', "", search_clean).strip()
+            if q_tok:
+                fallback_filters: List[str] = []
+                if domain_clean:
+                    safe_dom = domain_clean.replace("'", "''")
+                    fallback_filters.append(f"endswith(userPrincipalName,'@{safe_dom}')")
+                if account_enabled is not None:
+                    fallback_filters.append(f"accountEnabled eq {'true' if account_enabled else 'false'}")
+                search_params: Dict[str, Any] = {
+                    "$select": select_fields,
+                    "$top": str(page_size),
+                    "$count": "true",
+                    "$search": f'"displayName:{q_tok}" OR "userPrincipalName:{q_tok}" OR "mail:{q_tok}"',
+                }
+                if fallback_filters:
+                    search_params["$filter"] = " and ".join(fallback_filters)
+                try:
+                    s_resp = await graph_client.request(
+                        creds,
+                        "GET",
+                        "/users",
+                        params=search_params,
+                        extra_headers={"ConsistencyLevel": "eventual"},
+                    )
+                    if isinstance(s_resp, dict) and isinstance(s_resp.get("value"), list) and s_resp["value"]:
+                        current_data = s_resp
+                        count = s_resp.get("@odata.count")
+                        total_count = int(count) if count is not None else None
+                        for idx in range(1, page + 1):
+                            link = current_data.get("@odata.nextLink")
+                            if link:
+                                links[idx] = str(link)
+                            if idx == page:
+                                break
+                            if not link:
+                                current_data = {"value": []}
+                                break
+                            current_data = await graph_client.request(
+                                creds, "GET", str(link), extra_headers=headers
+                            )
+                        raw_items = current_data["value"]
+                    elif search_clean.lower() not in ("", "true", "false"):
+                        # Client-side substring scan fallback for tenants where Graph tokenization misses mid-string
+                        # (only safe & fast when tenant total users <= 1000)
+                        try:
+                            scan_resp = await graph_client.request(
+                                creds,
+                                "GET",
+                                "/users",
+                                params={"$top": "1", "$count": "true", "$select": "id"},
+                                extra_headers={"ConsistencyLevel": "eventual"},
+                            )
+                            approx_total = int(scan_resp.get("@odata.count", 9999)) if isinstance(scan_resp, dict) else 9999
+                        except Exception:
+                            approx_total = 9999
+                        if approx_total <= 1000:
+                            all_users_key = f"{org_id}:all_users_scan"
+                            all_users = await get_or_load_async(
+                                org_cache,
+                                all_users_key,
+                                60.0,
+                                lambda: graph_client.get_all_pages(creds, "/users", params={"$select": select_fields}, max_pages=12),
+                                force_refresh=force_refresh,
+                            )
+                            ql = search_clean.lower()
+                            matched = [
+                                u for u in all_users
+                                if (account_enabled is None or bool(u.get("accountEnabled", True)) == account_enabled)
+                                and (not domain_clean or (u.get("userPrincipalName") or "").lower().endswith(f"@{domain_clean}"))
+                                and ql in " ".join([
+                                    u.get("displayName") or "",
+                                    u.get("userPrincipalName") or "",
+                                    u.get("givenName") or "",
+                                    u.get("surname") or "",
+                                    u.get("mail") or "",
+                                ]).lower()
+                            ]
+                            cursor_state["matches"] = matched
+                            offset = (page - 1) * page_size
+                            raw_items = matched[offset:offset + page_size]
+                            total_count = len(matched)
+                            current_data = {"value": raw_items}
+                except GraphAPIError as exc:
+                    if exc.status_code != 400 or links:
+                        raise
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise GraphAPIError("搜索响应不完整，请重试") from exc
+
+        cursor_state["links"] = links
+        cursor_state["total"] = total_count
+        updated_cursor.update(cursor_state)
+
+        (roles_by_user, _), sku_id_map = await meta
+        if total_count is None:
+            has_next = bool(current_data.get("@odata.nextLink")) if isinstance(current_data, dict) else False
+            total_count = (page - 1) * page_size + len(raw_items) + (page_size if has_next else 0)
+        total_pages = max(1, (total_count + page_size - 1) // page_size)
+
+        return {
+            "items": [_format_user_row(u, roles_by_user, sku_id_map) for u in raw_items],
+            "total": total_count,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+        }
+
+    return await get_or_load_async(
+        org_cache, page_cache_key, 25.0, _load, force_refresh=force_refresh, on_store=store_cursor
+    )
+
+
+async def get_user_detail(org_id: str, user_id: str) -> Dict[str, Any]:
+    creds, _ = get_org_credentials(org_id)
+    select_fields = (
+        "id,displayName,givenName,surname,userPrincipalName,mail,"
+        "accountEnabled,usageLocation,createdDateTime,lastPasswordChangeDateTime,userType,assignedLicenses,licenseAssignmentStates"
+    )
+    user_task = graph_client.request(creds, "GET", f"/users/{user_id}", params={"$select": select_fields})
+    roles_task = graph_client.get_all_pages(
+        creds,
+        "/roleManagement/directory/roleAssignments",
+        params={"$filter": f"principalId eq '{user_id}'", "$expand": "roleDefinition($select=id,displayName)"},
+    )
+    user, roles_raw, names = await asyncio.gather(
+        user_task, roles_task, _get_sku_id_to_product_name(creds), return_exceptions=True
+    )
+    if isinstance(user, BaseException):
+        raise user
+    roles_unknown = isinstance(roles_raw, BaseException)
+    if roles_unknown:
+        roles_raw = []
+    if not isinstance(names, dict):
+        names = {}
+
+    roles = []
+    for a in roles_raw:
+        rd = a.get("roleDefinition") or {}
+        rid = rd.get("id") or a.get("roleDefinitionId")
+        if rid:
+            roles.append(
+                {
+                    "assignment_id": a.get("id"),
+                    "id": rid,
+                    "display_name": rd.get("displayName") or rid,
+                }
+            )
+
+    licenses = []
+    for lic in user.get("assignedLicenses") or []:
+        sid = lic.get("skuId")
+        if not sid:
+            continue
+        licenses.append({"sku_id": sid, "sku_part_number": sid,
+                         "product_name": names.get(sid, sid), "inherited": sid in inherited_only(user)})
+
+    return {
+        "roles_unknown": roles_unknown,
+        "licenses_unknown": not isinstance(user.get("assignedLicenses"), list),
+        "id": user.get("id"),
+        "display_name": user.get("displayName") or "",
+        "given_name": user.get("givenName") or "",
+        "surname": user.get("surname") or "",
+        "user_principal_name": user.get("userPrincipalName") or "",
+        "mail": user.get("mail") or "",
+        "account_enabled": bool(user.get("accountEnabled", True)),
+        "usage_location": user.get("usageLocation") or "",
+        "user_type": user.get("userType") or "Member",
+        "created_at": user.get("createdDateTime"),
+        "last_password_change_at": user.get("lastPasswordChangeDateTime"),
+        "roles": roles,
+        "licenses": licenses,
+    }
+
+
+async def assign_roles_with_retry(
+    creds: GraphCredentials,
+    user_id: str,
+    role_definition_ids: List[str],
+    attempts: int = 4,
+) -> List[str]:
+    errors: List[str] = []
+    for role_id in role_definition_ids:
+        payload = {"principalId": user_id, "roleDefinitionId": role_id, "directoryScopeId": "/"}
+        assigned = False
+        last_err = ""
+        for i in range(attempts):
+            try:
+                await graph_client.request(creds, "POST", "/roleManagement/directory/roleAssignments", json_body=payload)
+                assigned = True
+                break
+            except GraphAPIError as exc:
+                last_err = exc.message
+                if exc.status_code == 400 and "already exists" in exc.message.lower():
+                    assigned = True
+                    break
+                if i < attempts - 1:
+                    await asyncio.sleep(2.5)
+        if not assigned:
+            errors.append(f"角色 {role_id} 分配失败: {last_err}")
+    return errors
+
+
+async def create_user(
+    org_id: str,
+    display_name: str,
+    local_part: str,
+    domain: str,
+    given_name: Optional[str] = None,
+    surname: Optional[str] = None,
+    password: Optional[str] = None,
+    force_change_password: bool = True,
+    usage_location: Optional[str] = None,
+    account_enabled: bool = True,
+    sku_ids: Optional[List[str]] = None,
+    role_definition_ids: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    creds, _ = get_org_credentials(org_id)
+    local_part = local_part.strip()
+    domain = domain.strip()
+    display_name = display_name.strip()
+    if not display_name or not local_part or not domain:
+        raise ValueError("显示名称、用户名和域名为必填")
+
+    if domain.lower() not in {d["id"].lower() for d in (await get_org_domains(org_id))["domains"] if d["is_verified"]}:
+        raise ValueError("域名未通过本组织验证，请重新选择")
+    upn = f"{local_part}@{domain}"
+    initial_password = password.strip() if password else generate_strong_password()
+    loc = (usage_location or "").strip().upper() or await get_tenant_country_code(creds)
+
+    payload: Dict[str, Any] = {
+        "accountEnabled": bool(account_enabled),
+        "userType": "Member",
+        "displayName": display_name,
+        "mailNickname": local_part,
+        "userPrincipalName": upn,
+        "usageLocation": loc,
+        "passwordProfile": {
+            "forceChangePasswordNextSignIn": bool(force_change_password),
+            "password": initial_password,
+        },
+    }
+    if given_name and given_name.strip():
+        payload["givenName"] = given_name.strip()
+    if surname and surname.strip():
+        payload["surname"] = surname.strip()
+
+    created = await graph_client.request(creds, "POST", "/users", json_body=payload)
+    new_user_id = created.get("id")
+    warnings: List[str] = []
+
+    if new_user_id and sku_ids:
+        add_list = [{"skuId": sid, "disabledPlans": []} for sid in sku_ids if sid]
+        if add_list:
+            try:
+                await graph_client.request(
+                    creds,
+                    "POST",
+                    f"/users/{new_user_id}/assignLicense",
+                    json_body={"addLicenses": add_list, "removeLicenses": []},
+                )
+            except GraphAPIError as exc:
+                warnings.append(f"许可证分配失败: {exc.message}")
+
+    if new_user_id and role_definition_ids:
+        clean_roles = [r for r in role_definition_ids if r]
+        if clean_roles:
+            role_errs = await assign_roles_with_retry(creds, new_user_id, clean_roles, attempts=4)
+            warnings.extend(role_errs)
+
+    invalidate_org_cache(org_id)
+    return {
+        "id": new_user_id,
+        "user_principal_name": upn,
+        "display_name": display_name,
+        "password": initial_password,
+        "usage_location": loc,
+        "warnings": warnings,
+    }
+
+
+async def update_user(
+    org_id: str,
+    user_id: str,
+    display_name: Optional[str] = None,
+    given_name: Optional[str] = None,
+    surname: Optional[str] = None,
+    usage_location: Optional[str] = None,
+    account_enabled: Optional[bool] = None,
+    new_password: Optional[str] = None,
+    force_change_password: bool = False,
+) -> Dict[str, Any]:
+    creds, _ = get_org_credentials(org_id)
+    patch: Dict[str, Any] = {}
+    if display_name is not None:
+        patch["displayName"] = display_name.strip()
+    if given_name is not None:
+        patch["givenName"] = given_name.strip()
+    if surname is not None:
+        patch["surname"] = surname.strip()
+    if usage_location is not None and usage_location.strip():
+        patch["usageLocation"] = usage_location.strip().upper()
+    if account_enabled is not None:
+        patch["accountEnabled"] = bool(account_enabled)
+    if new_password and new_password.strip():
+        patch["passwordProfile"] = {
+            "forceChangePasswordNextSignIn": bool(force_change_password),
+            "password": new_password.strip(),
+        }
+
+    if not patch:
+        return {"updated": False}
+    await graph_client.request(creds, "PATCH", f"/users/{user_id}", json_body=patch)
+    invalidate_org_cache(org_id)
+    return {"updated": True, "fields": list(patch.keys())}
+
+
+def inherited_only(user: Dict[str, Any]) -> Set[str]:
+    states = user.get("licenseAssignmentStates") or []
+    return ({s["skuId"] for s in states if s.get("assignedByGroup") and s.get("skuId")}
+            - {s["skuId"] for s in states if not s.get("assignedByGroup") and s.get("skuId")})
+
+
+async def update_user_licenses(
+    org_id: str,
+    user_id: str,
+    target_sku_ids: Optional[List[str]] = None,
+    add_sku_ids: Optional[List[str]] = None,
+    remove_sku_ids: Optional[List[str]] = None,
+    ensure_usage_location: Optional[str] = None,
+) -> Dict[str, Any]:
+    creds, _ = get_org_credentials(org_id)
+    if target_sku_ids is not None:
+        user = await graph_client.request(creds, "GET", f"/users/{user_id}",
+                                          params={"$select": "assignedLicenses,licenseAssignmentStates"})
+        current_lics = user.get("assignedLicenses")
+        if not isinstance(current_lics, list):
+            raise ValueError("无法读取现有许可，已停止保存")
+        if inherited_only(user) - set(target_sku_ids):
+            raise ValueError("组继承的许可请在所属组内调整")
+        current_ids = {l.get("skuId") for l in current_lics if l.get("skuId")}
+        target_ids = {s for s in target_sku_ids if s}
+        to_add = list(target_ids - current_ids)
+        to_remove = list(current_ids - target_ids)
+    else:
+        to_add = [s for s in (add_sku_ids or []) if s]
+        to_remove = [s for s in (remove_sku_ids or []) if s]
+
+    if set(to_add) & set(to_remove):
+        raise ValueError("同一许可不能同时分配和回收")
+    if not to_add and not to_remove:
+        return {"added": [], "removed": []}
+
+    # Ensure usageLocation exists when adding licenses
+    if to_add:
+        user_info = await graph_client.request(creds, "GET", f"/users/{user_id}", params={"$select": "usageLocation"})
+        if isinstance(user_info, dict) and not user_info.get("usageLocation"):
+            loc = (ensure_usage_location or "").strip().upper() or await get_tenant_country_code(creds)
+            await graph_client.request(creds, "PATCH", f"/users/{user_id}", json_body={"usageLocation": loc})
+
+    await graph_client.request(
+        creds,
+        "POST",
+        f"/users/{user_id}/assignLicense",
+        json_body={
+            "addLicenses": [{"skuId": sid, "disabledPlans": []} for sid in to_add],
+            "removeLicenses": to_remove,
+        },
+    )
+    invalidate_org_cache(org_id)
+    return {"added": to_add, "removed": to_remove}
+
+
+async def update_user_roles(org_id: str, user_id: str, target_role_ids: List[str]) -> Dict[str, Any]:
+    creds, _ = get_org_credentials(org_id)
+    current = await graph_client.get_all_pages(
+        creds,
+        "/roleManagement/directory/roleAssignments",
+        params={"$filter": f"principalId eq '{user_id}'"},
+    )
+    current_map: Dict[str, str] = {}
+    for a in current:
+        rid = a.get("roleDefinitionId")
+        aid = a.get("id")
+        if rid and aid:
+            current_map[rid] = aid
+
+    target_set = {r for r in target_role_ids if r}
+    current_set = set(current_map.keys())
+    to_add = list(target_set - current_set)
+    to_remove = list(current_set - target_set)
+
+    for rid in to_remove:
+        await graph_client.request(creds, "DELETE", f"/roleManagement/directory/roleAssignments/{current_map[rid]}")
+    errs = await assign_roles_with_retry(creds, user_id, to_add, attempts=3)
+    if errs:
+        raise GraphAPIError("; ".join(errs), status_code=400)
+    invalidate_org_cache(org_id)
+    return {"added": to_add, "removed": to_remove}
+
+
+async def revoke_user_sessions(org_id: str, user_id: str) -> Dict[str, Any]:
+    creds, _ = get_org_credentials(org_id)
+    resp = await graph_client.request(creds, "POST", f"/users/{user_id}/revokeSignInSessions")
+    return {"revoked": True, "result": resp}
+
+
+async def delete_user(org_id: str, user_id: str, checked=None) -> Dict[str, Any]:
+    creds, _ = get_org_credentials(org_id)
+    protected, upns = checked or await list_protected_admin_principals(creds)
+    if user_id.lower() in protected | upns:
+        raise GraphAPIError("该账号拥有目录角色，已阻止删除。请先独立核对角色交接")
+    await graph_client.request(creds, "DELETE", f"/users/{user_id}")
+    invalidate_org_cache(org_id)
+    return {"deleted": True}
+
+
+async def list_protected_admin_principals(creds: GraphCredentials) -> Tuple[Set[str], Set[str]]:
+    """Collect ALL user IDs and lowercase UPNs holding any directory role using full pagination."""
+    protected_ids: Set[str] = set()
+    protected_upns: Set[str] = set()
+
+    # 1. Scan activated directoryRoles -> members (all pages)
+    roles = await graph_client.get_all_pages(creds, "/directoryRoles", params={"$select": "id,displayName"})
+    sem = asyncio.Semaphore(8)
+
+    async def _scan_role(role: Dict[str, Any]) -> None:
+        rid = role.get("id")
+        if not rid:
+            raise GraphAPIError("目录角色缺少标识，已停止删除")
+        async with sem:
+            members = await graph_client.get_all_pages(
+                creds,
+                f"/directoryRoles/{rid}/members",
+                params={"$select": "id,userPrincipalName"},
+            )
+            for m in members:
+                if not m.get("id"):
+                    raise GraphAPIError("角色成员缺少标识，已停止删除")
+                if m.get("id"):
+                    protected_ids.add(str(m["id"]).lower())
+                if m.get("userPrincipalName"):
+                    protected_upns.add(str(m["userPrincipalName"]).lower())
+
+    await asyncio.gather(*[_scan_role(r) for r in roles])
+
+    # An incomplete role/group scan must never authorize a destructive operation.
+    assignments = await graph_client.get_all_pages(
+        creds, "/roleManagement/directory/roleAssignments",
+        params={"$expand": "principal($select=id)"}
+    )
+    groups = set()
+    for assignment in assignments:
+        pid = assignment.get("principalId")
+        if not pid:
+            raise GraphAPIError("角色成员信息不完整，已停止删除")
+        protected_ids.add(str(pid).lower())
+        principal = assignment.get("principal") or {}
+        kind = principal.get("@odata.type", "")
+        if kind.endswith("group"):
+            groups.add(pid)
+        elif kind not in ("#microsoft.graph.user", "#microsoft.graph.servicePrincipal"):
+            raise GraphAPIError("无法核实角色主体类型，已停止删除。请核对目录读取权限")
+    for gid in groups:
+        members = await graph_client.get_all_pages(creds, f"/groups/{gid}/transitiveMembers",
+                                                   params={"$select":"id"})
+        for member in members:
+            if not member.get("id"):
+                raise GraphAPIError("组成员信息不完整，已停止删除")
+            protected_ids.add(member["id"].lower())
+
+    return protected_ids, protected_upns
+
+
+async def list_normal_users_for_delete(
+    org_id: str, exclude_upns: Optional[List[str]] = None
+) -> List[Dict[str, str]]:
+    creds, _ = get_org_credentials(org_id)
+    protected_ids, protected_upns = await list_protected_admin_principals(creds)
+    whitelist = {u.strip().lower() for u in (exclude_upns or []) if u and u.strip()}
+
+    users = await graph_client.get_all_pages(
+        creds, "/users", params={"$select": "id,displayName,userPrincipalName"}
+    )
+    deletable: List[Dict[str, str]] = []
+    for u in users:
+        uid = str(u.get("id") or "").lower()
+        upn = str(u.get("userPrincipalName") or "")
+        upn_lower = upn.lower()
+        if not upn or not uid:
+            raise GraphAPIError("账号身份不完整，已停止删除")
+        if uid in protected_ids or upn_lower in protected_upns or upn_lower in whitelist:
+            continue
+        deletable.append(
+            {
+                "id": u.get("id") or "",
+                "display_name": u.get("displayName") or "",
+                "user_principal_name": upn,
+            }
+        )
+    return deletable
+
+
+# ---------------------------------------------------------------------------
+# Recycle Bin (Deleted Users)
+# ---------------------------------------------------------------------------
+
+async def list_deleted_users(org_id: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
+    cache_key = f"{org_id}:deleted_users"
+
+    async def _load() -> List[Dict[str, Any]]:
+        creds, _ = get_org_credentials(org_id)
+        raw = await graph_client.get_all_pages(
+            creds,
+            "/directory/deletedItems/microsoft.graph.user",
+            params={"$select": "id,displayName,userPrincipalName,mail,deletedDateTime"},
+        )
+        now = datetime.now(timezone.utc)
+        items: List[Dict[str, Any]] = []
+        for u in raw:
+            deleted_str = u.get("deletedDateTime")
+            days_remaining: Optional[int] = None
+            if deleted_str:
+                try:
+                    dt = datetime.fromisoformat(deleted_str.replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    purge_at = dt + timedelta(days=30)
+                    days_remaining = max(0, (purge_at - now).days)
+                except Exception:
+                    pass
+            items.append(
+                {
+                    "id": u.get("id"),
+                    "display_name": u.get("displayName") or "",
+                    "user_principal_name": u.get("userPrincipalName") or "",
+                    "mail": u.get("mail") or "",
+                    "deleted_at": deleted_str,
+                    "days_remaining": days_remaining,
+                }
+            )
+        items.sort(key=lambda x: x.get("deleted_at") or "", reverse=True)
+        return items
+
+    return await get_or_load_async(org_cache, cache_key, 45.0, _load, force_refresh=force_refresh)
+
+
+async def restore_deleted_user(org_id: str, user_id: str) -> Dict[str, Any]:
+    creds, _ = get_org_credentials(org_id)
+    resp = await graph_client.request(creds, "POST", f"/directory/deletedItems/{user_id}/restore")
+    invalidate_org_cache(org_id)
+    return {"restored": True, "user": resp}
+
+
+async def permanent_delete_user(org_id: str, user_id: str) -> Dict[str, Any]:
+    creds, _ = get_org_credentials(org_id)
+    await graph_client.request(creds, "DELETE", f"/directory/deletedItems/{user_id}")
+    invalidate_org_cache(org_id)
+    return {"deleted": True}
+
+
+async def batch_deleted_users_action(
+    org_id: str, user_ids: List[str], action: str
+) -> Dict[str, Any]:
+    if action not in ("restore", "permanent_delete"):
+        raise ValueError("action 仅支持 restore 或 permanent_delete")
+    sem = asyncio.Semaphore(8)
+
+    async def _run(uid: str) -> Dict[str, Any]:
+        async with sem:
+            try:
+                if action == "restore":
+                    await restore_deleted_user(org_id, uid)
+                else:
+                    await permanent_delete_user(org_id, uid)
+                return {"id": uid, "success": True, "message": "操作成功"}
+            except GraphAPIError as exc:
+                return {"id": uid, "success": False, "message": exc.message}
+
+    results = await asyncio.gather(*[_run(uid) for uid in user_ids if uid])
+    ok = sum(1 for r in results if r["success"])
+    fail = len(results) - ok
+    invalidate_org_cache(org_id)
+    return {"total": len(results), "success": ok, "fail": fail, "results": results}

@@ -1,69 +1,89 @@
-# Office 365 多租户管理工具
+# Office365 Manager
 
-这是一个基于 Flask 和 MSAL 的 Web 应用，用于集中管理多个 Microsoft 365/Office 365 租户中的用户、角色和订阅。界面支持中文，具备权限管理、角色分配、订阅管理、组织切换等功能。
+现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.0`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
 
-## ☁️ 快速启动：使用 DockerHub 镜像
+> 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
 
-如果您不想自行构建镜像，可以直接使用预构建的镜像一键运行本项目。假设您的服务器已经安装了 Docker，执行以下命令即可：
+## 2.6.0 更新
+
+- **界面与体验精简**：修复全局下拉框双箭头、新建用户长域名横向溢出与角色加载空白；统一工作台卡片高度与底部操作栏布局；底部批量浮动栏不再遮挡分页器；桌面端用户筛选栏单行排布。
+- **防误操作与工具补齐**：内置默认 SKU 映射受保护不可误删，已修改项支持一键恢复默认；常规设置切换标签前提醒未保存修改；新增审计日志 CSV 导出与刷新、SKU 拖拽导入弹窗；组织凭证输入自动去空白并支持密钥明文切换。
+- **性能与切换流畅度**：工作台概况自动预热域名、许可与角色缓存，切换用户页秒开；列表翻页/筛选启用平滑保留过渡，消除白屏闪烁；导航悬停预取目标页面首屏数据；复用设置缓存消除重复请求；合并任务项读写事务降低 SQLite 锁竞争。
+- **安全反代部署**：默认绑定 `127.0.0.1:5000`，配合 Caddy / Nginx HTTPS 反代并支持 CIDR `FORWARDED_ALLOW_IPS` 与 `COOKIE_SECURE=true`。
+
+## 核心功能
+
+- **双云多租户托管**：同时支持 **国际版 (Global)** 与 **世纪互联 (21Vianet)**；`client_secret` Fernet 加密落盘，前端永不回显明文；一键并发检测全部租户 API 连通性、延迟与状态预警。
+- **精细化用户与目录管理**：全局组织切换器、按显示名/UPN/邮箱/域名/目录角色/启用状态筛选、列表多选快捷批量操作（启用/禁用并踢下线/撤销会话/分配或回收许可/删除/Excel & CSV 导出）、单用户详情抽屉与 **30 天回收站**（支持批量恢复与彻底清除）。
+- **异步批量任务引擎（6 类）**：规则批量创建、CSV 导入创建（在线校验预览）、批量删除用户（全分页扫描目录角色防误删管理员、白名单与二次核对）、批量重置密码、批量分配/回收许可、批量启用/禁用。支持暂停、继续、终止、服务重启断点续跑与失败原因归类统计。
+- **敏感凭据保护**：常规导出不含密码，需要导出账号密码时需进入任务详情验证管理员密码后领取（支持 TXT 自定义分隔符 / CSV / Excel / 剪贴板），全程记录审计日志。
+- **SKU 映射与审计**：内置 600+ 条 SKU 中文产品名映射，支持编辑、新增、导入 JSON/微软官方 Licensing CSV 与导出备份；可配置余量阈值、百分比阈值与到期预警天数；全量操作审计日志支持筛选与 CSV 导出。
+- **深浅色主题**：支持跟随系统 / 浅色 / 深色模式，自适应桌面与移动端布局。
+
+## 快速部署（推荐：Docker Compose + 镜像）
 
 ```bash
-docker run -d -p 5000:5000 --name office365-manager saitomikuya/office365-manager:latest
+mkdir -p office365 && cd office365
+curl -fsSL https://raw.githubusercontent.com/saitomikuya/office365-manager/main/docker-compose.yml -o docker-compose.yml
+docker compose up -d
 ```
 
-运行后，访问 `http://<服务器IP>:5000` 即可进入系统。首次登录密码默认为 `admin`，请在登录后立即通过“修改密码”功能更新密码以保障安全。
+默认镜像地址：
+- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.0`、`:2.6` 标签）
+- Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
 
-## 🛠 项目特点
+默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：
 
-- **多租户支持**：通过网页添加多个组织（租户）的应用程序 ID、目录 ID 及密钥，并在用户管理界面方便地切换不同组织进行操作。
-- **权限安全**：系统使用登录密码保护，除拥有密码的管理员外无法访问。密码采用哈希形式存储在 `config.json` 文件中，登录成功后可在“修改密码”页面修改。
-- **用户管理**：
-  - 支持分页查询所有用户。
-  - 用户列表显示显示名称、**姓、名**、登录名、角色等信息，可根据“全局管理员”或“特权角色管理员”筛选，并显示当前页用户的角色状态。
-  - 支持添加用户。
-  - 查看单个用户的详情，包括角色列表、订阅（许可证）以及账户启用状态。订阅部分同时显示 **SKU 名称和对应的产品名称**。
-  - 支持修改用户密码、启用/禁用账户，并在下拉框中切换角色（普通用户 / 全局管理员 / 特权角色管理员）。。
-  - 提供删除用户功能。
-  - 订阅分配支持 **多选及撤销**：在分配订阅页面按产品名称和 SKU 列出所有租户内的许可，显示已分配/总数量、可用数量、状态和续订到期日期。
-  - **组织概况**：在查询用户列表前，先显示租户概要信息，包括全局管理员数、特权管理员数、总用户数以及各订阅 SKU 的许可使用情况。许可信息除了 **产品名称** 和 **SKU 名称** 外，还显示 **已分配/总数量**、**可用许可证数**、**订阅状态** 以及 **续订到期日期**（若可获取）。
-- **API 管理与检测**：组织管理界面可测试单个或全部组织的 API 配置是否可用，结果以颜色标识呈现；必要时可批量导入组织配置。
-- **中文界面 & 自适应设计**：界面采用简洁的中文文本，配合自定义 CSS 样式，适用于桌面与移动浏览器。
+```caddyfile
+m365.example.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:5000 {
+        header_up X-Real-IP {client_ip}
+    }
+}
+```
 
-## 📦 源码部署与本地构建
+> 如需直接通过局域网或公网端口访问，请在启动前设置环境变量 `PORT_BIND=0.0.0.0:5000` 并关闭 `COOKIE_SECURE`。新数据库默认账号和密码均为 `admin`，接入真实租户前请务必在「系统设置 → 安全」中修改密码。
 
-若您希望查看或修改源码，也可自行构建镜像运行：
+## 环境变量
 
-1. 下载并解压本项目源码（包括 `Dockerfile`、`app.py`、模板与静态资源）。
-2. 在项目根目录执行构建命令：
+| 变量名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `PORT` | `5000` | 容器内服务监听端口 |
+| `DATA_DIR` | `/data` | SQLite 数据库、`.master.key` 与任务日志持久化目录 |
+| `TZ` | `Asia/Shanghai` | 容器与默认显示时区 |
+| `ADMIN_USERNAME` | `admin` | 初始管理员用户名（仅首次初始化生效） |
+| `ADMIN_PASSWORD` | `admin` | 初始管理员密码（仅首次初始化生效） |
+| `ENCRYPTION_KEY` | 自动生成 | Fernet 加密主密钥；未设置时持久化至 `$DATA_DIR/.master.key` |
+| `SESSION_TTL_HOURS` | `24` | 登录会话有效期（小时） |
+| `COOKIE_SECURE` | `false` | HTTPS 反代部署时建议设为 `true` |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | 信任的反向代理 IP 或 CIDR（如 `127.0.0.1,172.16.0.0/12`） |
 
-   ```bash
-   docker build -t office365-manager .
-   ```
+> 升级或备份时请停止服务并完整备份 `data` 目录（包含隐藏文件 `.master.key`、`app.db` 与 `tasks/`）。
 
-3. 构建完成后运行容器：
+## 所需 Microsoft Entra 应用权限
 
-   ```bash
-   docker run -d -p 5000:5000 --name office365-manager office365-manager
-   ```
+在 Entra 管理中心注册应用并添加以下应用程序权限（授予**管理员同意**）：
 
-   默认密码同样是 `admin`，请登陆后及时修改。
+- `User.ReadWrite.All`
+- `Directory.ReadWrite.All`
+- `RoleManagement.ReadWrite.Directory`
+- `User.EnableDisableAccount.All`（可选）
+- `User.PasswordProfile.ReadWrite.All`（可选）
 
-4. （可选）如果希望持久化配置和密码，请将容器中的配置文件目录挂载到宿主机。例如：
+## 本地开发
 
-   ```bash
-   docker run -d -p 5000:5000 \
-     -v /path/to/persist/config.json:/usr/src/app/office365-manager/config.json \
-     --name office365-manager office365-manager
-   ```
+```bash
+# 后端
+cd backend && python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+DATA_DIR=$(pwd)/../data uvicorn app.main:app --reload --port 5000
 
-5. （可选）**自定义许可映射**：项目根目录提供了 `sku_product_mapping.json` 文件，包含 Microsoft 365/Office 365 的 SKU 与产品名称的完整对应关系。本应用在启动时会自动加载该文件并覆盖默认映射。如果 Microsoft 发布了新的 SKU，您可以更新此 JSON 文件（例如通过 Excel 转换脚本生成），然后重启容器即可生效。
+# 测试
+pytest -v backend/tests
 
-这样即使删除容器，配置文件也会保留在宿主机的 `/path/to/persist/config.json` 位置。
+# 前端
+cd frontend && npm install && npm run dev
+```
 
-## 🔐 使用注意事项
-
-* 本工具仅在拥有相应 Microsoft Entra 权限（如 Directory.ReadWrite.All、User.ReadWrite.All、User.PasswordProfile.ReadWrite.All、User.EnableDisableAccount.All 等）时才能正确调用 Graph API。请确保您创建的应用已经分配了这些权限，并在组织管理页面录入正确的应用 ID、目录 ID 和密钥。对于删除用户、重置密码等操作，系统会根据 Graph 返回的错误信息直接反馈，例如提示密码复杂度不符合要求或权限不足，便于排查。
-* 生产环境建议通过 HTTPS 部署，并调整 `FLASK_SECRET_KEY` 环境变量增强会话安全。
-* 默认密码为 `admin`，务必在首次登录后及时修改。
-* 本项目为演示性质，实现逻辑简洁明了，未考虑大规模并发或复杂的错误处理，请根据业务需求自行完善。
-
-祝使用愉快！
+交互式 API 文档位于 `/docs`。
