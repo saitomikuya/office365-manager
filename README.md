@@ -20,6 +20,26 @@
 - **SKU 映射与审计**：内置 600+ 条 SKU 中文产品名映射，支持编辑、新增、导入 JSON/微软官方 Licensing CSV 与导出备份；可配置余量阈值、百分比阈值与到期预警天数；全量操作审计日志支持筛选与 CSV 导出。
 - **深浅色主题**：支持跟随系统 / 浅色 / 深色模式，自适应桌面与移动端布局。
 
+## 界面预览
+
+以下截图取自生产环境真实运行界面（敏感租户名称、域名与用户账号信息已脱敏打码）：
+
+| 工作台（深色） | 工作台（浅色） |
+| :---: | :---: |
+| ![工作台深色](docs/screenshots/dashboard-dark.png) | ![工作台浅色](docs/screenshots/dashboard-light.png) |
+
+| 用户管理 | 用户详情与许可 |
+| :---: | :---: |
+| ![用户管理](docs/screenshots/users.png) | ![用户详情与许可](docs/screenshots/user-drawer.png) |
+
+| 批量任务中心 | 组织管理 |
+| :---: | :---: |
+| ![批量任务中心](docs/screenshots/batch-tasks.png) | ![组织管理](docs/screenshots/organizations.png) |
+
+| 系统设置 · SKU 映射 |
+| :---: |
+| ![系统设置 SKU 映射](docs/screenshots/settings-sku.png) |
+
 ## 快速部署（推荐：Docker Compose + 镜像）
 
 ```bash
