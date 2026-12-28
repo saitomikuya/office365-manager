@@ -14,13 +14,14 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
   Upload,
   Users,
   XCircle,
 } from 'lucide-react'
 import { api, downloadFile } from '../api/client'
-import type { Organization, TenantSummary, TestCredentialsResult } from '../api/types'
+import type { Organization, OrgPermissionCheckResult, TenantSummary, TestCredentialsResult } from '../api/types'
 import { CollapsibleSection } from '../components/CollapsibleSection'
 import { useToast } from '../components/Toast'
 import { useOrg } from '../context/OrgContext'
@@ -123,6 +124,10 @@ export function OrganizationsPage() {
 
   const [testingId, setTestingId] = useState<string | null>(null)
   const [testingAll, setTestingAll] = useState(false)
+  const [permMap, setPermMap] = useState<Record<string, OrgPermissionCheckResult>>({})
+  const [permModalOpen, setPermModalOpen] = useState(false)
+  const [permModalResults, setPermModalResults] = useState<OrgPermissionCheckResult[]>([])
+  const [permModalTitle, setPermModalTitle] = useState('连接与权限检测结果')
   const [query, setQuery] = useState('')
 
   // Add / Edit Modal
@@ -302,12 +307,39 @@ export function OrganizationsPage() {
     }
   }
 
+  const handleCheckPermissions = async (org: Organization) => {
+    setTestingId(org.id)
+    try {
+      const res = await api.checkOrgPermissions(org.id)
+      setPermMap((prev) => ({ ...prev, [org.id]: res }))
+      setPermModalTitle(`${org.name} · 连接与权限检测`)
+      setPermModalResults([res])
+      setPermModalOpen(true)
+      invalidate('dashboard:')
+      invalidate(`summary:${org.id}`)
+      await refreshOrgs()
+    } catch (err: any) {
+      showToast(err.message || '权限检测失败', 'error')
+    } finally {
+      setTestingId(null)
+    }
+  }
+
   const handleTestAll = async () => {
     setTestingAll(true)
     try {
-      const res = await api.testAllOrgs()
+      const res = await api.checkAllOrgsPermissions()
+      const nextMap: Record<string, OrgPermissionCheckResult> = {}
+      for (const item of res.results) nextMap[item.org_id] = item
+      setPermMap((prev) => ({ ...prev, ...nextMap }))
+      setPermModalTitle(`全部组织 · 连接与权限检测（完整 ${res.full}/${res.total}）`)
+      setPermModalResults(res.results)
+      setPermModalOpen(true)
       invalidate('summary:')
-      showToast(`检测完成：可用 ${res.ok}，异常 ${res.error}`, res.error > 0 ? 'warning' : 'success')
+      showToast(
+        `检测完成：完整 ${res.full}，缺权 ${res.partial}，异常 ${res.error}`,
+        res.error > 0 || res.partial > 0 ? 'warning' : 'success',
+      )
       invalidate('dashboard:')
       await refreshOrgs()
     } catch (err: any) {
@@ -441,10 +473,10 @@ export function OrganizationsPage() {
                 size="sm"
                 variant="secondary"
                 loading={testingAll}
-                icon={<RefreshCw className="w-3.5 h-3.5" />}
+                icon={<ShieldCheck className="w-3.5 h-3.5" />}
                 onClick={handleTestAll}
               >
-                检测连接
+                检测连接与权限
               </Button>
             )}
             <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={openAdd}>
@@ -549,6 +581,12 @@ export function OrganizationsPage() {
                       items={[
                         { label: '概况', icon: <BarChart3 className="w-4 h-4" />, onClick: () => openSummary(org) },
                         {
+                          label: '权限检测',
+                          icon: <ShieldCheck className="w-4 h-4" />,
+                          disabled: testingId === org.id,
+                          onClick: () => handleCheckPermissions(org),
+                        },
+                        {
                           label: '检测连接',
                           icon: <RefreshCw className="w-4 h-4" />,
                           disabled: testingId === org.id,
@@ -628,6 +666,27 @@ export function OrganizationsPage() {
                               {org.api_last_error}
                             </span>
                           )}
+                          {permMap[org.id] && permMap[org.id].ok && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setPermModalTitle(`${org.name} · 连接与权限检测`)
+                                setPermModalResults([permMap[org.id]])
+                                setPermModalOpen(true)
+                              }}
+                              className="self-start cursor-pointer mt-0.5"
+                            >
+                              <Badge tone={permMap[org.id].fully_authorized ? 'success' : 'warning'}>
+                                <ShieldCheck className="w-3 h-3" />
+                                {permMap[org.id].fully_authorized
+                                  ? '授权完整'
+                                  : permMap[org.id].directory_roles_unknown
+                                    ? '角色待核实'
+                                    : `缺 ${permMap[org.id].missing_required.length} 项必填`}
+                              </Badge>
+                            </button>
+                          )}
                         </div>
                       </td>
                       <td className="w-[1%] text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
@@ -658,6 +717,12 @@ export function OrganizationsPage() {
                               </IconButton>
                             }
                             items={[
+                              {
+                                label: '权限检测',
+                                icon: <ShieldCheck className="w-4 h-4" />,
+                                disabled: testingId === org.id,
+                                onClick: () => handleCheckPermissions(org),
+                              },
                               {
                                 label: '检测连接',
                                 icon: <RefreshCw className="w-4 h-4" />,
@@ -839,15 +904,20 @@ export function OrganizationsPage() {
 
           <CollapsibleSection title="如何获取凭证？">
             <div className="text-xs text-slate-600 space-y-2 leading-relaxed">
-              <p>在 Microsoft Entra 管理中心注册应用，添加以下应用程序权限并授予管理员同意：</p>
+              <p>1. 在 Microsoft Entra 管理中心注册应用，添加以下 <strong>Microsoft Graph 应用程序权限</strong> 并授予管理员同意：</p>
               <ul className="list-disc pl-4 space-y-0.5 font-mono text-[12.5px] text-slate-700">
                 <li>User.ReadWrite.All</li>
                 <li>Directory.ReadWrite.All</li>
                 <li>RoleManagement.ReadWrite.Directory</li>
-                <li>User.EnableDisableAccount.All（可选）</li>
-                <li>User.PasswordProfile.ReadWrite.All（可选）</li>
+                <li>Organization.Read.All</li>
+                <li>Domain.Read.All</li>
               </ul>
-              <p className="text-slate-500">中国版租户请将云环境选为「世纪互联 (21Vianet)」。</p>
+              <p>2. 在「角色和管理员」中为该应用的企业应用程序（Service Principal）分配以下目录角色：</p>
+              <ul className="list-disc pl-4 space-y-0.5 text-[12.5px] text-slate-700">
+                <li><code className="font-mono">User Administrator</code>（用户管理员，<strong>重置密码必填</strong>）</li>
+                <li><code className="font-mono">Privileged Role Administrator</code>（特权角色管理员，管理角色推荐）</li>
+              </ul>
+              <p className="text-slate-500">中国版租户请将云环境选为「世纪互联 (21Vianet)」。网页端密钥最长 24 个月，如需更长有效期可通过 Graph API <code className="font-mono">addPassword</code> 设置。</p>
             </div>
           </CollapsibleSection>
         </fieldset>
@@ -971,6 +1041,15 @@ export function OrganizationsPage() {
         footer={
           summaryOrg && (
             <>
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={testingId === summaryOrg.id}
+                icon={<ShieldCheck className="w-3.5 h-3.5" />}
+                onClick={() => handleCheckPermissions(summaryOrg)}
+              >
+                检测权限
+              </Button>
               <Button
                 size="sm"
                 variant="secondary"
@@ -1138,6 +1217,105 @@ export function OrganizationsPage() {
           </div>
         ) : null}
       </Drawer>
+
+      <Modal
+        open={permModalOpen}
+        title={permModalTitle}
+        subtitle="校验 Microsoft Graph 连通性、JWT 应用程序权限与 Entra ID 目录角色。"
+        size="lg"
+        onClose={() => setPermModalOpen(false)}
+        footer={
+          <Button variant="primary" onClick={() => setPermModalOpen(false)}>
+            关闭
+          </Button>
+        }
+      >
+        <div className="space-y-4">
+          {permModalResults.map((res) => (
+            <div key={res.org_id} className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50/40">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <StatusDot status={res.ok ? 'ok' : 'error'} />
+                  <span className="font-semibold text-slate-900 truncate">{res.org_name}</span>
+                  {res.latency_ms !== null && (
+                    <span className="text-xs text-slate-500 tabular-nums">{res.latency_ms} ms</span>
+                  )}
+                </div>
+                <Badge
+                  tone={res.status === 'full' ? 'success' : res.status === 'partial' ? 'warning' : 'danger'}
+                >
+                  {res.status === 'full'
+                    ? '授权完整'
+                    : res.status === 'partial'
+                      ? res.directory_roles_unknown
+                        ? '角色未核实'
+                        : `缺 ${res.missing_required.length} 项必填`
+                      : '连接异常'}
+                </Badge>
+              </div>
+
+              {!res.ok && res.error && <Notice tone="danger">{res.error}</Notice>}
+
+              {res.ok && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <div className="space-y-1.5">
+                    <div className="font-medium text-slate-700">Graph 应用程序权限 (5)</div>
+                    <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
+                      {res.app_permissions.map((p) => (
+                        <div key={p.name} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-mono text-[12px] text-slate-800 truncate">{p.name}</div>
+                            <div className="text-[11.5px] text-slate-500 truncate">{p.label}</div>
+                          </div>
+                          {p.granted ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          ) : (
+                            <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="font-medium text-slate-700">Entra ID 目录角色 (2)</div>
+                    <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
+                      {res.directory_roles.map((r) => (
+                        <div key={r.name} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-mono text-[12px] text-slate-800 truncate">
+                              {r.name}
+                              {!r.required && <span className="font-sans text-slate-400 ml-1">(推荐)</span>}
+                            </div>
+                            <div className="text-[11.5px] text-slate-500 truncate">{r.label}</div>
+                          </div>
+                          {r.unknown ? (
+                            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                          ) : r.granted ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          ) : (
+                            <XCircle className={`w-4 h-4 shrink-0 ${r.required ? 'text-rose-600' : 'text-amber-500'}`} />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    {res.directory_roles_unknown && res.directory_roles_error && (
+                      <div className="text-[11.5px] text-amber-700 break-words">
+                        无法核实目录角色：{res.directory_roles_error}
+                      </div>
+                    )}
+                    {!res.directory_roles_unknown && res.missing_required.length > 0 && (
+                      <div className="text-[11.5px] text-rose-700">
+                        请在 Entra「API 权限」授予管理员同意，并在「角色和管理员」为企业应用分配 User Administrator。
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </Modal>
 
       <ConfirmDialog
         open={!!deletingOrg}

@@ -1,8 +1,16 @@
 # Office365 Manager
 
-现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.3`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
+现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.4`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
 
 > 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
+
+## 2.6.4 更新
+
+- **组织连接与授权权限一键检测**：新增 `POST /api/orgs/{id}/check-permissions` 与 `POST /api/orgs/check-permissions-all`，组织管理页「检测连接与权限」可一次排查全部租户的 Graph 连通性、5 项应用程序权限与 2 项 Entra 目录角色（`User Administrator` / `Privileged Role Administrator`），并在弹窗中逐项展示缺失清单。
+- **文档与指引补齐**：完善 GitHub `README.md` 与组织管理「如何获取凭证？」中的 Microsoft Entra ID 完整权限清单（5 项应用权限 + 2 项目录角色 + 超长有效期密钥 API 说明）。
+- **高并发建号与回收站稳健性增强**：新建用户分配许可新增错峰初延时与 `409`/`412`/`423`/`Directory_ConcurrencyViolation` 重试，退避窗口扩展至 `(1.5, 2.5, 4, 5, 6, 7, 8)` 秒；`GraphClient.batch_request` 支持可选 `retry_404_attempts`，回收站批量恢复/彻底清除自动重试刚删除账号的短暂 `404`。
+- **缓存精细化与并行预检**：新增 `invalidate_org_user_cache`，用户/许可/回收站写操作保留 `domains`、`role_defs`、`sku_names` 等低频元数据缓存，避免每次刷新触发额外 4–6 次 Graph 调用；删除前管理员角色扫描改为双路并发执行，缩短预检耗时。
+- **零误解同步体验**：优化乐观更新收敛判断（结合 `expectedMaxTotal` 提前收起同步条）；同步期间空列表显示「数据同步中」而非误报「暂无用户/回收站为空」；工作台组织卡片在同步期间显示「同步中」标记并自动静默刷新；任务完成横幅补充目录同步说明。
 
 ## 2.6.3 更新
 
@@ -65,7 +73,7 @@ docker compose up -d
 ```
 
 默认镜像地址：
-- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.3`、`:2.6` 标签）
+- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.4`、`:2.6` 标签）
 - Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
 
 默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：
@@ -97,15 +105,30 @@ m365.example.com {
 
 > 升级或备份时请停止服务并完整备份 `data` 目录（包含隐藏文件 `.master.key`、`app.db` 与 `tasks/`）。
 
-## 所需 Microsoft Entra 应用权限
+## 所需 Microsoft Entra 应用权限与目录角色
 
-在 Entra 管理中心注册应用并添加以下应用程序权限（授予**管理员同意**）：
+### 1. 应用程序权限（Application Permissions，均需授予管理员同意）
 
-- `User.ReadWrite.All`
-- `Directory.ReadWrite.All`
-- `RoleManagement.ReadWrite.Directory`
-- `User.EnableDisableAccount.All`（可选）
-- `User.PasswordProfile.ReadWrite.All`（可选）
+在 Microsoft Entra 管理中心 → **应用注册** → 选择对应应用 → **API 权限** → 添加以下 Microsoft Graph **应用程序权限** 并点击「授予管理员同意」：
+
+| 权限名称 | 用途说明 |
+| :--- | :--- |
+| `User.ReadWrite.All` | 创建/编辑/删除用户、启用与禁用、撤销登录会话、分配与回收许可证 |
+| `Directory.ReadWrite.All` | 目录对象与回收站恢复/永久清除、读取角色成员 |
+| `RoleManagement.ReadWrite.Directory` | 读取/分配/移除目录角色，以及删除前的管理员保护核验 |
+| `Organization.Read.All` | 读取租户名称、国家/地区代码（自动填充 `usageLocation`）与订阅概况 |
+| `Domain.Read.All` | 读取已验证域名与默认域名 |
+
+### 2. 目录角色（Directory Roles，**重置密码必填**）
+
+> 仅授予上述 API 应用权限时，应用级重置普通用户密码会返回 `Insufficient privileges`。请在 Entra 管理中心 → **角色和管理员** 中，将以下角色分配给该应用的**企业应用程序（Service Principal）**：
+
+- **`User Administrator`（用户管理员）** — **必填**：用于应用级重置普通用户密码与管理用户。
+- **`Privileged Role Administrator`（特权角色管理员）** — **推荐**：用于通过平台分配/移除目录角色。
+
+### 3. 关于超长有效期客户端密钥
+
+Microsoft Entra 管理中心网页端创建密钥时最长仅支持 **24 个月**。如需配置更长有效期（具体上限受租户应用管理策略 `appManagementPolicy` 约束），可通过 Microsoft Graph API `POST /v1.0/applications/{objectId}/addPassword` 并传入自定义的 `endDateTime`（例如 `2099-12-31T23:59:59Z` 或 `2299-12-31T23:59:59Z`）创建。建议定期审计并妥善保管密钥（本平台使用 Fernet 加密存储且常规界面永不回显明文）。
 
 ## 本地开发
 

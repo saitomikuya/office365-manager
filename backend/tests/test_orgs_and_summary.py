@@ -206,3 +206,65 @@ def test_import_legacy_config_json_and_csv(auth_client):
         assert "legacy-secret-alpha" not in row.client_secret_enc
         assert cipher.decrypt(row.client_secret_enc) == "legacy-secret-alpha"
 
+
+def test_org_check_permissions_full_and_partial(auth_client, create_sample_org, monkeypatch):
+    import base64
+
+    org_full = create_sample_org(name="Perm Full")
+    org_partial = create_sample_org(name="Perm Partial")
+
+    def make_jwt(roles, oid):
+        hdr = base64.urlsafe_b64encode(b'{"alg":"none"}').decode().rstrip("=")
+        pay = base64.urlsafe_b64encode(json.dumps({"roles": roles, "oid": oid}).encode()).decode().rstrip("=")
+        return f"{hdr}.{pay}.sig"
+
+    async def fake_token(creds, force_refresh=False):
+        if creds.org_id == org_full["id"]:
+            return make_jwt(
+                [
+                    "User.ReadWrite.All",
+                    "Directory.ReadWrite.All",
+                    "RoleManagement.ReadWrite.Directory",
+                    "Organization.Read.All",
+                    "Domain.Read.All",
+                ],
+                "sp-full",
+            )
+        return make_jwt(["User.ReadWrite.All", "Directory.ReadWrite.All"], "sp-part")
+
+    async def fake_req(creds, method, endpoint, **kwargs):
+        return {"value": []}
+
+    async def fake_pages(creds, endpoint, params=None, **kwargs):
+        if "sp-full" in str((params or {}).get("$filter", "")):
+            return [
+                {"roleDefinition": {"displayName": "User Administrator"}},
+                {"roleDefinition": {"displayName": "Privileged Role Administrator"}},
+            ]
+        return []
+
+    monkeypatch.setattr(graph_client, "get_access_token", fake_token)
+    monkeypatch.setattr(graph_client, "request", fake_req)
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_pages)
+
+    r_full = auth_client.post(f"/api/orgs/{org_full['id']}/check-permissions")
+    assert r_full.status_code == 200
+    assert r_full.json()["fully_authorized"] is True
+    assert r_full.json()["status"] == "full"
+    assert r_full.json()["missing_required"] == []
+
+    r_part = auth_client.post(f"/api/orgs/{org_partial['id']}/check-permissions")
+    assert r_part.status_code == 200
+    assert r_part.json()["fully_authorized"] is False
+    assert r_part.json()["status"] == "partial"
+    assert "User Administrator" in r_part.json()["missing_required"]
+    assert "Organization.Read.All" in r_part.json()["missing_required"]
+
+    r_all = auth_client.post("/api/orgs/check-permissions-all")
+    assert r_all.status_code == 200
+    assert r_all.json()["total"] == 2
+    assert r_all.json()["full"] == 1
+    assert r_all.json()["partial"] == 1
+    assert r_all.json()["error"] == 0
+
+

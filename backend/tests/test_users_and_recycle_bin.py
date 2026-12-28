@@ -224,7 +224,7 @@ def test_quick_batch_and_recycle_batch_use_graph_batch(auth_client, create_sampl
     org = create_sample_org()
     batch_payloads = []
 
-    async def fake_batch(creds, specs, chunk_size=20, max_concurrency=3):
+    async def fake_batch(creds, specs, chunk_size=20, max_concurrency=3, retry_404_attempts=0):
         batch_payloads.append([(s["method"], s["url"]) for s in specs])
         return {
             str(s["id"]): (
@@ -263,5 +263,26 @@ def test_quick_batch_and_recycle_batch_use_graph_batch(auth_client, create_sampl
     )
     assert r_rb.status_code == 200
     assert r_rb.json()["success"] == 1 and r_rb.json()["fail"] == 1
+
+
+def test_invalidate_org_user_cache_preserves_static_meta():
+    from app.services.cache import invalidate_org_user_cache, org_cache
+
+    oid = "org-cache-test"
+    org_cache.set(f"{oid}:domains", {"domains": []}, 120)
+    org_cache.set(f"{oid}:sku_names", {"s1": "E3"}, 120)
+    org_cache.set(f"{oid}:role_defs", [{"id": "r1"}], 120)
+    org_cache.set(f"{oid}:users_page:1", {"items": []}, 120)
+    org_cache.set(f"{oid}:deleted_users", [], 120)
+    org_cache.set(f"{oid}:summary", {}, 120)
+
+    invalidate_org_user_cache(oid)
+    assert org_cache.get(f"{oid}:domains") is not None
+    assert org_cache.get(f"{oid}:sku_names") is not None
+    assert org_cache.get(f"{oid}:role_defs") is not None
+    assert org_cache.get(f"{oid}:users_page:1") is None
+    assert org_cache.get(f"{oid}:deleted_users") is None
+    assert org_cache.get(f"{oid}:summary") is None
+
 
 

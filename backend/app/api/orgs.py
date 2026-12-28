@@ -13,6 +13,8 @@ from app.db.models import Organization
 from app.services.audit_service import record_audit
 from app.services.graph_client import GraphAPIError
 from app.services.org_service import (
+    check_all_organizations_permissions,
+    check_organization_permissions,
     create_organization,
     delete_organization,
     export_orgs_csv,
@@ -201,6 +203,20 @@ async def test_all(request: Request, admin: str = Depends(get_current_admin)) ->
     return res
 
 
+@router.post("/check-permissions-all")
+async def check_permissions_all(request: Request, admin: str = Depends(get_current_admin)) -> Dict[str, Any]:
+    res = await check_all_organizations_permissions()
+    record_audit(
+        "organization",
+        "批量检测组织连接与权限",
+        status="success" if res["error"] == 0 and res["partial"] == 0 else "warning",
+        actor=admin,
+        detail=f"共 {res['total']} 个，完整 {res['full']}，缺权 {res['partial']}，异常 {res['error']}",
+        ip_address=get_client_ip(request),
+    )
+    return res
+
+
 @router.put("/{org_id}")
 def edit_org(
     org_id: str,
@@ -274,6 +290,30 @@ async def test_one(org_id: str, request: Request, admin: str = Depends(get_curre
         org_id=org_id,
         org_name=res["name"],
         detail=res.get("api_last_error") or f"延迟 {res.get('api_latency_ms')} ms",
+        ip_address=get_client_ip(request),
+    )
+    return res
+
+
+@router.post("/{org_id}/check-permissions")
+async def check_one_permissions(org_id: str, request: Request, admin: str = Depends(get_current_admin)) -> Dict[str, Any]:
+    try:
+        res = await check_organization_permissions(org_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    detail = res.get("error") or (
+        "授权完整"
+        if res["fully_authorized"]
+        else f"缺失必填项: {', '.join(res['missing_required']) or '角色未核实'}"
+    )
+    record_audit(
+        "organization",
+        "检测组织授权权限",
+        status="success" if res["fully_authorized"] else ("failed" if not res["ok"] else "warning"),
+        actor=admin,
+        org_id=org_id,
+        org_name=res["org_name"],
+        detail=detail,
         ip_address=get_client_ip(request),
     )
     return res

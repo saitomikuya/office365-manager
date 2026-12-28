@@ -7,13 +7,14 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.core.security import generate_strong_password
 from app.db.database import db_session
-from app.services.cache import get_or_load_async, invalidate_org_cache, org_cache
+from app.services.cache import get_or_load_async, invalidate_org_cache, invalidate_org_user_cache, org_cache
 from app.services.graph_client import GraphAPIError, GraphCredentials, extract_batch_error_message, graph_client
 from app.services.org_service import get_org_credentials, get_org_domains
 from app.services.sku_service import get_sku_map
 
 _ROLE_CACHE_TTL = 600.0
-_LICENSE_RETRY_DELAYS: Tuple[float, ...] = (1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+_LICENSE_RETRY_DELAYS: Tuple[float, ...] = (1.5, 2.5, 4.0, 5.0, 6.0, 7.0, 8.0)
+_LICENSE_INITIAL_DELAY_RANGE: Tuple[float, float] = (0.6, 1.1)
 
 
 def _safe_mail_nickname(local_part: str, fallback: str = "user") -> str:
@@ -32,11 +33,15 @@ def _is_retryable_license_error(
 ) -> bool:
     code = (exc.error_code or "").lower()
     msg = (exc.message or "").lower()
+    if exc.status_code in (409, 412, 423) or "concurrency" in code or "concurrency" in msg or "try again" in msg:
+        return True
     if newly_created and (
         exc.status_code == 404
         or code == "request_resourcenotfound"
         or "does not exist" in msg
         or "not present" in msg
+        or "not found" in msg
+        or "cannot find" in msg
     ):
         return True
     if (newly_created or usage_location_just_set) and exc.status_code == 400 and (
@@ -54,15 +59,35 @@ async def assign_licenses_with_retry(
     *,
     newly_created: bool = False,
     usage_location_just_set: bool = False,
+    stagger_newly_created: bool = False,
     cancel_event: Optional[asyncio.Event] = None,
     retry_delays: Optional[Tuple[float, ...]] = None,
 ) -> Any:
-    """Call /assignLicense with bounded retry for Entra ID eventual-consistency lags."""
+    """Call /assignLicense with optional stagger and bounded retry for Entra ID eventual-consistency lags."""
     delays = _LICENSE_RETRY_DELAYS if retry_delays is None else retry_delays
     body = {
         "addLicenses": [{"skuId": sid, "disabledPlans": []} for sid in add_sku_ids if sid],
         "removeLicenses": [sid for sid in (remove_sku_ids or []) if sid],
     }
+
+    async def _wait(wait_s: float, from_exc: Optional[BaseException] = None) -> None:
+        if cancel_event is not None:
+            if wait_s > 0:
+                try:
+                    await asyncio.wait_for(cancel_event.wait(), timeout=wait_s)
+                except asyncio.TimeoutError:
+                    pass
+            if cancel_event.is_set():
+                if from_exc is not None:
+                    raise GraphAPIError("任务已终止，许可未分配", error_code="TaskCancelled") from from_exc
+                raise GraphAPIError("任务已终止，许可未分配", error_code="TaskCancelled")
+        elif wait_s > 0:
+            await asyncio.sleep(wait_s)
+
+    if newly_created and stagger_newly_created and _LICENSE_INITIAL_DELAY_RANGE[1] > 0:
+        lo, hi = _LICENSE_INITIAL_DELAY_RANGE
+        await _wait(random.uniform(lo, hi))
+
     max_attempts = len(delays) + 1
     for attempt in range(max_attempts):
         if cancel_event is not None and cancel_event.is_set():
@@ -83,16 +108,7 @@ async def assign_licenses_with_retry(
                 raise
             base_wait = delays[attempt]
             wait_s = base_wait + random.uniform(0.05, 0.35) if base_wait > 0 else 0.0
-            if cancel_event is not None:
-                if wait_s > 0:
-                    try:
-                        await asyncio.wait_for(cancel_event.wait(), timeout=wait_s)
-                    except asyncio.TimeoutError:
-                        pass
-                if cancel_event.is_set():
-                    raise GraphAPIError("任务已终止，许可未分配", error_code="TaskCancelled") from exc
-            elif wait_s > 0:
-                await asyncio.sleep(wait_s)
+            await _wait(wait_s, from_exc=exc)
 
 
 async def get_tenant_country_code(creds: GraphCredentials) -> str:
@@ -759,7 +775,7 @@ async def create_user(
             role_errs = await assign_roles_with_retry(creds, new_user_id, clean_roles, attempts=4)
             warnings.extend(role_errs)
 
-    invalidate_org_cache(org_id)
+    invalidate_org_user_cache(org_id, include_roles=bool(role_definition_ids))
     return {
         "id": new_user_id,
         "user_principal_name": upn,
@@ -802,7 +818,7 @@ async def update_user(
     if not patch:
         return {"updated": False}
     await graph_client.request(creds, "PATCH", f"/users/{user_id}", json_body=patch)
-    invalidate_org_cache(org_id)
+    invalidate_org_user_cache(org_id)
     return {"updated": True, "fields": list(patch.keys())}
 
 
@@ -858,7 +874,7 @@ async def update_user_licenses(
         remove_sku_ids=to_remove,
         usage_location_just_set=loc_patched,
     )
-    invalidate_org_cache(org_id)
+    invalidate_org_user_cache(org_id)
     return {"added": to_add, "removed": to_remove}
 
 
@@ -886,7 +902,7 @@ async def update_user_roles(org_id: str, user_id: str, target_role_ids: List[str
     errs = await assign_roles_with_retry(creds, user_id, to_add, attempts=3)
     if errs:
         raise GraphAPIError("; ".join(errs), status_code=400)
-    invalidate_org_cache(org_id)
+    invalidate_org_user_cache(org_id, include_roles=True)
     return {"added": to_add, "removed": to_remove}
 
 
@@ -902,64 +918,68 @@ async def delete_user(org_id: str, user_id: str, checked=None) -> Dict[str, Any]
     if user_id.lower() in protected | upns:
         raise GraphAPIError("该账号拥有目录角色，已阻止删除。请先独立核对角色交接")
     await graph_client.request(creds, "DELETE", f"/users/{user_id}")
-    invalidate_org_cache(org_id)
+    invalidate_org_user_cache(org_id)
     return {"deleted": True}
 
 
 async def list_protected_admin_principals(creds: GraphCredentials) -> Tuple[Set[str], Set[str]]:
-    """Collect ALL user IDs and lowercase UPNs holding any directory role using full pagination."""
+    """Collect ALL user IDs and lowercase UPNs holding any directory role using parallel full pagination."""
     protected_ids: Set[str] = set()
     protected_upns: Set[str] = set()
 
-    # 1. Scan activated directoryRoles -> members (all pages)
-    roles = await graph_client.get_all_pages(creds, "/directoryRoles", params={"$select": "id,displayName"})
-    sem = asyncio.Semaphore(8)
+    async def _scan_directory_roles() -> None:
+        roles = await graph_client.get_all_pages(creds, "/directoryRoles", params={"$select": "id,displayName"})
+        sem = asyncio.Semaphore(8)
 
-    async def _scan_role(role: Dict[str, Any]) -> None:
-        rid = role.get("id")
-        if not rid:
-            raise GraphAPIError("目录角色缺少标识，已停止删除")
-        async with sem:
-            members = await graph_client.get_all_pages(
-                creds,
-                f"/directoryRoles/{rid}/members",
-                params={"$select": "id,userPrincipalName"},
-            )
-            for m in members:
-                if not m.get("id"):
-                    raise GraphAPIError("角色成员缺少标识，已停止删除")
-                if m.get("id"):
+        async def _scan_role(role: Dict[str, Any]) -> None:
+            rid = role.get("id")
+            if not rid:
+                raise GraphAPIError("目录角色缺少标识，已停止删除")
+            async with sem:
+                members = await graph_client.get_all_pages(
+                    creds,
+                    f"/directoryRoles/{rid}/members",
+                    params={"$select": "id,userPrincipalName"},
+                )
+                for m in members:
+                    if not m.get("id"):
+                        raise GraphAPIError("角色成员缺少标识，已停止删除")
                     protected_ids.add(str(m["id"]).lower())
-                if m.get("userPrincipalName"):
-                    protected_upns.add(str(m["userPrincipalName"]).lower())
+                    if m.get("userPrincipalName"):
+                        protected_upns.add(str(m["userPrincipalName"]).lower())
 
-    await asyncio.gather(*[_scan_role(r) for r in roles])
+        await asyncio.gather(*[_scan_role(r) for r in roles])
 
-    # An incomplete role/group scan must never authorize a destructive operation.
-    assignments = await graph_client.get_all_pages(
-        creds, "/roleManagement/directory/roleAssignments",
-        params={"$expand": "principal($select=id)"}
-    )
-    groups = set()
-    for assignment in assignments:
-        pid = assignment.get("principalId")
-        if not pid:
-            raise GraphAPIError("角色成员信息不完整，已停止删除")
-        protected_ids.add(str(pid).lower())
-        principal = assignment.get("principal") or {}
-        kind = principal.get("@odata.type", "")
-        if kind.endswith("group"):
-            groups.add(pid)
-        elif kind not in ("#microsoft.graph.user", "#microsoft.graph.servicePrincipal"):
-            raise GraphAPIError("无法核实角色主体类型，已停止删除。请核对目录读取权限")
-    for gid in groups:
-        members = await graph_client.get_all_pages(creds, f"/groups/{gid}/transitiveMembers",
-                                                   params={"$select":"id"})
-        for member in members:
-            if not member.get("id"):
-                raise GraphAPIError("组成员信息不完整，已停止删除")
-            protected_ids.add(member["id"].lower())
+    async def _scan_role_assignments() -> None:
+        # An incomplete role/group scan must never authorize a destructive operation.
+        assignments = await graph_client.get_all_pages(
+            creds, "/roleManagement/directory/roleAssignments",
+            params={"$expand": "principal($select=id)"}
+        )
+        groups: Set[str] = set()
+        for assignment in assignments:
+            pid = assignment.get("principalId")
+            if not pid:
+                raise GraphAPIError("角色成员信息不完整，已停止删除")
+            protected_ids.add(str(pid).lower())
+            principal = assignment.get("principal") or {}
+            kind = principal.get("@odata.type", "")
+            if kind.endswith("group"):
+                groups.add(pid)
+            elif kind not in ("#microsoft.graph.user", "#microsoft.graph.servicePrincipal"):
+                raise GraphAPIError("无法核实角色主体类型，已停止删除。请核对目录读取权限")
+        if groups:
+            async def _scan_group(gid: str) -> None:
+                members = await graph_client.get_all_pages(
+                    creds, f"/groups/{gid}/transitiveMembers", params={"$select": "id"}
+                )
+                for member in members:
+                    if not member.get("id"):
+                        raise GraphAPIError("组成员信息不完整，已停止删除")
+                    protected_ids.add(member["id"].lower())
+            await asyncio.gather(*[_scan_group(gid) for gid in groups])
 
+    await asyncio.gather(_scan_directory_roles(), _scan_role_assignments())
     return protected_ids, protected_upns
 
 
@@ -1039,14 +1059,14 @@ async def list_deleted_users(org_id: str, force_refresh: bool = False) -> List[D
 async def restore_deleted_user(org_id: str, user_id: str) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
     resp = await graph_client.request(creds, "POST", f"/directory/deletedItems/{user_id}/restore")
-    invalidate_org_cache(org_id)
+    invalidate_org_user_cache(org_id)
     return {"restored": True, "user": resp}
 
 
 async def permanent_delete_user(org_id: str, user_id: str) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
     await graph_client.request(creds, "DELETE", f"/directory/deletedItems/{user_id}")
-    invalidate_org_cache(org_id)
+    invalidate_org_user_cache(org_id)
     return {"deleted": True}
 
 
@@ -1068,7 +1088,9 @@ async def batch_deleted_users_action(
         }
         for idx, uid in enumerate(clean_ids)
     ]
-    batch_res = await graph_client.batch_request(creds, specs, chunk_size=20, max_concurrency=3)
+    batch_res = await graph_client.batch_request(
+        creds, specs, chunk_size=20, max_concurrency=3, retry_404_attempts=2
+    )
     results: List[Dict[str, Any]] = []
     for idx, uid in enumerate(clean_ids):
         status_code, body = batch_res.get(str(idx), (500, None))
@@ -1079,5 +1101,5 @@ async def batch_deleted_users_action(
 
     ok = sum(1 for r in results if r["success"])
     fail = len(results) - ok
-    invalidate_org_cache(org_id)
+    invalidate_org_user_cache(org_id)
     return {"total": len(results), "success": ok, "fail": fail, "results": results}

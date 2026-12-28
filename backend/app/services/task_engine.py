@@ -21,7 +21,7 @@ from app.config import settings
 from app.core.security import check_password_complexity, cipher, generate_strong_password
 from app.db.database import db_session
 from app.db.models import BatchTask, BatchTaskItem, Organization, to_utc_iso, utcnow
-from app.services.cache import invalidate_org_cache
+from app.services.cache import invalidate_org_user_cache
 from app.services.graph_client import (
     GraphAPIError,
     GraphCredentials,
@@ -982,6 +982,7 @@ class TaskEngine:
                             if surname:
                                 payload["surname"] = surname
                             uid = extra.get("created_id")
+                            just_created = False
                             if not uid:
                                 if not pw_enc:
                                     checkpoint()
@@ -991,6 +992,7 @@ class TaskEngine:
                                     raise GraphAPIError("未收到新账号标识，请核对目录", error_code="WriteUncertain")
                                 extra["created_id"] = uid
                                 checkpoint()
+                                just_created = True
                             sku_ids = [s for s in (extra.get("sku_ids") or cfg.get("sku_ids") or []) if s]
                             if uid and sku_ids:
                                 await assign_licenses_with_retry(
@@ -998,6 +1000,7 @@ class TaskEngine:
                                     _encode_user_ref(uid),
                                     add_sku_ids=sku_ids,
                                     newly_created=True,
+                                    stagger_newly_created=just_created,
                                     cancel_event=state.cancel_event,
                                 )
                                 message = f"创建成功并分配 {len(sku_ids)} 个许可"
@@ -1140,7 +1143,7 @@ class TaskEngine:
         finally:
             try:
                 if "org_id" in locals() and org_id:
-                    invalidate_org_cache(org_id)
+                    invalidate_org_user_cache(org_id)
             except Exception:
                 pass
             self._runs.pop(task_id, None)

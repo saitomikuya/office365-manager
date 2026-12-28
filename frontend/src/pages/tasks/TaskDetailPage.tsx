@@ -393,6 +393,7 @@ export function TaskDetailPage() {
         >
           {task.status === 'completed' ? '已完成' : task.status_label} · 成功 {task.success_count} / 失败{' '}
           {task.fail_count}
+          {task.status === 'completed' && '（微软目录索引约需 5–30 秒同步，前往用户列表将自动刷新）'}
         </Notice>
       )}
 

@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from app.core.security import check_password_complexity, get_client_ip, get_current_admin
 from app.services.audit_service import record_audit
-from app.services.cache import invalidate_org_cache
+from app.services.cache import invalidate_org_user_cache
 from app.services.graph_client import GraphAPIError, extract_batch_error_message, graph_client
 from app.services.org_service import get_org_credentials
 from app.services.user_service import (
@@ -283,7 +283,7 @@ async def quick_batch_users(
 
     ok_count = sum(1 for r in results if r["success"])
     fail_count = len(results) - ok_count
-    invalidate_org_cache(org_id)
+    invalidate_org_user_cache(org_id)
 
     record_audit(
         "user",

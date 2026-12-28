@@ -24,6 +24,7 @@ import { OrgMark } from '../components/OrgMark'
 import { CloudArt } from '../components/CloudArt'
 import { useToast } from '../components/Toast'
 import { useOrg } from '../context/OrgContext'
+import { useOrgOptimistic } from '../lib/optimistic'
 import { invalidate, prefetchQuery, useQuery } from '../lib/query'
 import {
   Badge,
@@ -70,6 +71,15 @@ function OrgSummaryCard({
     (_, refresh) => api.getOrgSummary(org.id, refresh),
     { staleTime: 180_000 },
   )
+  const optimistic = useOrgOptimistic(org.id)
+
+  useEffect(() => {
+    if (!optimistic.isSyncing) return
+    const timer = window.setTimeout(() => {
+      if (!document.hidden) void refetch(true)
+    }, 8_000)
+    return () => window.clearTimeout(timer)
+  }, [optimistic.isSyncing, refetch])
 
   useEffect(() => {
     if (error || summary) onSummary(org.id, error ? null : summary!)
@@ -151,6 +161,7 @@ function OrgSummaryCard({
           <div className="flex items-baseline gap-2 text-sm text-slate-500">
             <strong className="text-[26px] text-slate-900 tabular-nums leading-tight">{summary.total_users ?? '—'}</strong>
             <span>用户</span>
+            {optimistic.isSyncing && <Badge tone="primary">同步中</Badge>}
             <span className="ml-auto inline-flex gap-1.5 items-center text-xs tabular-nums">
               <ShieldCheck className="w-4 h-4" />全局管理员 {summary.global_admin_count ?? '—'}
             </span>

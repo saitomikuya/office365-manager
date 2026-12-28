@@ -2,6 +2,7 @@ import { friendlyError } from '../utils/errors'
 import type {
   AuditLogItem,
   AuthUser,
+  BatchPermissionCheckResult,
   BatchTask,
   BatchTaskDetail,
   CsvPreviewResult,
@@ -10,6 +11,7 @@ import type {
   DomainInfo,
   Organization,
   OrgMeta,
+  OrgPermissionCheckResult,
   PaginatedResponse,
   RoleSummary,
   SkuInfo,
@@ -185,6 +187,14 @@ export const api = {
   testOrg: (orgId: string) => request<Organization>(`/api/orgs/${orgId}/test`, { method: 'POST' }),
   testAllOrgs: () =>
     request<{ total: number; ok: number; error: number; results: Organization[] }>('/api/orgs/test-all', {
+      method: 'POST',
+    }),
+  checkOrgPermissions: (orgId: string) =>
+    request<OrgPermissionCheckResult>(`/api/orgs/${orgId}/check-permissions`, {
+      method: 'POST',
+    }),
+  checkAllOrgsPermissions: () =>
+    request<BatchPermissionCheckResult>('/api/orgs/check-permissions-all', {
       method: 'POST',
     }),
   importOrgs: (file: File) => {

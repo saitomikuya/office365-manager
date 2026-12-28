@@ -16,6 +16,8 @@ interface OrgOverlayState {
   patchedUsers: Map<string, OptimisticPatch>
   createdUsers: Map<string, { row: UserRow; expiresAt: number }>
   removedDeletedIds: Map<string, number>
+  expectedMaxTotal?: number
+  expectedMaxRecycle?: number
   syncUntil: number
   syncMessage: string
   version: number
@@ -70,6 +72,8 @@ function pruneExpired(state: OrgOverlayState, now: number): boolean {
   if (state.syncUntil && state.syncUntil <= now) {
     state.syncUntil = 0
     state.syncMessage = ''
+    state.expectedMaxTotal = undefined
+    state.expectedMaxRecycle = undefined
     changed = true
   }
   return changed
@@ -99,7 +103,12 @@ export function markOrgSyncing(
   notify(orgId)
 }
 
-export function markUsersDeleted(orgId: string, ids: string[], durationMs = DEFAULT_TTL_MS) {
+export function markUsersDeleted(
+  orgId: string,
+  ids: string[],
+  currentTotal?: number,
+  durationMs = DEFAULT_TTL_MS,
+) {
   if (!orgId || !ids.length) return
   const state = getOrCreate(orgId)
   const exp = Date.now() + durationMs
@@ -107,6 +116,9 @@ export function markUsersDeleted(orgId: string, ids: string[], durationMs = DEFA
     state.deletedIds.set(id, exp)
     state.createdUsers.delete(id)
     state.patchedUsers.delete(id)
+  }
+  if (typeof currentTotal === 'number') {
+    state.expectedMaxTotal = Math.max(0, currentTotal - ids.length)
   }
   setSyncWindow(state, '微软目录索引同步中（删除后约 5–30 秒，页面将自动刷新）', durationMs)
   notify(orgId)
@@ -154,6 +166,7 @@ export function markRecycleRemoved(
   orgId: string,
   ids: string[],
   mode: 'restore' | 'purge',
+  currentRecycleCount?: number,
   durationMs = DEFAULT_TTL_MS,
 ) {
   if (!orgId || !ids.length) return
@@ -161,6 +174,9 @@ export function markRecycleRemoved(
   const exp = Date.now() + durationMs
   for (const id of ids) {
     state.removedDeletedIds.set(id, exp)
+  }
+  if (typeof currentRecycleCount === 'number') {
+    state.expectedMaxRecycle = Math.max(0, currentRecycleCount - ids.length)
   }
   setSyncWindow(
     state,
@@ -175,7 +191,7 @@ export function markRecycleRemoved(
 export function reconcileActiveUsers(
   orgId: string,
   serverItems: UserRow[],
-  options: { fullPageWithoutFilters: boolean; hasNextPage: boolean },
+  options: { fullPageWithoutFilters: boolean; hasNextPage: boolean; serverTotal?: number },
 ) {
   if (!orgId) return
   const state = stores.get(orgId)
@@ -185,14 +201,25 @@ export function reconcileActiveUsers(
 
   const serverMap = new Map(serverItems.map((u) => [u.id, u]))
 
-  // If we fetched page 1 with no filters and fewer than pageSize items (no next page),
-  // we have the complete directory view, so any deletedId no longer present has converged!
-  if (options.fullPageWithoutFilters && !options.hasNextPage) {
-    for (const id of [...state.deletedIds.keys()]) {
-      if (!serverMap.has(id)) {
-        state.deletedIds.delete(id)
-        changed = true
+  // Early convergence when we have the full unfiltered list or Graph's count already dropped
+  if (options.fullPageWithoutFilters && state.deletedIds.size > 0) {
+    const anyStillPresent = [...state.deletedIds.keys()].some((id) => serverMap.has(id))
+    const totalConverged =
+      state.expectedMaxTotal !== undefined &&
+      options.serverTotal !== undefined &&
+      options.serverTotal <= state.expectedMaxTotal
+    if (!options.hasNextPage) {
+      for (const id of [...state.deletedIds.keys()]) {
+        if (!serverMap.has(id)) {
+          state.deletedIds.delete(id)
+          changed = true
+        }
       }
+      if (!anyStillPresent) state.expectedMaxTotal = undefined
+    } else if (totalConverged && !anyStillPresent) {
+      state.deletedIds.clear()
+      state.expectedMaxTotal = undefined
+      changed = true
     }
   }
 
@@ -251,6 +278,10 @@ export function reconcileDeletedUsers(orgId: string, serverItems: DeletedUser[])
     }
   }
 
+  if (state.removedDeletedIds.size === 0) {
+    state.expectedMaxRecycle = undefined
+  }
+
   if (
     state.removedDeletedIds.size === 0 &&
     state.deletedIds.size === 0 &&
@@ -260,6 +291,8 @@ export function reconcileDeletedUsers(orgId: string, serverItems: DeletedUser[])
   ) {
     state.syncUntil = 0
     state.syncMessage = ''
+    state.expectedMaxTotal = undefined
+    state.expectedMaxRecycle = undefined
     changed = true
   }
 

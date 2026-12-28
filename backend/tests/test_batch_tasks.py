@@ -266,6 +266,7 @@ def test_batch_create_retries_assign_license_404(auth_client, create_sample_org,
     from app.services import user_service
 
     monkeypatch.setattr(user_service, "_LICENSE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(user_service, "_LICENSE_INITIAL_DELAY_RANGE", (0.0, 0.0))
     org = create_sample_org()
     create_calls = []
     assign_calls = []
@@ -278,11 +279,17 @@ def test_batch_create_retries_assign_license_404(auth_client, create_sample_org,
             return {"id": "new-uid-1", "userPrincipalName": json_body["userPrincipalName"]}
         if method == "POST" and endpoint == "/users/new-uid-1/assignLicense":
             assign_calls.append(endpoint)
-            if len(assign_calls) < 3:
+            if len(assign_calls) == 1:
                 raise GraphAPIError(
                     "Resource 'new-uid-1' does not exist or one of its queried reference-property objects are not present.",
                     status_code=404,
                     error_code="Request_ResourceNotFound",
+                )
+            if len(assign_calls) == 2:
+                raise GraphAPIError(
+                    "Conflict, please try again.",
+                    status_code=409,
+                    error_code="Directory_ConcurrencyViolation",
                 )
             return {}
         return {}
@@ -324,6 +331,7 @@ def test_batch_license_retries_usage_location_lag(auth_client, create_sample_org
     from app.services import user_service
 
     monkeypatch.setattr(user_service, "_LICENSE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(user_service, "_LICENSE_INITIAL_DELAY_RANGE", (0.0, 0.0))
     org = create_sample_org()
     assign_calls = []
     patched_loc = []

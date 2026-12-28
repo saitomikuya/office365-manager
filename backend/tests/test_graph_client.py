@@ -179,3 +179,36 @@ async def test_batch_request_fallback_when_non_batch_mock(monkeypatch):
     assert res["0"][0] == 200
     assert ("DELETE", "/users/a") in called
 
+
+@pytest.mark.asyncio
+async def test_batch_request_retry_404_attempts(monkeypatch):
+    import asyncio
+
+    async def fast_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", fast_sleep)
+    attempts = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "oauth2/v2.0/token" in url:
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        if url.endswith("/$batch"):
+            attempts["count"] += 1
+            status = 404 if attempts["count"] < 3 else 204
+            return httpx.Response(200, json={"responses": [{"id": "0", "status": status, "body": {}}]})
+        return httpx.Response(404)
+
+    gc = GraphClient(max_retries=2)
+    gc._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    res = await gc.batch_request(
+        _creds(),
+        [{"id": "0", "method": "DELETE", "url": "/directory/deletedItems/d1"}],
+        retry_404_attempts=2,
+    )
+    assert res["0"][0] == 204
+    assert attempts["count"] == 3
+    await gc.close()
+
+

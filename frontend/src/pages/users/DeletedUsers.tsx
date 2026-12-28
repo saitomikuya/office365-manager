@@ -90,12 +90,12 @@ export function DeletedUsers({
     try {
       if (ids.length === 1) {
         await api.restoreDeletedUser(orgId, ids[0])
-        markRecycleRemoved(orgId, ids, 'restore')
+        markRecycleRemoved(orgId, ids, 'restore', filtered.length)
         showToast('已恢复用户（微软目录同步中，列表已即时更新）', 'success')
       } else {
         const res = await api.batchDeletedUsers(orgId, ids, 'restore')
         const okIds = (res.results || []).filter((r: any) => r.success).map((r: any) => String(r.id))
-        if (okIds.length) markRecycleRemoved(orgId, okIds, 'restore')
+        if (okIds.length) markRecycleRemoved(orgId, okIds, 'restore', filtered.length)
         showToast(
           `恢复完成：成功 ${res.success}，失败 ${res.fail}${okIds.length ? '（目录同步中）' : ''}`,
           res.fail > 0 ? 'warning' : 'success',
@@ -118,12 +118,12 @@ export function DeletedUsers({
     try {
       if (confirmTarget.mode === 'single') {
         await api.permanentDeleteUser(orgId, confirmTarget.ids[0])
-        markRecycleRemoved(orgId, confirmTarget.ids, 'purge')
+        markRecycleRemoved(orgId, confirmTarget.ids, 'purge', filtered.length)
         showToast('已永久清除（回收站索引同步中，列表已即时更新）', 'success')
       } else {
         const res = await api.batchDeletedUsers(orgId, confirmTarget.ids, 'permanent_delete')
         const okIds = (res.results || []).filter((r: any) => r.success).map((r: any) => String(r.id))
-        if (okIds.length) markRecycleRemoved(orgId, okIds, 'purge')
+        if (okIds.length) markRecycleRemoved(orgId, okIds, 'purge', filtered.length)
         showToast(
           `清除完成：成功 ${res.success}，失败 ${res.fail}${okIds.length ? '（回收站索引同步中）' : ''}`,
           res.fail > 0 ? 'warning' : 'success',
@@ -204,8 +204,14 @@ export function DeletedUsers({
         ) : filtered.length === 0 ? (
           <EmptyState
             icon={<Trash2 className="w-5 h-5" />}
-            title={search ? '没有匹配的已删除用户' : '回收站为空'}
-            description={search ? '请尝试更换关键词' : '删除的用户暂存 30 天，期间可随时恢复'}
+            title={search ? '没有匹配的已删除用户' : optimistic.isSyncing ? '回收站数据同步中…' : '回收站为空'}
+            description={
+              search
+                ? '请尝试更换关键词'
+                : optimistic.isSyncing
+                  ? '刚删除或清理的账号需约 5–30 秒在微软云端同步，页面将自动刷新'
+                  : '删除的用户暂存 30 天，期间可随时恢复'
+            }
           />
         ) : (
           <>

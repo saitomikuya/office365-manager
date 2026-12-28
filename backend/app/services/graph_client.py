@@ -371,6 +371,7 @@ class GraphClient:
         requests_spec: List[Dict[str, Any]],
         chunk_size: int = 20,
         max_concurrency: int = 3,
+        retry_404_attempts: int = 0,
     ) -> Dict[str, Tuple[int, Any]]:
         """Execute up to 20 Graph sub-requests per POST /$batch call with 429 retry."""
         if not requests_spec:
@@ -428,21 +429,25 @@ class GraphClient:
                         sub_id = str(sub.get("id", ""))
                         status = int(sub.get("status") or 500)
                         body = sub.get("body")
-                        if status == 429 and attempt < max_batch_retries and sub_id in pending_by_id:
+                        is_retryable_404 = status == 404 and attempt < retry_404_attempts
+                        if (status == 429 or is_retryable_404) and attempt < max_batch_retries and sub_id in pending_by_id:
                             throttled.append(pending_by_id[sub_id])
-                            sub_headers = sub.get("headers") or {}
-                            retry_raw = None
-                            if isinstance(sub_headers, dict):
-                                for hk, hv in sub_headers.items():
-                                    if hk.lower() == "retry-after":
-                                        retry_raw = hv
-                                        break
                             wait_s = min(2.0 ** attempt, 15.0) + random.uniform(0.1, 0.4)
-                            if retry_raw is not None:
-                                try:
-                                    wait_s = max(0.5, min(float(str(retry_raw).strip()), 30.0))
-                                except ValueError:
-                                    pass
+                            if status == 429:
+                                sub_headers = sub.get("headers") or {}
+                                retry_raw = None
+                                if isinstance(sub_headers, dict):
+                                    for hk, hv in sub_headers.items():
+                                        if hk.lower() == "retry-after":
+                                            retry_raw = hv
+                                            break
+                                if retry_raw is not None:
+                                    try:
+                                        wait_s = max(0.5, min(float(str(retry_raw).strip()), 30.0))
+                                    except ValueError:
+                                        pass
+                            else:
+                                wait_s = (2.0 if attempt == 0 else 3.0) + random.uniform(0.1, 0.4)
                             if wait_s > max_wait:
                                 max_wait = wait_s
                         else:

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import csv
 import io
 import json
@@ -303,6 +304,217 @@ async def test_all_organizations() -> Dict[str, Any]:
     ok_count = sum(1 for r in results if r["api_status"] == "ok")
     err_count = sum(1 for r in results if r["api_status"] != "ok")
     return {"total": len(results), "ok": ok_count, "error": err_count, "results": results}
+
+
+REQUIRED_GRAPH_APP_PERMISSIONS: List[Dict[str, Any]] = [
+    {"name": "User.ReadWrite.All", "label": "用户读写（增删改/启停/许可）", "required": True},
+    {"name": "Directory.ReadWrite.All", "label": "目录与回收站读写", "required": True},
+    {"name": "RoleManagement.ReadWrite.Directory", "label": "目录角色读写与管理员保护", "required": True},
+    {"name": "Organization.Read.All", "label": "租户信息与国家代码读取", "required": True},
+    {"name": "Domain.Read.All", "label": "已验证域名读取", "required": True},
+]
+
+REQUIRED_DIRECTORY_ROLES: List[Dict[str, Any]] = [
+    {
+        "name": "User Administrator",
+        "label": "用户管理员（应用级重置密码必填）",
+        "required": True,
+        "satisfied_by": ("User Administrator", "Global Administrator", "Password Administrator"),
+    },
+    {
+        "name": "Privileged Role Administrator",
+        "label": "特权角色管理员（管理角色推荐）",
+        "required": False,
+        "satisfied_by": ("Privileged Role Administrator", "Global Administrator"),
+    },
+]
+
+
+def _decode_jwt_claims(token: str) -> Dict[str, Any]:
+    """Safely decode JWT payload claims without signature verification (read-only inspection)."""
+    try:
+        parts = (token or "").split(".")
+        if len(parts) < 2:
+            return {}
+        payload_b64 = parts[1]
+        padding = "=" * (-len(payload_b64) % 4)
+        raw = base64.urlsafe_b64decode(payload_b64 + padding)
+        data = json.loads(raw.decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+async def check_organization_permissions(org_id: str) -> Dict[str, Any]:
+    """Verify Graph connectivity, granted app permissions (JWT roles), and Entra directory roles."""
+    creds, org_name = get_org_credentials(org_id)
+    start = time.monotonic()
+    api_status = "error"
+    err_msg: Optional[str] = None
+    latency_ms: Optional[int] = None
+    granted_app_perms: List[str] = []
+    granted_dir_roles: List[str] = []
+    dir_roles_unknown = False
+    dir_roles_error: Optional[str] = None
+
+    try:
+        graph_client.invalidate_org_token(org_id)
+        invalidate_org_cache(org_id)
+        token = await graph_client.get_access_token(creds, force_refresh=True)
+        claims = _decode_jwt_claims(token)
+        raw_roles = claims.get("roles")
+        if isinstance(raw_roles, list):
+            granted_app_perms = sorted({str(r).strip() for r in raw_roles if str(r).strip()})
+
+        await graph_client.request(creds, "GET", "/subscribedSkus", params={"$select": "skuId"})
+        latency_ms = int((time.monotonic() - start) * 1000)
+        api_status = "ok"
+
+        sp_oid = str(claims.get("oid") or "").strip()
+        if not sp_oid:
+            try:
+                sp_resp = await graph_client.request(
+                    creds,
+                    "GET",
+                    "/servicePrincipals",
+                    params={"$filter": f"appId eq '{creds.client_id}'", "$select": "id"},
+                )
+                vals = sp_resp.get("value") if isinstance(sp_resp, dict) else None
+                if isinstance(vals, list) and vals and vals[0].get("id"):
+                    sp_oid = str(vals[0]["id"]).strip()
+            except GraphAPIError as exc:
+                dir_roles_unknown = True
+                dir_roles_error = exc.message
+
+        if sp_oid and not dir_roles_unknown:
+            try:
+                assignments = await graph_client.get_all_pages(
+                    creds,
+                    "/roleManagement/directory/roleAssignments",
+                    params={
+                        "$filter": f"principalId eq '{sp_oid}'",
+                        "$expand": "roleDefinition($select=id,displayName)",
+                    },
+                )
+                role_names = set()
+                for a in assignments:
+                    rd = a.get("roleDefinition") or {}
+                    name = str(rd.get("displayName") or "").strip()
+                    if name:
+                        role_names.add(name)
+                granted_dir_roles = sorted(role_names)
+            except GraphAPIError as exc:
+                dir_roles_unknown = True
+                dir_roles_error = exc.message
+        elif not dir_roles_unknown:
+            dir_roles_unknown = True
+            dir_roles_error = "未能解析企业应用程序对象 ID (oid)"
+    except GraphAPIError as exc:
+        latency_ms = int((time.monotonic() - start) * 1000)
+        err_msg = exc.message
+    except Exception as exc:
+        latency_ms = int((time.monotonic() - start) * 1000)
+        err_msg = str(exc)
+
+    granted_app_set = set(granted_app_perms)
+    app_permissions = [
+        {
+            "name": p["name"],
+            "label": p["label"],
+            "required": bool(p["required"]),
+            "granted": p["name"] in granted_app_set,
+        }
+        for p in REQUIRED_GRAPH_APP_PERMISSIONS
+    ]
+
+    granted_dir_set = set(granted_dir_roles)
+    directory_roles = []
+    for r in REQUIRED_DIRECTORY_ROLES:
+        satisfied_by = tuple(r["satisfied_by"])
+        matched = next((n for n in satisfied_by if n in granted_dir_set), None)
+        directory_roles.append(
+            {
+                "name": r["name"],
+                "label": r["label"],
+                "required": bool(r["required"]),
+                "granted": bool(matched) if not dir_roles_unknown else False,
+                "matched_role": matched,
+                "unknown": dir_roles_unknown,
+            }
+        )
+
+    missing_required: List[str] = []
+    missing_recommended: List[str] = []
+    if api_status == "ok":
+        for p in app_permissions:
+            if not p["granted"]:
+                (missing_required if p["required"] else missing_recommended).append(p["name"])
+        if not dir_roles_unknown:
+            for r in directory_roles:
+                if not r["granted"]:
+                    (missing_required if r["required"] else missing_recommended).append(r["name"])
+
+    fully_authorized = api_status == "ok" and not missing_required and not dir_roles_unknown
+    status_key = "error" if api_status != "ok" else ("full" if fully_authorized else "partial")
+
+    with db_session() as db:
+        org = db.get(Organization, org_id)
+        if org:
+            org.api_status = api_status
+            org.api_last_error = err_msg
+            org.api_latency_ms = latency_ms
+            org.api_checked_at = utcnow()
+            db.flush()
+            org_serialized = serialize_org(org)
+        else:
+            org_serialized = None
+
+    return {
+        "org_id": org_id,
+        "org_name": org_name,
+        "organization": org_serialized,
+        "ok": api_status == "ok",
+        "status": status_key,
+        "fully_authorized": fully_authorized,
+        "latency_ms": latency_ms,
+        "error": err_msg,
+        "app_permissions": app_permissions,
+        "directory_roles": directory_roles,
+        "granted_app_permissions": granted_app_perms,
+        "granted_directory_roles": granted_dir_roles,
+        "directory_roles_unknown": dir_roles_unknown,
+        "directory_roles_error": dir_roles_error,
+        "missing_required": missing_required,
+        "missing_recommended": missing_recommended,
+        "checked_at": to_utc_iso(utcnow()),
+    }
+
+
+async def check_all_organizations_permissions() -> Dict[str, Any]:
+    with db_session() as db:
+        org_ids = list(db.scalars(select(Organization.id).order_by(Organization.name.asc())).all())
+    if not org_ids:
+        return {"total": 0, "ok": 0, "full": 0, "partial": 0, "error": 0, "results": []}
+
+    sem = asyncio.Semaphore(8)
+
+    async def _run(oid: str) -> Dict[str, Any]:
+        async with sem:
+            return await check_organization_permissions(oid)
+
+    results = await asyncio.gather(*[_run(oid) for oid in org_ids], return_exceptions=False)
+    ok_count = sum(1 for r in results if r["ok"])
+    full_count = sum(1 for r in results if r["status"] == "full")
+    partial_count = sum(1 for r in results if r["status"] == "partial")
+    err_count = sum(1 for r in results if r["status"] == "error")
+    return {
+        "total": len(results),
+        "ok": ok_count,
+        "full": full_count,
+        "partial": partial_count,
+        "error": err_count,
+        "results": results,
+    }
 
 
 def org_csv_template() -> str:

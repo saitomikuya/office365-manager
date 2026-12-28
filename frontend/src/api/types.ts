@@ -21,6 +21,51 @@ export interface Organization {
   updated_at: string | null
 }
 
+export interface OrgPermissionItem {
+  name: string
+  label: string
+  required: boolean
+  granted: boolean
+}
+
+export interface OrgDirectoryRoleItem {
+  name: string
+  label: string
+  required: boolean
+  granted: boolean
+  matched_role: string | null
+  unknown: boolean
+}
+
+export interface OrgPermissionCheckResult {
+  org_id: string
+  org_name: string
+  organization: Organization | null
+  ok: boolean
+  status: 'full' | 'partial' | 'error'
+  fully_authorized: boolean
+  latency_ms: number | null
+  error: string | null
+  app_permissions: OrgPermissionItem[]
+  directory_roles: OrgDirectoryRoleItem[]
+  granted_app_permissions: string[]
+  granted_directory_roles: string[]
+  directory_roles_unknown: boolean
+  directory_roles_error: string | null
+  missing_required: string[]
+  missing_recommended: string[]
+  checked_at: string | null
+}
+
+export interface BatchPermissionCheckResult {
+  total: number
+  ok: number
+  full: number
+  partial: number
+  error: number
+  results: OrgPermissionCheckResult[]
+}
+
 export interface DomainInfo {
   id: string
   is_verified?: boolean

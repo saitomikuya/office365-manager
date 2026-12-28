@@ -113,3 +113,24 @@ def invalidate_org_cache(org_id: Optional[str]) -> None:
     if not org_id:
         return
     org_cache.invalidate_prefix(f"{org_id}:")
+
+
+def invalidate_org_user_cache(org_id: Optional[str], include_roles: bool = False) -> None:
+    """Invalidate volatile user/license/recycle/summary caches while preserving static org metadata."""
+    if not org_id:
+        return
+    prefixes = [
+        f"{org_id}:users_page:",
+        f"{org_id}:users_cursor:",
+        f"{org_id}:all_users_scan",
+        f"{org_id}:deleted_users",
+        f"{org_id}:summary",
+        f"{org_id}:skus",
+    ]
+    if include_roles:
+        prefixes.extend([
+            f"{org_id}:role_assignments",
+            f"{org_id}:activated_roles",
+        ])
+    for prefix in prefixes:
+        org_cache.invalidate_prefix(prefix)

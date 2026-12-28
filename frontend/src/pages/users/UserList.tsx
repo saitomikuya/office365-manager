@@ -202,6 +202,7 @@ export function UserList({
     reconcileActiveUsers(orgId, rawUsers, {
       fullPageWithoutFilters: page === 1 && noFilters,
       hasNextPage: data.page < data.total_pages,
+      serverTotal: data.total,
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, orgId, page, noFilters])
@@ -314,7 +315,7 @@ export function UserList({
       const okIds = (res.results || []).filter((r: any) => r.success).map((r: any) => String(r.id))
       if (okIds.length > 0) {
         if (action === 'delete') {
-          markUsersDeleted(orgId, okIds)
+          markUsersDeleted(orgId, okIds, total)
         } else if (action === 'enable' || action === 'disable') {
           markUsersPatched(orgId, okIds, { account_enabled: action === 'enable' })
         } else if (action === 'assign_licenses' && opts.skuIds?.length) {
@@ -354,7 +355,7 @@ export function UserList({
       } else if (action === 'delete') {
         showToast(`已删除 ${res.success} 人（微软目录索引同步中，列表已即时更新）`, 'success')
       } else {
-        showToast(`已完成 ${res.success} 人`, 'success')
+        showToast(`已完成 ${res.success} 人（列表已即时更新，微软目录后台同步中）`, 'success')
       }
     } catch (err: any) {
       showToast(err.message || '操作失败', 'error')
@@ -613,8 +614,14 @@ export function UserList({
         ) : users.length === 0 ? (
           <EmptyState
             icon={<Users className="w-5 h-5" />}
-            title={hasFilters ? '没有匹配的用户' : '暂无用户'}
-            description={hasFilters ? '请调整搜索词或筛选条件' : '可以新建第一个用户'}
+            title={hasFilters ? '没有匹配的用户' : optimistic.isSyncing ? '微软目录索引同步中…' : '暂无用户'}
+            description={
+              hasFilters
+                ? '请调整搜索词或筛选条件'
+                : optimistic.isSyncing
+                  ? '变更已提交云端，正在自动刷新最新名单，无需手动操作'
+                  : '可以新建第一个用户'
+            }
             actions={
               hasFilters ? (
                 <Button size="xs" variant="secondary" onClick={clearFilters}>
