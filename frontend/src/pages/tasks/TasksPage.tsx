@@ -366,7 +366,7 @@ export function TasksPage() {
                       ? { label: '暂停', icon: <Pause className="w-3 h-3" />, key: 'pause' as const }
                       : t.status === 'paused'
                         ? { label: '继续', icon: <Play className="w-3 h-3" />, key: 'resume' as const }
-                        : t.status === 'failed' || (t.status === 'completed' && t.fail_count > 0)
+                        : ['completed', 'failed', 'cancelled'].includes(t.status) && t.fail_count > 0
                           ? { label: '重试', icon: <RotateCcw className="w-3 h-3" />, key: 'retry' as const }
                           : null
                 return (
@@ -445,7 +445,7 @@ export function TasksPage() {
                           ? { label: '暂停', icon: <Pause className="w-3 h-3" />, key: 'pause' as const }
                           : t.status === 'paused'
                             ? { label: '继续', icon: <Play className="w-3 h-3" />, key: 'resume' as const }
-                            : t.status === 'failed' || (t.status === 'completed' && t.fail_count > 0)
+                            : ['completed', 'failed', 'cancelled'].includes(t.status) && t.fail_count > 0
                               ? { label: '重试失败项', icon: <RotateCcw className="w-3 h-3" />, key: 'retry' as const }
                               : null
 

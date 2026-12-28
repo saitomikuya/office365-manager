@@ -29,7 +29,12 @@ from app.services.graph_client import (
     normalize_error_message,
 )
 from app.services.org_service import get_org_credentials
-from app.services.user_service import get_tenant_country_code, list_normal_users_for_delete
+from app.services.user_service import (
+    _safe_mail_nickname,
+    assign_licenses_with_retry,
+    get_tenant_country_code,
+    list_normal_users_for_delete,
+)
 
 TASK_TYPE_LABELS: Dict[str, str] = {
     "batch_create_rule": "规则批量创建",
@@ -249,16 +254,23 @@ def csv_create_template() -> str:
 def serialize_task(task: BatchTask) -> Dict[str, Any]:
     eta_seconds: Optional[int] = None
     rate_per_min: Optional[float] = None
-    if task.status == "running" and task.started_at and task.processed_count > 0:
-        started = task.started_at
-        if started.tzinfo is None:
-            started = started.replace(tzinfo=timezone.utc)
-        elapsed = max((datetime.now(timezone.utc) - started).total_seconds(), 0.5)
-        rate_per_sec = task.processed_count / elapsed
-        rate_per_min = round(rate_per_sec * 60, 1)
-        remaining = max(task.total_count - task.processed_count, 0)
-        if rate_per_sec > 0 and remaining > 0:
-            eta_seconds = int(remaining / rate_per_sec)
+    if task.status == "running":
+        live_rate = task_engine.get_live_rate(task.id) if "task_engine" in globals() else None
+        if live_rate is not None and live_rate > 0:
+            rate_per_min = round(live_rate * 60, 1)
+            remaining = max(task.total_count - task.processed_count, 0)
+            if remaining > 0:
+                eta_seconds = int(remaining / live_rate)
+        elif task.started_at and task.processed_count > 0:
+            started = task.started_at
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            elapsed = max((datetime.now(timezone.utc) - started).total_seconds(), 0.5)
+            rate_per_sec = task.processed_count / elapsed
+            rate_per_min = round(rate_per_sec * 60, 1)
+            remaining = max(task.total_count - task.processed_count, 0)
+            if rate_per_sec > 0 and remaining > 0:
+                eta_seconds = int(remaining / rate_per_sec)
 
     try:
         cfg = json.loads(task.config_json or "{}")
@@ -571,6 +583,8 @@ class TaskRunState:
     pause_event: asyncio.Event = field(default_factory=asyncio.Event)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     async_task: Optional[asyncio.Task] = None
+    run_started_monotonic: float = field(default_factory=time.monotonic)
+    run_processed: int = 0
 
 
 class TaskEngine:
@@ -579,6 +593,13 @@ class TaskEngine:
     def __init__(self) -> None:
         self._runs: Dict[int, TaskRunState] = {}
         self._lock = asyncio.Lock()
+
+    def get_live_rate(self, task_id: int) -> Optional[float]:
+        state = self._runs.get(task_id)
+        if not state or not state.async_task or state.async_task.done() or state.run_processed <= 0:
+            return None
+        elapsed = max(time.monotonic() - state.run_started_monotonic, 0.5)
+        return state.run_processed / elapsed
 
     async def _validate_delete(self, task_id: int, failed_only: bool = False) -> None:
         with db_session() as db:
@@ -942,7 +963,7 @@ class TaskEngine:
                                 "accountEnabled": True,
                                 "userType": "Member",
                                 "displayName": display_name,
-                                "mailNickname": local_part,
+                                "mailNickname": _safe_mail_nickname(local_part, fallback=f"user{item_id}"),
                                 "userPrincipalName": upn,
                                 "usageLocation": loc,
                                 "passwordProfile": {
@@ -966,14 +987,12 @@ class TaskEngine:
                                 checkpoint()
                             sku_ids = [s for s in (extra.get("sku_ids") or cfg.get("sku_ids") or []) if s]
                             if uid and sku_ids:
-                                await graph_client.request(
+                                await assign_licenses_with_retry(
                                     creds,
-                                    "POST",
-                                    f"/users/{uid}/assignLicense",
-                                    json_body={
-                                        "addLicenses": [{"skuId": sid, "disabledPlans": []} for sid in sku_ids],
-                                        "removeLicenses": [],
-                                    },
+                                    _encode_user_ref(uid),
+                                    add_sku_ids=sku_ids,
+                                    newly_created=True,
+                                    cancel_event=state.cancel_event,
                                 )
                                 message = f"创建成功并分配 {len(sku_ids)} 个许可"
                             else:
@@ -1009,20 +1028,21 @@ class TaskEngine:
                             add_skus = [s for s in (cfg.get("add_sku_ids") or []) if s]
                             rem_skus = [s for s in (cfg.get("remove_sku_ids") or []) if s]
                             encoded_upn = _encode_user_ref(upn)
+                            loc_patched = False
                             if add_skus:
                                 u_info = await graph_client.request(creds, "GET", f"/users/{encoded_upn}", params={"$select": "id,usageLocation"})
                                 if isinstance(u_info, dict) and not u_info.get("usageLocation"):
                                     await graph_client.request(
                                         creds, "PATCH", f"/users/{encoded_upn}", json_body={"usageLocation": default_loc or "US"}
                                     )
-                            await graph_client.request(
+                                    loc_patched = True
+                            await assign_licenses_with_retry(
                                 creds,
-                                "POST",
-                                f"/users/{encoded_upn}/assignLicense",
-                                json_body={
-                                    "addLicenses": [{"skuId": sid, "disabledPlans": []} for sid in add_skus],
-                                    "removeLicenses": rem_skus,
-                                },
+                                encoded_upn,
+                                add_sku_ids=add_skus,
+                                remove_sku_ids=rem_skus,
+                                usage_location_just_set=loc_patched,
+                                cancel_event=state.cancel_event,
                             )
                             message = f"已更新许可（+{len(add_skus)} / -{len(rem_skus)}）"
                             success = True
@@ -1074,6 +1094,7 @@ class TaskEngine:
                             else:
                                 task.fail_count += 1
                             task.updated_at = utcnow()
+                            state.run_processed += 1
 
                     self._append_log(log_path, upn, "success" if success else "failed", message)
 

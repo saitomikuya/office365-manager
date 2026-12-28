@@ -1,8 +1,14 @@
 # Office365 Manager
 
-现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.1`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
+现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.2`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
 
 > 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
+
+## 2.6.2 更新
+
+- **修复批量创建与许可分配的 Entra ID 最终一致性报错**：新建用户或刚写入 `usageLocation` 后立即调用 `assignLicense` 时，新增有界退避重试（仅针对 `404 Request_ResourceNotFound` / `does not exist` / `not present` 及刚设置地区后的 `usageLocation` 延迟报错，支持终止信号即时中断），避免高并发批量建号出现大量「账号已创建，许可未分配」。
+- **角色分配与 mailNickname 稳健性优化**：`assign_roles_with_retry` 在 `401`/`403` 永久权限错误下快速失败；`mailNickname` 自动清洗 UPN 特殊字符与首尾点号，兼容更多 CSV 导入登录名。
+- **任务详情与体验修复**：运行中速率与预计剩余时间按本轮实际执行速率计算，避免重试历史任务时显示失真；任务详情「成功」筛选改为服务端精确查询；已终止且含失败项的任务开放「重试失败项」按钮；修复用户导出 `scope=selected` 空选择参数返回 409 的问题（改为 400）。
 
 ## 2.6.1 更新
 
@@ -53,7 +59,7 @@ docker compose up -d
 ```
 
 默认镜像地址：
-- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.1`、`:2.6` 标签）
+- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.2`、`:2.6` 标签）
 - Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
 
 默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：

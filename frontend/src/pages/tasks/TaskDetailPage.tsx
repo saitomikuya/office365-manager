@@ -85,10 +85,10 @@ export function TaskDetailPage() {
 
   const prevStatusRef = useRef<string | null>(null)
 
-  const queryKey = Number.isSafeInteger(id) && id > 0 ? `task:${id}:${itemFilter === 'failed'}` : null
+  const queryKey = Number.isSafeInteger(id) && id > 0 ? `task:${id}:${itemFilter}` : null
   const { data: task, error, loading, fetching, refetch } = useQuery<BatchTaskDetail>(
     queryKey,
-    (signal) => api.getTaskDetail(id, signal, itemFilter === 'failed'),
+    (signal) => api.getTaskDetail(id, signal, itemFilter),
     {
       staleTime: 2_000,
       keepPrevious: true,
@@ -322,7 +322,7 @@ export function TaskDetailPage() {
               </Button>
             </>
           )}
-          {(task.status === 'failed' || (task.status === 'completed' && task.fail_count > 0)) && task.fail_count > 0 && (
+          {['completed', 'failed', 'cancelled'].includes(task.status) && task.fail_count > 0 && (
             <Button
               variant="primary"
               loading={busy}
@@ -481,7 +481,7 @@ export function TaskDetailPage() {
         <Card padding={false} className="overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-semibold text-slate-800">
-              最近 100 条{itemFilter === 'failed' ? '失败' : ''}记录
+              最近 100 条{itemFilter === 'failed' ? '失败' : itemFilter === 'success' ? '成功' : ''}记录
             </span>
             <Segmented
               size="sm"

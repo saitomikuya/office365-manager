@@ -279,6 +279,7 @@ def get_task_detail(
     log_limit: int = Query(120, ge=20, le=500),
     item_limit: int = Query(100, ge=10, le=500),
     failed_only: bool = False,
+    item_status: Optional[str] = Query(None),
     admin: str = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
@@ -292,11 +293,18 @@ def get_task_detail(
     data["logs"] = logs
     data["log_truncated"] = truncated
 
+    if failed_only or item_status == "failed":
+        status_filter = BatchTaskItem.status == "failed"
+    elif item_status == "success":
+        status_filter = BatchTaskItem.status == "success"
+    else:
+        status_filter = BatchTaskItem.status.in_(["success", "failed"])
+
     # Recent successful/processed items preview
     items = list(
         db.scalars(
             select(BatchTaskItem)
-            .where(BatchTaskItem.task_id == task_id, (BatchTaskItem.status == "failed") if failed_only else BatchTaskItem.status.in_(["success","failed"]))
+            .where(BatchTaskItem.task_id == task_id, status_filter)
             .order_by(desc(BatchTaskItem.processed_at), desc(BatchTaskItem.id))
             .limit(item_limit)
         ).all()

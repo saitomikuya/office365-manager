@@ -333,8 +333,23 @@ export const api = {
   },
   getDeletionTargets: (id: number, retry: boolean, signal: AbortSignal) =>
     request<string[]>('/api/tasks/' + id + '/deletion-targets?retry=' + retry, { signal }),
-  getTaskDetail: (taskId: number, signal?: AbortSignal, failedOnly = false) =>
-    request<BatchTaskDetail>(`/api/tasks/${taskId}?failed_only=${failedOnly}`, { signal }),
+  getTaskDetail: (
+    taskId: number,
+    signal?: AbortSignal,
+    filter: boolean | 'all' | 'success' | 'failed' = false,
+  ) => {
+    const qs = new URLSearchParams()
+    if (filter === true || filter === 'failed') {
+      qs.set('failed_only', 'true')
+      qs.set('item_status', 'failed')
+    } else if (filter === 'success') {
+      qs.set('failed_only', 'false')
+      qs.set('item_status', 'success')
+    } else {
+      qs.set('failed_only', 'false')
+    }
+    return request<BatchTaskDetail>(`/api/tasks/${taskId}?${qs.toString()}`, { signal })
+  },
   createTask: (body: Record<string, any>) =>
     request<BatchTask>('/api/tasks', { method: 'POST', body: JSON.stringify(body) }),
   updateTask: (taskId: number, body: Record<string, any>) =>

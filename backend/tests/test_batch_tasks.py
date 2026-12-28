@@ -260,3 +260,143 @@ def test_restart_recovery_resumes_only_pending(auth_client, create_sample_org, m
     assert final["status"] == "completed"
     assert final["success_count"] == 2
     assert processed_upns == ["/users/remain@contoso.com"]
+
+
+def test_batch_create_retries_assign_license_404(auth_client, create_sample_org, monkeypatch):
+    from app.services import user_service
+
+    monkeypatch.setattr(user_service, "_LICENSE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    org = create_sample_org()
+    create_calls = []
+    assign_calls = []
+
+    async def fake_request(creds, method, endpoint, params=None, json_body=None, extra_headers=None, allow_404=False):
+        if method == "GET" and endpoint == "/organization":
+            return {"value": [{"countryLetterCode": "US"}]}
+        if method == "POST" and endpoint == "/users":
+            create_calls.append(json_body["userPrincipalName"])
+            return {"id": "new-uid-1", "userPrincipalName": json_body["userPrincipalName"]}
+        if method == "POST" and endpoint == "/users/new-uid-1/assignLicense":
+            assign_calls.append(endpoint)
+            if len(assign_calls) < 3:
+                raise GraphAPIError(
+                    "Resource 'new-uid-1' does not exist or one of its queried reference-property objects are not present.",
+                    status_code=404,
+                    error_code="Request_ResourceNotFound",
+                )
+            return {}
+        return {}
+
+    async def fake_pages(*args, **kwargs):
+        return [{"id": "contoso.com", "isVerified": True}]
+
+    monkeypatch.setattr(graph_client, "request", fake_request)
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_pages)
+
+    t = auth_client.post(
+        "/api/tasks",
+        json={
+            "name": "Retry Assign 404",
+            "org_id": org["id"],
+            "task_type": "batch_create_rule",
+            "concurrency": 2,
+            "config": {
+                "total_count": 1,
+                "domain": "contoso.com",
+                "prefix_type": "custom",
+                "prefix_value": "retry_",
+                "suffix_type": "sequential",
+                "password_rule": "random",
+                "sku_ids": ["sku-e3"],
+            },
+        },
+    ).json()
+    assert auth_client.post(f"/api/tasks/{t['id']}/start").status_code == 200
+    d = _wait_task_done(auth_client, t["id"])
+    assert d["status"] == "completed"
+    assert d["success_count"] == 1
+    assert d["fail_count"] == 0
+    assert len(create_calls) == 1
+    assert len(assign_calls) == 3
+
+
+def test_batch_license_retries_usage_location_lag(auth_client, create_sample_org, monkeypatch):
+    from app.services import user_service
+
+    monkeypatch.setattr(user_service, "_LICENSE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    org = create_sample_org()
+    assign_calls = []
+    patched_loc = []
+
+    async def fake_request(creds, method, endpoint, params=None, json_body=None, extra_headers=None, allow_404=False):
+        if method == "GET" and endpoint == "/organization":
+            return {"value": [{"countryLetterCode": "US"}]}
+        if method == "GET" and endpoint == "/users/u1@contoso.com":
+            return {"id": "u1", "usageLocation": ""}
+        if method == "PATCH" and endpoint == "/users/u1@contoso.com":
+            patched_loc.append(json_body.get("usageLocation"))
+            return {}
+        if method == "POST" and endpoint == "/users/u1@contoso.com/assignLicense":
+            assign_calls.append(endpoint)
+            if len(assign_calls) == 1:
+                raise GraphAPIError(
+                    "License cannot be assigned to a user without a usage location specified.",
+                    status_code=400,
+                    error_code="Request_BadRequest",
+                )
+            return {}
+        return {}
+
+    monkeypatch.setattr(graph_client, "request", fake_request)
+
+    t = auth_client.post(
+        "/api/tasks",
+        json={
+            "name": "Retry Loc Lag",
+            "org_id": org["id"],
+            "task_type": "batch_license",
+            "config": {"add_sku_ids": ["sku-e3"], "remove_sku_ids": []},
+            "upn_text": "u1@contoso.com",
+        },
+    ).json()
+    auth_client.post(f"/api/tasks/{t['id']}/start")
+    d = _wait_task_done(auth_client, t["id"])
+    assert d["status"] == "completed"
+    assert d["success_count"] == 1
+    assert patched_loc == ["US"]
+    assert len(assign_calls) == 2
+
+
+def test_task_detail_item_status_success_filter(auth_client, create_sample_org):
+    from datetime import datetime, timedelta, timezone
+
+    org = create_sample_org()
+    t = auth_client.post(
+        "/api/tasks",
+        json={
+            "name": "Filter Status",
+            "org_id": org["id"],
+            "task_type": "batch_status",
+            "config": {"account_enabled": True},
+            "upn_text": "ok@contoso.com\nfail@contoso.com",
+        },
+    ).json()
+    base_time = datetime.now(timezone.utc)
+    with db_session() as db:
+        ok_item = db.query(BatchTaskItem).filter_by(task_id=t["id"], target_upn="ok@contoso.com").first()
+        fail_item = db.query(BatchTaskItem).filter_by(task_id=t["id"], target_upn="fail@contoso.com").first()
+        ok_item.status = "success"
+        ok_item.processed_at = base_time - timedelta(seconds=10)
+        fail_item.status = "failed"
+        fail_item.processed_at = base_time
+        task = db.get(BatchTask, t["id"])
+        task.status = "completed"
+        task.processed_count = 2
+        task.success_count = 1
+        task.fail_count = 1
+
+    res_ok = auth_client.get(f"/api/tasks/{t['id']}?item_status=success&item_limit=10").json()
+    assert [it["target_upn"] for it in res_ok["recent_items"]] == ["ok@contoso.com"]
+    res_fail = auth_client.get(f"/api/tasks/{t['id']}?item_status=failed&item_limit=10").json()
+    assert [it["target_upn"] for it in res_fail["recent_items"]] == ["fail@contoso.com"]
+

@@ -1,4 +1,5 @@
 import asyncio
+import random
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,86 @@ from app.services.org_service import get_org_credentials, get_org_domains
 from app.services.sku_service import get_sku_map
 
 _ROLE_CACHE_TTL = 600.0
+_LICENSE_RETRY_DELAYS: Tuple[float, ...] = (1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+
+
+def _safe_mail_nickname(local_part: str, fallback: str = "user") -> str:
+    """Sanitize a UPN local part into a Graph/Exchange-compatible mailNickname."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "", (local_part or "").strip()).strip(".")
+    if not cleaned:
+        cleaned = re.sub(r"[^A-Za-z0-9._-]", "", (fallback or "user").strip()).strip(".") or "user"
+    return cleaned[:64]
+
+
+def _is_retryable_license_error(
+    exc: GraphAPIError,
+    *,
+    newly_created: bool,
+    usage_location_just_set: bool,
+) -> bool:
+    code = (exc.error_code or "").lower()
+    msg = (exc.message or "").lower()
+    if newly_created and (
+        exc.status_code == 404
+        or code == "request_resourcenotfound"
+        or "does not exist" in msg
+        or "not present" in msg
+    ):
+        return True
+    if (newly_created or usage_location_just_set) and exc.status_code == 400 and (
+        "usage location" in msg or "usagelocation" in msg
+    ):
+        return True
+    return False
+
+
+async def assign_licenses_with_retry(
+    creds: GraphCredentials,
+    user_ref: str,
+    add_sku_ids: List[str],
+    remove_sku_ids: Optional[List[str]] = None,
+    *,
+    newly_created: bool = False,
+    usage_location_just_set: bool = False,
+    cancel_event: Optional[asyncio.Event] = None,
+    retry_delays: Optional[Tuple[float, ...]] = None,
+) -> Any:
+    """Call /assignLicense with bounded retry for Entra ID eventual-consistency lags."""
+    delays = _LICENSE_RETRY_DELAYS if retry_delays is None else retry_delays
+    body = {
+        "addLicenses": [{"skuId": sid, "disabledPlans": []} for sid in add_sku_ids if sid],
+        "removeLicenses": [sid for sid in (remove_sku_ids or []) if sid],
+    }
+    max_attempts = len(delays) + 1
+    for attempt in range(max_attempts):
+        if cancel_event is not None and cancel_event.is_set():
+            raise GraphAPIError("任务已终止，许可未分配", error_code="TaskCancelled")
+        try:
+            return await graph_client.request(
+                creds,
+                "POST",
+                f"/users/{user_ref}/assignLicense",
+                json_body=body,
+            )
+        except GraphAPIError as exc:
+            if attempt >= len(delays) or not _is_retryable_license_error(
+                exc,
+                newly_created=newly_created,
+                usage_location_just_set=usage_location_just_set,
+            ):
+                raise
+            base_wait = delays[attempt]
+            wait_s = base_wait + random.uniform(0.05, 0.35) if base_wait > 0 else 0.0
+            if cancel_event is not None:
+                if wait_s > 0:
+                    try:
+                        await asyncio.wait_for(cancel_event.wait(), timeout=wait_s)
+                    except asyncio.TimeoutError:
+                        pass
+                if cancel_event.is_set():
+                    raise GraphAPIError("任务已终止，许可未分配", error_code="TaskCancelled") from exc
+            elif wait_s > 0:
+                await asyncio.sleep(wait_s)
 
 
 async def get_tenant_country_code(creds: GraphCredentials) -> str:
@@ -599,6 +680,8 @@ async def assign_roles_with_retry(
                 break
             except GraphAPIError as exc:
                 last_err = exc.message
+                if exc.status_code in (401, 403):
+                    break
                 if exc.status_code == 400 and "already exists" in exc.message.lower():
                     assigned = True
                     break
@@ -640,7 +723,7 @@ async def create_user(
         "accountEnabled": bool(account_enabled),
         "userType": "Member",
         "displayName": display_name,
-        "mailNickname": local_part,
+        "mailNickname": _safe_mail_nickname(local_part),
         "userPrincipalName": upn,
         "usageLocation": loc,
         "passwordProfile": {
@@ -658,14 +741,14 @@ async def create_user(
     warnings: List[str] = []
 
     if new_user_id and sku_ids:
-        add_list = [{"skuId": sid, "disabledPlans": []} for sid in sku_ids if sid]
-        if add_list:
+        clean_skus = [sid for sid in sku_ids if sid]
+        if clean_skus:
             try:
-                await graph_client.request(
+                await assign_licenses_with_retry(
                     creds,
-                    "POST",
-                    f"/users/{new_user_id}/assignLicense",
-                    json_body={"addLicenses": add_list, "removeLicenses": []},
+                    new_user_id,
+                    add_sku_ids=clean_skus,
+                    newly_created=True,
                 )
             except GraphAPIError as exc:
                 warnings.append(f"许可证分配失败: {exc.message}")
@@ -760,20 +843,20 @@ async def update_user_licenses(
         return {"added": [], "removed": []}
 
     # Ensure usageLocation exists when adding licenses
+    loc_patched = False
     if to_add:
         user_info = await graph_client.request(creds, "GET", f"/users/{user_id}", params={"$select": "usageLocation"})
         if isinstance(user_info, dict) and not user_info.get("usageLocation"):
             loc = (ensure_usage_location or "").strip().upper() or await get_tenant_country_code(creds)
             await graph_client.request(creds, "PATCH", f"/users/{user_id}", json_body={"usageLocation": loc})
+            loc_patched = True
 
-    await graph_client.request(
+    await assign_licenses_with_retry(
         creds,
-        "POST",
-        f"/users/{user_id}/assignLicense",
-        json_body={
-            "addLicenses": [{"skuId": sid, "disabledPlans": []} for sid in to_add],
-            "removeLicenses": to_remove,
-        },
+        user_id,
+        add_sku_ids=to_add,
+        remove_sku_ids=to_remove,
+        usage_location_just_set=loc_patched,
     )
     invalidate_org_cache(org_id)
     return {"added": to_add, "removed": to_remove}

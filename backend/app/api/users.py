@@ -254,7 +254,9 @@ async def export_users(
     # list_users returns a shared cached page. Never append export rows to it.
     items = list(data.get("items", []))
     if scope == "selected":
-        selected = set(ids.split(","))
+        selected = {x.strip() for x in ids.split(",") if x.strip()}
+        if not selected:
+            raise HTTPException(400, "请至少选择一个用户")
         items = [r for r in items if r["id"] in selected]
         if len(items) != len(selected):
             raise HTTPException(409, "本页名单已变化，请刷新后重新选择")

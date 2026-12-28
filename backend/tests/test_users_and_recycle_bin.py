@@ -144,3 +144,78 @@ def test_users_crud_roles_sessions_and_recycle_bin(auth_client, create_sample_or
     exp = auth_client.get(f"/api/orgs/{org['id']}/users/export?fmt=xlsx")
     assert exp.status_code == 200
     assert len(exp.content) > 100
+
+    # Empty selected export returns 400
+    empty_sel = auth_client.get(f"/api/orgs/{org['id']}/users/export?fmt=csv&scope=selected&ids=")
+    assert empty_sel.status_code == 400
+
+
+def test_create_user_and_license_retries_and_role_fast_fail(auth_client, create_sample_org, monkeypatch):
+    import asyncio
+    from app.services import user_service
+    from app.services.graph_client import GraphAPIError, GraphCredentials
+
+    monkeypatch.setattr(user_service, "_LICENSE_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    org = create_sample_org()
+    create_assign_calls = []
+    update_assign_calls = []
+    role_calls = []
+
+    async def fake_request(creds, method, endpoint, params=None, json_body=None, extra_headers=None, allow_404=False):
+        if method == "GET" and endpoint == "/organization":
+            return {"value": [{"countryLetterCode": "US"}]}
+        if method == "POST" and endpoint == "/users":
+            assert json_body["mailNickname"] == "a!b'c".replace("!", "").replace("'", "")
+            return {"id": "u-new-retry", "userPrincipalName": json_body["userPrincipalName"]}
+        if method == "POST" and endpoint == "/users/u-new-retry/assignLicense":
+            create_assign_calls.append(endpoint)
+            if len(create_assign_calls) < 3:
+                raise GraphAPIError("Resource 'u-new-retry' does not exist", status_code=404, error_code="Request_ResourceNotFound")
+            return {}
+        if method == "GET" and endpoint == "/users/u-loc":
+            return {"id": "u-loc", "usageLocation": ""}
+        if method == "PATCH" and endpoint == "/users/u-loc":
+            return {}
+        if method == "POST" and endpoint == "/users/u-loc/assignLicense":
+            update_assign_calls.append(endpoint)
+            if len(update_assign_calls) == 1:
+                raise GraphAPIError("User without a usage location", status_code=400, error_code="Request_BadRequest")
+            return {}
+        if method == "POST" and endpoint == "/roleManagement/directory/roleAssignments":
+            role_calls.append(json_body["roleDefinitionId"])
+            raise GraphAPIError("Forbidden", status_code=403, error_code="Authorization_RequestDenied")
+        return {}
+
+    async def fake_pages(creds, endpoint, *args, **kwargs):
+        if endpoint == "/domains":
+            return [{"id": "contoso.com", "isVerified": True}]
+        return []
+
+    monkeypatch.setattr(graph_client, "request", fake_request)
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_pages)
+
+    crt = auth_client.post(
+        f"/api/orgs/{org['id']}/users",
+        json={
+            "display_name": "Special User",
+            "local_part": ".a!b'c.",
+            "domain": "contoso.com",
+            "sku_ids": ["sku-e3"],
+        },
+    )
+    assert crt.status_code == 200
+    assert crt.json()["warnings"] == []
+    assert len(create_assign_calls) == 3
+
+    lic = auth_client.put(
+        f"/api/orgs/{org['id']}/users/u-loc/licenses",
+        json={"add_sku_ids": ["sku-e3"]},
+    )
+    assert lic.status_code == 200
+    assert len(update_assign_calls) == 2
+
+    creds = GraphCredentials(org["id"], "global", "t", "c", "s")
+    errs = asyncio.run(user_service.assign_roles_with_retry(creds, "u1", ["role-ga"], attempts=4))
+    assert len(errs) == 1
+    assert len(role_calls) == 1
+
