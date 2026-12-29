@@ -955,7 +955,7 @@ export function SelfRegisterPage() {
   const allPageCodesSelected = codeItems.length > 0 && codeItems.every((c) => selectedCodeIds.includes(c.id))
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <PageHeader
         title="自助注册"
         meta={campaigns.length > 0 ? `${campaigns.length} 个入口` : undefined}
@@ -1020,9 +1020,9 @@ export function SelfRegisterPage() {
               {campaigns.map((c) => (
                 <div
                   key={c.id}
-                  className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center gap-4 hover:bg-slate-50/60 transition-colors"
+                  className="p-3 sm:p-3.5 flex flex-col lg:flex-row lg:items-center gap-3 hover:bg-slate-50/60 transition-colors"
                 >
-                  <div className="min-w-0 flex-1 space-y-2">
+                  <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-semibold text-slate-900">{c.name}</span>
                       <Badge tone={campaignStatusTone(c.status_code)}>{c.status_label}</Badge>

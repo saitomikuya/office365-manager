@@ -135,9 +135,9 @@ function OrgSummaryCard({
   const status = summary?.organization && (summary.organization.api_checked_at || '') > (org.api_checked_at || '')
     ? summary.organization : org
   return (
-    <Card className="relative flex flex-col gap-4 min-w-0 overflow-hidden">
+    <Card className="relative flex flex-col gap-2.5 min-w-0 overflow-hidden">
       <InlineProgress active={fetching} />
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2.5">
         <OrgMark org={org} />
         <div className="flex-1 min-w-0">
           <button type="button" className="block text-left font-semibold text-lg truncate max-w-full hover:text-blue-600" title={org.name} onClick={openDetail}>
@@ -160,12 +160,12 @@ function OrgSummaryCard({
         <span className="border-l border-slate-200 pl-3">{org.cloud_env_label}{summary?.country_code && ' · ' + summary.country_code}</span>
       </div>
       {loading && !summary ? (
-        <div className="space-y-4 animate-pulse py-1 min-h-[98px]" aria-label="正在读取组织概况" aria-busy="true">
-          <div className="h-8 w-3/4 bg-slate-100 rounded-lg" />
-          <div className="h-10 w-full bg-slate-100 rounded-lg" />
+        <div className="space-y-2.5 animate-pulse py-1 min-h-[74px]" aria-label="正在读取组织概况" aria-busy="true">
+          <div className="h-7 w-3/4 bg-slate-100 rounded-lg" />
+          <div className="h-9 w-full bg-slate-100 rounded-lg" />
         </div>
       ) : summary && !error ? (
-        <div className="space-y-3">
+        <div className="space-y-2">
           <div className="flex items-baseline gap-2 text-sm text-slate-500">
             <strong className="text-[22px] text-slate-900 tabular-nums leading-tight">{summary.total_users ?? '—'}</strong>
             <span>用户</span>
@@ -176,11 +176,11 @@ function OrgSummaryCard({
           </div>
           {licStats ? (
             licStats.kind === 'onlyFree' ? (
-              <div className="rounded-xl bg-slate-50/80 border border-slate-100 px-3 py-2.5 h-[54px] flex items-center text-xs text-slate-500">
+              <div className="rounded-lg bg-slate-50/80 border border-slate-100 px-2.5 py-1.5 h-[42px] flex items-center text-xs text-slate-500">
                 免费或试用订阅 ({licStats.freeCount})
               </div>
             ) : licStats.kind === 'unlimited' ? (
-              <div className="rounded-xl bg-slate-50/80 border border-slate-100 px-3 py-2.5 h-[54px] flex items-center justify-between gap-2 text-xs">
+              <div className="rounded-lg bg-slate-50/80 border border-slate-100 px-2.5 py-1.5 h-[42px] flex items-center justify-between gap-2 text-xs">
                 <span className="text-slate-700 font-medium truncate">{licStats.label}</span>
                 <span className="text-slate-500 shrink-0 tabular-nums">
                   {licStats.used > 0 ? `已用 ${licStats.used.toLocaleString('zh-CN')}` : '充足'}
@@ -192,7 +192,7 @@ function OrgSummaryCard({
                 </span>
               </div>
             ) : (
-              <div className="rounded-xl bg-slate-50/80 border border-slate-100 px-3 py-2.5 h-[54px] flex flex-col justify-center gap-1.5">
+              <div className="rounded-lg bg-slate-50/80 border border-slate-100 px-2.5 py-1.5 h-[42px] flex flex-col justify-center gap-1">
                 <div className="flex items-center justify-between text-xs text-slate-500 tabular-nums">
                   <span>许可使用率</span>
                   <span>
@@ -206,19 +206,19 @@ function OrgSummaryCard({
               </div>
             )
           ) : (
-            <div className="rounded-xl bg-slate-50/80 border border-slate-100 px-3 py-2.5 h-[54px] flex items-center text-xs text-slate-400">
+            <div className="rounded-lg bg-slate-50/80 border border-slate-100 px-2.5 py-1.5 h-[42px] flex items-center text-xs text-slate-400">
               暂无订阅许可
             </div>
           )}
         </div>
       ) : (
-        <div className="flex items-center gap-3 text-xs text-amber-700 min-h-[98px]">
+        <div className="flex items-center gap-3 text-xs text-amber-700 min-h-[74px]">
           概况读取失败
           <Button size="xs" loading={fetching} onClick={() => refetch()}>重试</Button>
         </div>
       )}
 
-      <div className="org-actions flex items-center gap-2 pt-3.5 border-t border-slate-100 mt-auto">
+      <div className="org-actions flex items-center gap-2 pt-2.5 border-t border-slate-100 mt-auto">
         <Button
           size="xs"
           className="tinted-button flex-1"
@@ -276,7 +276,7 @@ function Metric({ label, value, detail, icon, onClick }: {
         <span className="font-medium text-slate-600">{label}</span>
         {icon}
       </div>
-      <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <div className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
         <strong className="text-[24px] sm:text-[28px] font-semibold leading-tight tabular-nums">{value}</strong>
         <span className="text-xs text-slate-500">{detail}</span>
       </div>
@@ -439,8 +439,8 @@ export function DashboardPage() {
       )}
 
       {!hasOrgs ? (
-        <Card className="p-6 sm:p-8">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+        <Card className="p-4 sm:p-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
             <div className="space-y-3">
               <Badge tone="primary">Microsoft 365</Badge>
               <h2 className="text-xl font-semibold text-slate-900 tracking-tight">接入第一个组织</h2>
@@ -463,7 +463,7 @@ export function DashboardPage() {
         </Card>
       ) : (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 xl:gap-5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <Metric label="托管组织" value={data.org_stats.total}
               detail={problemOrgs.length ? <span className="text-rose-600">{problemOrgs.length} 个异常</span> : <span className="text-emerald-700">{healthyCount} 个正常</span>}
               icon={<Building2 className="metric-icon bg-blue-50 text-blue-600" />} onClick={() => navigate('/orgs')} />
@@ -493,7 +493,7 @@ export function DashboardPage() {
             </Notice>
           )}
 
-          <section className="space-y-3.5">
+          <section className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-lg font-semibold">{filtering ? '有预警的组织' : '组织概况'}</h2>
               <div className="flex gap-3">
@@ -518,11 +518,11 @@ export function DashboardPage() {
       )}
 
       {/* Bottom 2 columns */}
-      <div className={hasOrgs ? 'grid grid-cols-1 lg:grid-cols-2 gap-5' : 'grid grid-cols-1 gap-2.5'}>
+      <div className={hasOrgs ? 'grid grid-cols-1 lg:grid-cols-2 gap-3.5' : 'grid grid-cols-1 gap-2.5'}>
         {hasOrgs && (
           <Card padding={false} className="relative overflow-hidden">
             <InlineProgress active={fetching} />
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+            <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-800">最近任务</h2>
               <button
                 type="button"
@@ -533,17 +533,17 @@ export function DashboardPage() {
               </button>
             </div>
             {data.recent_tasks.length === 0 ? (
-              <div className="p-5 space-y-4">
+              <div className="p-3.5 space-y-2.5">
                 <p className="text-xs text-slate-500 truncate">暂无任务 · 为 {activeOrg?.name} 快速创建</p>
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-3 gap-2.5">
                   {[
                     { label: '创建用户', icon: Users, type: 'batch_create_rule' },
                     { label: '重置密码', icon: KeyRound, type: 'batch_reset_password' },
                     { label: '分配许可', icon: CreditCard, type: 'batch_license' },
                   ].map(({ label, icon: Icon, type }) => (
                     <button key={type} type="button" onClick={() => navigate('/tasks?new=' + type)}
-                      className="flex flex-col gap-2 items-center bg-slate-50 hover:bg-blue-50 text-sm rounded-xl py-4 hover:text-blue-700 transition-colors">
-                      <Icon className="w-5 h-5 text-blue-600" />{label}
+                      className="flex flex-col gap-1.5 items-center bg-slate-50 hover:bg-blue-50 text-sm rounded-lg py-2.5 hover:text-blue-700 transition-colors">
+                      <Icon className="w-4 h-4 text-blue-600" />{label}
                     </button>
                   ))}
                 </div>
@@ -581,7 +581,7 @@ export function DashboardPage() {
         )}
 
         <Card padding={false} className="overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+          <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between">
             <h2 className="text-base font-semibold text-slate-800">最近活动</h2>
             <button
               type="button"
@@ -612,10 +612,10 @@ export function DashboardPage() {
                 return (
                   <div
                     key={e.id}
-                    className="px-5 py-3.5 flex items-center gap-3 text-xs"
+                    className="px-4 py-2.5 flex items-center gap-2.5 text-xs"
                     title={[AUDIT_CATEGORY_LABELS[e.category], e.target, e.detail, when].filter(Boolean).join(' · ')}
                   >
-                    <span className="w-8 h-8 rounded-[10px] bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+                    <span className="w-7 h-7 rounded-lg bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
                       <Icon className="w-4 h-4" />
                     </span>
                     <div className="min-w-0 flex-1 flex items-center gap-1.5">

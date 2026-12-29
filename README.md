@@ -1,8 +1,12 @@
 # Office365 Manager
 
-现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.7.1`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
+现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.7.2`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
 
 > 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
+
+## 2.7.2 更新
+
+- **卡片留白与间距收紧**：保持字体大小不变，收紧全局卡片内边距、指标卡高度、组织概况卡（含超宽屏 4 列布局）、空状态、最近任务/活动列表及批量操作选择卡留白，提升屏幕信息密度。
 
 ## 2.7.1 更新
 
@@ -95,7 +99,7 @@ docker compose up -d
 ```
 
 默认镜像地址：
-- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.7.1`、`:2.7` 标签）
+- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.7.2`、`:2.7` 标签）
 - Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
 
 默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：

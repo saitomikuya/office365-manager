@@ -336,8 +336,8 @@ export function SettingsPage() {
   }
 
   return (
-    <div className="space-y-5 animate-fade-in">
-      <PageHeader title="系统设置" meta={`已托管 ${orgs.length} 个租户 · v${user?.version || '2.6.5'}`} />
+    <div className="space-y-3.5 animate-fade-in">
+      <PageHeader title="系统设置" meta={`已托管 ${orgs.length} 个租户 · v${user?.version || '2.7.2'}`} />
       <div className="border-b border-slate-200">
         <Tabs
           value={tab}
@@ -464,9 +464,9 @@ export function SettingsPage() {
       )}
 
       {tab === 'security' && (
-        <div className="space-y-5 max-w-xl">
+        <div className="space-y-3.5 max-w-xl">
           <Card>
-            <form onSubmit={handleChangePassword} className="space-y-4">
+            <form onSubmit={handleChangePassword} className="space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-slate-900">修改管理员密码</h2>
                 <button
@@ -532,7 +532,7 @@ export function SettingsPage() {
           </Card>
 
           <Card>
-            <form onSubmit={handleSaveTurnstile} className="space-y-4">
+            <form onSubmit={handleSaveTurnstile} className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900">Cloudflare Turnstile 人机验证</h2>

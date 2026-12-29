@@ -590,22 +590,25 @@ body:has(dialog[open]) { overflow: hidden; }
 .metric {
   border: 1px solid var(--line);
   background: var(--surface);
-  border-radius: 14px;
-  padding: 14px clamp(14px, 1.3vw, 22px);
+  border-radius: 12px;
+  padding: 11px 14px;
   text-align: left;
   font-size: 13.5px;
   transition: border-color .15s, box-shadow .15s;
 }
 button.metric:hover { border-color: rgb(var(--blue-300)); box-shadow: 0 4px 15px #34579111; }
-.metric-icon { width: 34px; height: 34px; padding: 7px; border-radius: 10px; }
+.metric-icon { width: 30px; height: 30px; padding: 6px; border-radius: 8px; }
 .metric-violet { background: #8764fb1a; color: #8a66ed; }
 .org-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-  gap: 16px;
+  gap: 12px;
 }
 @media (min-width: 1280px) {
   .org-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@media (min-width: 1536px) {
+  .org-grid { grid-template-columns: repeat(4,minmax(0,1fr)); }
 }
 @media (max-width: 767px) {
   :root { --topbar-h: 54px; }

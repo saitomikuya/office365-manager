@@ -307,12 +307,12 @@ export function TasksPage() {
               }
             />
           ) : (
-            <div className="p-4 sm:p-6 space-y-5">
+            <div className="p-3.5 sm:p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-semibold text-lg">选择批量操作</h2>
-                <span className="text-sm text-slate-500 truncate">目标组织 · {activeOrg?.name}</span>
+                <h2 className="font-semibold text-base">选择批量操作</h2>
+                <span className="text-xs text-slate-500 truncate">目标组织 · {activeOrg?.name}</span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
                 {TASK_TYPES.map((t) => {
                   const Icon = t.icon
                   const isDanger = t.group === 'delete'
@@ -327,24 +327,24 @@ export function TasksPage() {
                         setWizardUpns(undefined)
                         setWizardOpen(true)
                       }}
-                      className={`p-4 sm:p-6 sm:min-h-[130px] rounded-2xl border text-left transition-colors flex items-center gap-4 cursor-pointer ${
+                      className={`p-3.5 sm:p-4 rounded-xl border text-left transition-colors flex items-center gap-3 cursor-pointer ${
                         isDanger
                           ? 'border-rose-200/80 bg-rose-50/30 hover:bg-rose-50 hover:border-rose-300'
                           : 'border-slate-200 hover:border-blue-300 hover:bg-blue-50/35'
                       }`}
                     >
                       <span
-                        className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
+                        className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
                           isDanger ? 'bg-rose-100 text-rose-600' : 'bg-blue-50 text-blue-600'
                         }`}
                       >
-                        <Icon className="w-6 h-6" />
+                        <Icon className="w-5 h-5" />
                       </span>
                       <div className="min-w-0">
-                        <div className={`text-base font-semibold ${isDanger ? 'text-rose-800' : 'text-slate-900'}`}>
+                        <div className={`text-sm font-semibold ${isDanger ? 'text-rose-800' : 'text-slate-900'}`}>
                           {t.label}
                         </div>
-                        <div className="text-xs text-slate-500 mt-1.5">{t.desc}</div>
+                        <div className="text-xs text-slate-500 mt-0.5">{t.desc}</div>
                       </div>
                     </button>
                   )

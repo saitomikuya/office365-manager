@@ -108,7 +108,7 @@ export function EmptyState({
   actions?: React.ReactNode
 }) {
   return (
-    <div className="flex flex-col items-center justify-center text-center py-14 px-4">
+    <div className="flex flex-col items-center justify-center text-center py-8 px-4">
       {icon && (
         <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mb-2.5">
           {icon}
@@ -138,9 +138,9 @@ export function TableSkeleton({ rows = 6, cols = 5 }: { rows?: number; cols?: nu
 
 export function CardGridSkeleton({ count = 3 }: { count?: number }) {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 animate-pulse" aria-busy="true">
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 animate-pulse" aria-busy="true">
       {Array.from({ length: count }).map((_, i) => (
-        <div key={i} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div key={i} className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5">
           <div className="flex items-center justify-between">
             <div className="h-4 w-28 bg-slate-100 rounded" />
             <div className="h-4 w-12 bg-slate-100 rounded-full" />

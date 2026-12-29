@@ -14,8 +14,8 @@ export function Card({
   return (
     <div
       className={cn(
-        'panel bg-white border border-slate-200 rounded-2xl',
-        padding && 'p-3.5 sm:p-5',
+        'panel bg-white border border-slate-200 rounded-xl',
+        padding && 'p-3 sm:p-4',
         className,
       )}
     >
