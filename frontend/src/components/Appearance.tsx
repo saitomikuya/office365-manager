@@ -5,10 +5,10 @@ import { cn } from '../ui'
 export function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <span className="inline-flex items-center gap-2.5 min-w-0">
-      <img src="/mark.svg" alt="" width="26" height="26" className="w-[38px] h-[38px] rounded-md shrink-0" />
+      <img src="/mark.svg" alt="" width="26" height="26" className="w-8 h-8 rounded-md shrink-0" />
       {!compact && (
         <span className="flex flex-col leading-none min-w-0">
-          <span className="text-[18px] font-semibold text-slate-900 tracking-tight truncate">Office365</span>
+          <span className="text-[16px] font-semibold text-slate-900 tracking-tight truncate">Office365</span>
           <span className="text-xs font-medium text-slate-500 mt-0.5">Manager</span>
         </span>
       )}

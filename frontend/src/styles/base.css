@@ -19,9 +19,9 @@
   --radius-md: 8px;
   --radius-lg: 12px;
   --radius-xl: 14px;
-  --sidebar-w: clamp(216px, 16vw, 264px);
-  --sidebar-collapsed-w: 76px;
-  --topbar-h: 72px;
+  --sidebar-w: clamp(200px, 14.5vw, 234px);
+  --sidebar-collapsed-w: 66px;
+  --topbar-h: 58px;
   --shadow-card: 0 2px 4px #23397504, 0 6px 20px #23397505;
   --shadow-pop: 0 10px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
 }
@@ -50,7 +50,12 @@
   box-sizing: border-box;
 }
 
-html,
+html {
+  margin: 0;
+  padding: 0;
+  font-size: 16px;
+}
+
 body {
   margin: 0;
   padding: 0;
@@ -65,8 +70,8 @@ body {
     'Hiragino Sans GB',
     'Microsoft YaHei',
     sans-serif;
-  font-size: 16px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -234,7 +239,7 @@ dialog.mobile-nav-dialog[open] {
 .tbl {
   width: 100%;
   border-collapse: collapse;
-  font-size: 16px;
+  font-size: 13.5px;
   text-align: left;
 }
 
@@ -256,8 +261,8 @@ dialog.mobile-nav-dialog[open] {
 }
 
 .tbl th {
-  padding: 13px 18px;
-  font-size: 13.5px;
+  padding: 9px 14px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.015em;
   color: var(--muted);
@@ -266,8 +271,8 @@ dialog.mobile-nav-dialog[open] {
 }
 
 .tbl td {
-  padding: 15px 18px;
-  font-size: 15px;
+  padding: 10px 14px;
+  font-size: 13.5px;
   border-bottom: 1px solid rgb(var(--slate-100));
   vertical-align: middle;
   color: var(--ink);
@@ -333,7 +338,7 @@ dialog.mobile-nav-dialog[open] {
     gap: 12px;
     padding: 0;
     border: 0;
-    font-size: 15px;
+    font-size: 13.5px;
     text-align: right;
   }
 
@@ -555,22 +560,22 @@ button svg.lucide:not(.metric-icon) { min-width: 16px; min-height: 16px; }
 .ui-dialog button, .ui-drawer button { white-space: normal; }
 input:not([type=checkbox]):not([type=radio]):not([type=file]), select.ui-select {
   min-width: 0;
-  min-height: 40px;
-  font-size: 15px;
+  min-height: 36px;
+  font-size: 13.5px;
 }
 input[type=checkbox], input[type=radio] { flex-shrink: 0; }
-.tbl th:first-child,.tbl td:first-child { padding-left: 20px; }
-.tbl th:last-child,.tbl td:last-child { padding-right: 20px; }
+.tbl th:first-child,.tbl td:first-child { padding-left: 16px; }
+.tbl th:last-child,.tbl td:last-child { padding-right: 16px; }
 .tbl td { overflow-wrap: anywhere; }
 .tbl td button, .tbl th { overflow-wrap: normal; }
 .tbl tbody tr.row-selected:hover { background: rgb(var(--blue-50)); }
-.tbl-wrap { max-height: max(290px, calc(100dvh - 412px)); }
-body:has([aria-label="批量操作"]) .tbl-wrap { max-height: max(230px, calc(100dvh - 486px)); }
+.tbl-wrap { max-height: max(320px, calc(100dvh - 340px)); }
+body:has([aria-label="批量操作"]) .tbl-wrap { max-height: max(250px, calc(100dvh - 410px)); }
 @media (max-height: 680px) {
   .tbl-wrap { max-height: 70dvh; }
 }
 @media (max-width: 1279px) {
-  .tbl th, .tbl td { padding: 12px; }
+  .tbl th, .tbl td { padding: 9px 10px; }
 }
 body:has(dialog[open]) { overflow: hidden; }
 .org-mark {
@@ -585,25 +590,25 @@ body:has(dialog[open]) { overflow: hidden; }
 .metric {
   border: 1px solid var(--line);
   background: var(--surface);
-  border-radius: 16px;
-  padding: 18px clamp(16px, 1.5vw, 28px);
+  border-radius: 14px;
+  padding: 14px clamp(14px, 1.3vw, 22px);
   text-align: left;
-  font-size: 15px;
+  font-size: 13.5px;
   transition: border-color .15s, box-shadow .15s;
 }
 button.metric:hover { border-color: rgb(var(--blue-300)); box-shadow: 0 4px 15px #34579111; }
-.metric-icon { width: 38px; height: 38px; padding: 8px; border-radius: 12px; }
+.metric-icon { width: 34px; height: 34px; padding: 7px; border-radius: 10px; }
 .metric-violet { background: #8764fb1a; color: #8a66ed; }
 .org-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 305px), 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
 }
 @media (min-width: 1280px) {
   .org-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
 }
 @media (max-width: 767px) {
-  :root { --topbar-h: 62px; }
+  :root { --topbar-h: 54px; }
   input:not([type=checkbox]):not([type=radio]):not([type=file]), select.ui-select, textarea { font-size: 16px; }
   .org-grid { gap: 14px; }
   .metric { padding: 14px; font-size: 14px; }

@@ -15,7 +15,7 @@ export function Card({
     <div
       className={cn(
         'panel bg-white border border-slate-200 rounded-2xl',
-        padding && 'p-4 sm:p-6',
+        padding && 'p-3.5 sm:p-5',
         className,
       )}
     >
@@ -38,7 +38,7 @@ export function PageHeader({
   return (
     <div className={cn('flex flex-wrap items-center justify-between gap-2', className)}>
       <div className="min-w-0 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-        <h1 className="text-[23px] sm:text-[27px] leading-tight font-semibold text-slate-900 tracking-tight">{title}</h1>
+        <h1 className="text-[19px] sm:text-[22px] leading-tight font-semibold text-slate-900 tracking-tight">{title}</h1>
         {meta && <span className="text-xs text-slate-500">{meta}</span>}
       </div>
       {actions && <div className="page-actions flex flex-wrap items-center gap-2 sm:gap-3">{actions}</div>}
@@ -50,7 +50,7 @@ export function Toolbar({ className, children }: { className?: string; children:
   return (
     <div
       className={cn(
-        'bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-2.5 shadow-xs',
+        'bg-white border border-slate-200 rounded-xl p-2.5 flex flex-wrap items-center gap-2 shadow-xs',
         className,
       )}
     >

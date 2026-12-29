@@ -26,9 +26,9 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
 }
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
-  xs: 'h-9 px-3 text-xs gap-1.5 rounded-lg',
-  sm: 'h-10 px-3.5 text-sm gap-2 rounded-[10px]',
-  md: 'h-11 px-4 text-sm gap-2 rounded-[10px]',
+  xs: 'h-7 px-2.5 text-xs gap-1 rounded-lg',
+  sm: 'h-8 px-3 text-xs gap-1.5 rounded-lg',
+  md: 'h-9 px-3.5 text-sm gap-1.5 rounded-lg',
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
@@ -87,7 +87,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
       aria-busy={loading}
       className={cn(
         'inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
-        size === 'sm' ? 'w-9 h-9 rounded-lg' : 'w-10 h-10 rounded-[10px]',
+        size === 'sm' ? 'w-8 h-8 rounded-lg' : 'w-9 h-9 rounded-lg',
         variant === 'ghost' && 'text-slate-500 hover:bg-slate-100 hover:text-slate-900',
         variant === 'secondary' &&
           'bg-surface text-slate-600 border border-slate-200 hover:bg-surface-2 hover:border-slate-300 shadow-xs',

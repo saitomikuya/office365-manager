@@ -167,7 +167,7 @@ function OrgSummaryCard({
       ) : summary && !error ? (
         <div className="space-y-3">
           <div className="flex items-baseline gap-2 text-sm text-slate-500">
-            <strong className="text-[26px] text-slate-900 tabular-nums leading-tight">{summary.total_users ?? '—'}</strong>
+            <strong className="text-[22px] text-slate-900 tabular-nums leading-tight">{summary.total_users ?? '—'}</strong>
             <span>用户</span>
             {optimistic.isSyncing && <Badge tone="primary">同步中</Badge>}
             <span className="ml-auto inline-flex gap-1.5 items-center text-xs tabular-nums">
@@ -277,7 +277,7 @@ function Metric({ label, value, detail, icon, onClick }: {
         {icon}
       </div>
       <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <strong className="text-[30px] sm:text-[34px] font-semibold leading-tight tabular-nums">{value}</strong>
+        <strong className="text-[24px] sm:text-[28px] font-semibold leading-tight tabular-nums">{value}</strong>
         <span className="text-xs text-slate-500">{detail}</span>
       </div>
     </Tag>

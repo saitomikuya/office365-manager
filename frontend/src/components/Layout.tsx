@@ -99,7 +99,7 @@ function OrgSwitcher() {
         }}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="inline-flex items-center gap-2.5 h-10 px-3 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-sm transition-colors w-full sm:w-auto max-w-full sm:max-w-[320px] cursor-pointer shadow-xs"
+        className="inline-flex items-center gap-2 h-9 px-2.5 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-sm transition-colors w-full sm:w-auto max-w-full sm:max-w-[300px] cursor-pointer shadow-xs"
       >
         <StatusDot status={activeOrg?.api_status} />
         <span className="font-medium text-slate-900 truncate">{activeOrg?.name || '选择组织'}</span>
@@ -311,7 +311,7 @@ export function Layout() {
           )}
         </div>
 
-        <nav aria-label="主导航" className="flex-1 overflow-y-auto px-3.5 py-6 space-y-2">
+        <nav aria-label="主导航" className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
           {MAIN_NAV.map(({ to, name, icon: Icon }) => (
             <NavLink
               key={to}
@@ -323,24 +323,24 @@ export function Layout() {
               onMouseLeave={clearHover}
               className={({ isActive }) =>
                 cn(
-                  'flex items-center nav-link gap-3.5 h-12 rounded-xl text-base font-medium transition-colors',
-                  compact ? 'justify-center px-0' : 'px-4',
+                  'flex items-center nav-link gap-3 h-10 rounded-lg text-sm font-medium transition-colors',
+                  compact ? 'justify-center px-0' : 'px-3.5',
                   isActive
                     ? 'nav-active'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
                 )
               }
             >
-              <Icon className="w-5 h-5 shrink-0" />
+              <Icon className="w-[18px] h-[18px] shrink-0" />
               {!compact && <span className="truncate">{name}</span>}
             </NavLink>
           ))}
           {!compact && orgs.length > 0 && (
-            <section className="pt-5">
-              <div className="mx-2 border-t border-slate-100 pt-5 pb-3 px-1.5 text-xs font-medium text-slate-500">
+            <section className="pt-3.5">
+              <div className="mx-2 border-t border-slate-100 pt-3.5 pb-2 px-1 text-xs font-medium text-slate-500">
                 组织快捷入口
               </div>
-              <div className="space-y-1">
+              <div className="space-y-0.5">
                 {orgs.slice(0, 6).map(org => (
                   <button type="button" key={org.id} title={org.name} onClick={() => {
                     clearHover()
@@ -348,7 +348,7 @@ export function Layout() {
                     closeMobile()
                     navigate('/users')
                   }} onMouseEnter={() => scheduleOrgMetaPrefetch(org.id)} onMouseLeave={clearHover} className={cn(
-                    'flex items-center gap-2.5 w-full text-left rounded-xl px-2.5 py-2 text-sm hover:bg-slate-100/80 transition-colors',
+                    'flex items-center gap-2 w-full text-left rounded-lg px-2 py-1.5 text-xs hover:bg-slate-100/80 transition-colors',
                     activeOrgId === org.id ? 'bg-slate-100/80 text-slate-900 font-semibold' : 'text-slate-600',
                   )}>
                     <OrgMark org={org} small />
@@ -361,7 +361,7 @@ export function Layout() {
           )}
         </nav>
 
-        <div className="shrink-0 border-t border-slate-100 px-3.5 py-4 space-y-2">
+        <div className="shrink-0 border-t border-slate-100 px-3 py-3 space-y-1.5">
           {mobile && <div className="flex items-center justify-between px-3 sm:hidden text-sm text-slate-600">外观 <Appearance /></div>}
           <NavLink
             to="/settings"
@@ -372,15 +372,15 @@ export function Layout() {
             onMouseLeave={clearHover}
             className={({ isActive }) =>
               cn(
-                'flex items-center nav-link gap-3.5 h-12 rounded-xl text-base font-medium transition-colors',
-                compact ? 'justify-center px-0' : 'px-4',
+                'flex items-center nav-link gap-3 h-10 rounded-lg text-sm font-medium transition-colors',
+                compact ? 'justify-center px-0' : 'px-3.5',
                 isActive
                   ? 'nav-active'
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
               )
             }
           >
-            <Settings2 className="w-5 h-5 shrink-0" />
+            <Settings2 className="w-[18px] h-[18px] shrink-0" />
             {!compact && <span className="truncate">设置</span>}
           </NavLink>
 
@@ -392,7 +392,7 @@ export function Layout() {
             )}
             trigger={
               <span className={cn('w-full flex items-center gap-2.5 min-w-0', compact && 'justify-center')}>
-                <span className="relative w-10 h-10 rounded-full bg-[var(--primary)] text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                <span className="relative w-8 h-8 rounded-full bg-[var(--primary)] text-white text-xs font-semibold flex items-center justify-center shrink-0">
                   {(user?.username || 'A').slice(0, 1).toUpperCase()}
                   {user?.is_default_password && (
                     <span
@@ -421,7 +421,7 @@ export function Layout() {
                 },
               },
               {
-                label: `版本 v${user?.version || '2.6.5'}`,
+                label: `版本 v${user?.version || '2.7.1'}`,
                 disabled: true,
                 divider: true,
               },
@@ -499,7 +499,7 @@ export function Layout() {
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-[2000px] mx-auto px-4 sm:px-6 xl:px-8 2xl:px-10 py-5 sm:py-7 xl:py-8 space-y-5">
+        <main className="flex-1 w-full max-w-[2000px] mx-auto px-4 sm:px-5 xl:px-7 py-4 sm:py-5 space-y-4">
           {error && (
             <Notice
               tone="danger"

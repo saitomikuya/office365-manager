@@ -275,7 +275,7 @@ export function PublicRegisterPage() {
       </header>
 
       <main className="flex-1 flex items-center justify-center px-4 pt-4 pb-16">
-        <div className="w-full max-w-[520px] bg-white border border-slate-200/90 rounded-3xl p-6 sm:p-9 shadow-[0_16px_64px_rgba(42,67,124,0.08)]">
+        <div className="w-full max-w-[520px] bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-[0_16px_64px_rgba(42,67,124,0.08)]">
           {loading ? (
             <div className="py-14 flex items-center justify-center">
               <LoadingSpinner text="正在加载注册页面…" />
@@ -374,7 +374,7 @@ export function PublicRegisterPage() {
                 href={successData.login_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors"
+                className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors"
               >
                 前往 Microsoft 365 登录
                 <ExternalLink className="w-4 h-4" />
@@ -414,7 +414,7 @@ export function PublicRegisterPage() {
                     placeholder="输入注册码或邀请码"
                     autoComplete="off"
                     required
-                    className="pl-9 h-11 font-mono"
+                    className="pl-9 h-10 font-mono"
                   />
                 </div>
               </Field>
@@ -436,7 +436,7 @@ export function PublicRegisterPage() {
                         placeholder="例如：zhangsan"
                         autoComplete="off"
                         required
-                        className="pl-9 h-11 font-mono"
+                        className="pl-9 h-10 font-mono"
                       />
                     </div>
                     {config.allowed_domains.length > 1 ? (
@@ -445,7 +445,7 @@ export function PublicRegisterPage() {
                         <Select
                           value={effectiveDomain}
                           onChange={(e) => setDomain(e.target.value)}
-                          className="h-11 font-mono text-xs"
+                          className="h-10 font-mono text-xs"
                         >
                           {config.allowed_domains.map((d) => (
                             <option key={d} value={d}>
@@ -455,7 +455,7 @@ export function PublicRegisterPage() {
                         </Select>
                       </div>
                     ) : (
-                      <div className="h-11 px-3 inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono text-slate-600 shrink-0">
+                      <div className="h-10 px-3 inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono text-slate-600 shrink-0">
                         @{effectiveDomain}
                       </div>
                     )}
@@ -505,7 +505,7 @@ export function PublicRegisterPage() {
                       onChange={(e) => setDisplayName(e.target.value)}
                       placeholder="留空则默认使用邮箱前缀"
                       required={config.display_name_mode === 'required'}
-                      className="pl-9 h-11"
+                      className="pl-9 h-10"
                     />
                   </div>
                 </Field>
@@ -529,7 +529,7 @@ export function PublicRegisterPage() {
                         placeholder="输入符合要求的密码"
                         autoComplete="new-password"
                         required
-                        className="pl-9 pr-10 h-11"
+                        className="pl-9 pr-10 h-10"
                       />
                       <button
                         type="button"
@@ -570,7 +570,7 @@ export function PublicRegisterPage() {
                       autoComplete="new-password"
                       invalid={pwMismatch}
                       required
-                      className="h-11"
+                      className="h-10"
                     />
                   </Field>
                 </div>
@@ -592,7 +592,7 @@ export function PublicRegisterPage() {
                 variant="primary"
                 loading={submitting}
                 disabled={pwMismatch || (config.turnstile_enabled && !turnstileToken)}
-                className="w-full h-11"
+                className="w-full h-10"
               >
                 {submitting ? '正在开通账号并分配许可…' : '提交注册'}
                 {!submitting && <ArrowRight className="w-4 h-4" />}

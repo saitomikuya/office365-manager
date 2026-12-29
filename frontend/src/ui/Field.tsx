@@ -21,9 +21,9 @@ export function Field({
   children: React.ReactNode
 }) {
   return (
-    <div className={cn('space-y-1.5 min-w-0', className)}>
+    <div className={cn('space-y-1 min-w-0', className)}>
       {label && (
-        <label htmlFor={htmlFor} className="block text-sm font-medium text-slate-700">
+        <label htmlFor={htmlFor} className="block text-[13px] font-medium text-slate-700">
           {label}
           {required && <span className="text-rose-500 ml-0.5">*</span>}
         </label>
@@ -41,7 +41,7 @@ export function Field({
 }
 
 const inputBase =
-  'w-full px-3 py-2 text-sm bg-white text-slate-900 border rounded-lg transition-colors placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed'
+  'w-full px-2.5 py-1.5 text-sm bg-white text-slate-900 border rounded-lg transition-colors placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed'
 
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   invalid?: boolean
@@ -52,7 +52,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(({ invalid, classN
     ref={ref}
     aria-invalid={invalid || undefined}
     className={cn(
-      'h-10',
+      'h-9',
       inputBase,
       invalid ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/20' : 'border-slate-200 hover:border-slate-300',
       className,
@@ -272,7 +272,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
             }
           }}
           className={cn(
-            'inline-flex items-center justify-between gap-2 text-left min-w-0 max-w-full h-10 px-3 text-sm bg-white text-slate-900 border rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed cursor-pointer',
+            'inline-flex items-center justify-between gap-2 text-left min-w-0 max-w-full h-9 px-2.5 text-sm bg-white text-slate-900 border rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-400 disabled:cursor-not-allowed cursor-pointer',
             !hasWidth && 'w-full',
             invalid ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/20' : 'border-slate-200 hover:border-slate-300',
             className,
@@ -319,7 +319,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
                       commitValue(opt.value)
                     }}
                     className={cn(
-                      'w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left text-sm rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
+                      'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-sm rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
                       selected
                         ? 'bg-blue-50 text-blue-700 font-medium'
                         : focused
@@ -376,7 +376,7 @@ export function Checkbox({ indeterminate, label, className, ...rest }: CheckboxP
       ref={ref}
       type="checkbox"
       className={cn(
-        'w-[18px] h-[18px] rounded border-slate-300 text-blue-600 accent-blue-600 focus:ring-2 focus:ring-blue-500/30 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',
+        'w-4 h-4 rounded border-slate-300 text-blue-600 accent-blue-600 focus:ring-2 focus:ring-blue-500/30 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',
         className,
       )}
       {...rest}
