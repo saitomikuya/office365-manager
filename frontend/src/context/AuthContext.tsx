@@ -36,6 +36,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       invalidate('')
       setUser(null)
     })
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/r/')) {
+      setLoading(false)
+      return
+    }
     refreshMe()
   }, [refreshMe])
 

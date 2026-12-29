@@ -6,6 +6,8 @@ export const loaders = {
   '/users': () => import('../pages/users/UsersPage').then((m) => ({ default: m.UsersPage })),
   '/tasks': () => import('../pages/tasks/TasksPage').then((m) => ({ default: m.TasksPage })),
   '/tasks/:taskId': () => import('../pages/tasks/TaskDetailPage').then((m) => ({ default: m.TaskDetailPage })),
+  '/self-register': () => import('../pages/SelfRegisterPage').then((m) => ({ default: m.SelfRegisterPage })),
+  '/r/:slug': () => import('../pages/PublicRegisterPage').then((m) => ({ default: m.PublicRegisterPage })),
   '/orgs': () => import('../pages/OrganizationsPage').then((m) => ({ default: m.OrganizationsPage })),
   '/settings': () => import('../pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
 }
@@ -15,6 +17,8 @@ export const DashboardPage = lazyWithRetry(loaders['/dashboard'])
 export const UsersPage = lazyWithRetry(loaders['/users'])
 export const TasksPage = lazyWithRetry(loaders['/tasks'])
 export const TaskDetailPage = lazyWithRetry(loaders['/tasks/:taskId'])
+export const SelfRegisterPage = lazyWithRetry(loaders['/self-register'])
+export const PublicRegisterPage = lazyWithRetry(loaders['/r/:slug'])
 export const OrganizationsPage = lazyWithRetry(loaders['/orgs'])
 export const SettingsPage = lazyWithRetry(loaders['/settings'])
 
@@ -30,7 +34,7 @@ export function prefetchRoute(path: string) {
 export function prefetchAllRoutes() {
   const run = () => {
     Object.keys(loaders).forEach((p) => {
-      if (p !== '/login') prefetchRoute(p)
+      if (p !== '/login' && p !== '/r/:slug') prefetchRoute(p)
     })
   }
   if (typeof window === 'undefined') return

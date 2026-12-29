@@ -1,8 +1,16 @@
 # Office365 Manager
 
-现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.5`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
+现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.7.0`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
 
 > 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
+
+## 2.7.0 更新
+
+- **多入口自助注册功能**：新增后台「自助注册」（`/self-register`）模块与独立公开注册页（`/r/{slug}`），支持创建多个入口并分别绑定目标租户、允许的已验证域名（单域名锁定/多域名下拉）、默认分配许可、密码策略（系统自动生成强密码一次性展示 / 用户自设并校验复杂度）、首次登录改密开关、显示名模式、邮箱前缀规则与保留词黑名单、总人数上限、生效起止时间与自定义文案。
+- **双模式注册码管理**：每个入口均支持通用口令（自定义口令 + 可用上限/过期时间）与独立邀请码（单次批量生成 1–500 个、可配前缀/长度/单码次数/备注，支持作废/恢复/导出 CSV & TXT 及溯源已注册账号）。
+- **防枚举查重与安全防护**：查重接口强制校验有效注册码，覆盖活跃用户与 30 天回收站；内置查重/试码失败/提交三组 IP 滑动窗口限流；支持在「系统设置 → 安全」中全局配置 Cloudflare Turnstile（密钥 Fernet 加密存储、永不回显），各入口按需开启。
+- **许可余量预检与失败自动回滚**：提交前预检目标许可余量避免超发；若建号成功但许可分配重试后仍失败，自动软删除并彻底清除回收站中的刚创建账号、原子回滚注册码与入口名额计数，并提示用户可直接重新尝试。
+- **注册记录与审计**：后台记录每次自助注册结果（绝不存储密码），支持筛选与 CSV 导出，全流程写入 `self_register` 审计日志。
 
 ## 2.6.5 更新
 
@@ -83,7 +91,7 @@ docker compose up -d
 ```
 
 默认镜像地址：
-- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.5`、`:2.6` 标签）
+- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.7.0`、`:2.7` 标签）
 - Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
 
 默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：

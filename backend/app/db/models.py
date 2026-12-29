@@ -153,3 +153,94 @@ class AuditLog(Base):
     detail: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="success")
     ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+
+class RegistrationCampaign(Base):
+    __tablename__ = "registration_campaigns"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    slug: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    org_id: Mapped[Optional[str]] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    org_name_snapshot: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    allowed_domains_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    default_domain: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    sku_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    check_license_quota: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    usage_location: Mapped[str] = mapped_column(String(8), nullable=False, default="")
+
+    password_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="auto_generate")
+    force_change_password: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    display_name_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="optional")
+
+    prefix_min_len: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    prefix_max_len: Mapped[int] = mapped_column(Integer, default=32, nullable=False)
+    reserved_prefixes_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+
+    max_registrations: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    used_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    starts_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    turnstile_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    public_title: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    public_description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    success_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    codes = relationship("RegistrationCode", back_populates="campaign", cascade="all, delete-orphan")
+
+
+class RegistrationCode(Base):
+    __tablename__ = "registration_codes"
+    __table_args__ = (
+        Index("ix_reg_codes_campaign_code_norm", "campaign_id", "code_norm", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    campaign_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("registration_campaigns.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code: Mapped[str] = mapped_column(String(128), nullable=False)
+    code_norm: Mapped[str] = mapped_column(String(128), nullable=False)
+    code_type: Mapped[str] = mapped_column(String(16), nullable=False, default="unique")  # shared | unique
+    max_uses: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    used_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    batch_note: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    campaign = relationship("RegistrationCampaign", back_populates="codes")
+
+
+class RegistrationRecord(Base):
+    __tablename__ = "registration_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    campaign_id: Mapped[Optional[str]] = mapped_column(
+        String(64), ForeignKey("registration_campaigns.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    campaign_name_snapshot: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    code_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("registration_codes.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    code_snapshot: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    org_id: Mapped[Optional[str]] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    org_name_snapshot: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    user_principal_name: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    display_name: Mapped[str] = mapped_column(String(256), nullable=False, default="")
+    assigned_sku_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="success", index=True)  # success | failed
+    message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)

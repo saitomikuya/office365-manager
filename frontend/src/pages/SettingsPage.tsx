@@ -128,12 +128,72 @@ export function SettingsPage() {
   const [pwForm, setPwForm] = useState({ current_password: '', new_password: '', confirm_password: '' })
   const [showPw, setShowPw] = useState(false)
   const [savingPw, setSavingPw] = useState(false)
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState('')
+  const [turnstileSecretInput, setTurnstileSecretInput] = useState('')
+  const [turnstileSecretConfigured, setTurnstileSecretConfigured] = useState(false)
+  const [showTurnstileSecret, setShowTurnstileSecret] = useState(false)
+  const [turnstileLoaded, setTurnstileLoaded] = useState(false)
+  const [savingTurnstile, setSavingTurnstile] = useState(false)
   useEffect(() => {
     if (tab !== 'security') {
       setShowPw(false)
+      setShowTurnstileSecret(false)
+      setTurnstileSecretInput('')
       setPwForm({ current_password: '', new_password: '', confirm_password: '' })
+      return
+    }
+    let active = true
+    api
+      .getTurnstileSettings()
+      .then((res) => {
+        if (!active) return
+        setTurnstileSiteKey(res.site_key || '')
+        setTurnstileSecretConfigured(Boolean(res.secret_configured))
+        setTurnstileLoaded(true)
+      })
+      .catch(() => {
+        if (active) setTurnstileLoaded(true)
+      })
+    return () => {
+      active = false
     }
   }, [tab])
+
+  const handleSaveTurnstile = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSavingTurnstile(true)
+    try {
+      const res = await api.updateTurnstileSettings({
+        site_key: turnstileSiteKey.trim(),
+        secret_key: turnstileSecretInput.trim() || undefined,
+      })
+      setTurnstileSiteKey(res.site_key || '')
+      setTurnstileSecretConfigured(Boolean(res.secret_configured))
+      setTurnstileSecretInput('')
+      showToast('Turnstile 配置已保存', 'success')
+    } catch (err: any) {
+      showToast(err.message || '保存失败', 'error')
+    } finally {
+      setSavingTurnstile(false)
+    }
+  }
+
+  const handleClearTurnstileSecret = async () => {
+    setSavingTurnstile(true)
+    try {
+      const res = await api.updateTurnstileSettings({
+        site_key: turnstileSiteKey.trim(),
+        clear_secret: true,
+      })
+      setTurnstileSecretConfigured(Boolean(res.secret_configured))
+      setTurnstileSecretInput('')
+      showToast('Turnstile Secret Key 已清除', 'success')
+    } catch (err: any) {
+      showToast(err.message || '清除失败', 'error')
+    } finally {
+      setSavingTurnstile(false)
+    }
+  }
   const pwStrength = getPasswordStrength(pwForm.new_password)
   const pwMismatch = Boolean(pwForm.confirm_password && pwForm.new_password !== pwForm.confirm_password)
 
@@ -404,71 +464,141 @@ export function SettingsPage() {
       )}
 
       {tab === 'security' && (
-        <Card className="max-w-xl">
-          <form onSubmit={handleChangePassword} className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-900">修改管理员密码</h2>
-              <button
-                type="button"
-                onClick={() => setShowPw((v) => !v)}
-                className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
-              >
-                {showPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                {showPw ? '隐藏' : '显示'}
-              </button>
-            </div>
+        <div className="space-y-5 max-w-xl">
+          <Card>
+            <form onSubmit={handleChangePassword} className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-900">修改管理员密码</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowPw((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  {showPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  {showPw ? '隐藏' : '显示'}
+                </button>
+              </div>
 
-            <Field label="当前密码" required>
-              <Input
-                type={showPw ? 'text' : 'password'}
-                required
-                autoComplete="current-password"
-                value={pwForm.current_password}
-                onChange={(e) => setPwForm({ ...pwForm, current_password: e.target.value })}
-              />
-            </Field>
+              <Field label="当前密码" required>
+                <Input
+                  type={showPw ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={pwForm.current_password}
+                  onChange={(e) => setPwForm({ ...pwForm, current_password: e.target.value })}
+                />
+              </Field>
 
-            <Field label="新密码（至少 5 位）" required>
-              <Input
-                type={showPw ? 'text' : 'password'}
-                required
-                minLength={5}
-                autoComplete="new-password"
-                value={pwForm.new_password}
-                onChange={(e) => setPwForm({ ...pwForm, new_password: e.target.value })}
-              />
-              {pwForm.new_password && (
-                <div className="mt-2 space-y-1">
-                  <div className="flex gap-1">
-                    {[1, 2, 3, 4].map((lvl) => (
-                      <div
-                        key={lvl}
-                        className={`h-1 flex-1 rounded-full ${pwStrength.score >= lvl ? pwStrength.color : 'bg-slate-200'}`}
-                      />
-                    ))}
+              <Field label="新密码（至少 5 位）" required>
+                <Input
+                  type={showPw ? 'text' : 'password'}
+                  required
+                  minLength={5}
+                  autoComplete="new-password"
+                  value={pwForm.new_password}
+                  onChange={(e) => setPwForm({ ...pwForm, new_password: e.target.value })}
+                />
+                {pwForm.new_password && (
+                  <div className="mt-2 space-y-1">
+                    <div className="flex gap-1">
+                      {[1, 2, 3, 4].map((lvl) => (
+                        <div
+                          key={lvl}
+                          className={`h-1 flex-1 rounded-full ${pwStrength.score >= lvl ? pwStrength.color : 'bg-slate-200'}`}
+                        />
+                      ))}
+                    </div>
+                    <div className="text-[12.5px] text-slate-500">强度：{pwStrength.label}</div>
                   </div>
-                  <div className="text-[12.5px] text-slate-500">强度：{pwStrength.label}</div>
+                )}
+              </Field>
+
+              <Field label="确认新密码" required error={pwMismatch ? '两次输入的新密码不一致' : undefined}>
+                <Input
+                  type={showPw ? 'text' : 'password'}
+                  required
+                  minLength={5}
+                  invalid={pwMismatch}
+                  autoComplete="new-password"
+                  value={pwForm.confirm_password}
+                  onChange={(e) => setPwForm({ ...pwForm, confirm_password: e.target.value })}
+                />
+              </Field>
+
+              <Button type="submit" variant="primary" loading={savingPw} disabled={pwMismatch}>
+                更新密码
+              </Button>
+            </form>
+          </Card>
+
+          <Card>
+            <form onSubmit={handleSaveTurnstile} className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Cloudflare Turnstile 人机验证</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    用于公开自助注册页防刷保护，各注册入口可单独启用或关闭。
+                  </p>
                 </div>
-              )}
-            </Field>
+                <Badge tone={turnstileSiteKey && turnstileSecretConfigured ? 'success' : 'neutral'}>
+                  {turnstileSiteKey && turnstileSecretConfigured ? '已就绪' : '未启用'}
+                </Badge>
+              </div>
 
-            <Field label="确认新密码" required error={pwMismatch ? '两次输入的新密码不一致' : undefined}>
-              <Input
-                type={showPw ? 'text' : 'password'}
-                required
-                minLength={5}
-                invalid={pwMismatch}
-                autoComplete="new-password"
-                value={pwForm.confirm_password}
-                onChange={(e) => setPwForm({ ...pwForm, confirm_password: e.target.value })}
-              />
-            </Field>
+              <Field label="Site Key（站点公钥）">
+                <Input
+                  value={turnstileSiteKey}
+                  onChange={(e) => setTurnstileSiteKey(e.target.value)}
+                  placeholder="例如：0x4AAAAAAA..."
+                  className="font-mono text-xs"
+                  disabled={!turnstileLoaded}
+                />
+              </Field>
 
-            <Button type="submit" variant="primary" loading={savingPw} disabled={pwMismatch}>
-              更新密码
-            </Button>
-          </form>
-        </Card>
+              <Field
+                label="Secret Key（服务端密钥）"
+                hint={turnstileSecretConfigured ? '已加密保存，留空保存可保持不变' : '密钥使用 Fernet 加密存储，永不回显明文'}
+              >
+                <div className="relative">
+                  <Input
+                    type={showTurnstileSecret ? 'text' : 'password'}
+                    value={turnstileSecretInput}
+                    onChange={(e) => setTurnstileSecretInput(e.target.value)}
+                    placeholder={turnstileSecretConfigured ? '已配置，如需更换请输入新密钥' : '输入 Cloudflare Turnstile Secret Key'}
+                    className="font-mono text-xs pr-9"
+                    disabled={!turnstileLoaded}
+                    autoComplete="off"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowTurnstileSecret((v) => !v)}
+                    aria-label={showTurnstileSecret ? '隐藏密钥' : '显示密钥'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showTurnstileSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </Field>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Button type="submit" variant="primary" size="sm" loading={savingTurnstile} disabled={!turnstileLoaded}>
+                  保存配置
+                </Button>
+                {turnstileSecretConfigured && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={savingTurnstile}
+                    onClick={handleClearTurnstileSecret}
+                  >
+                    清除密钥
+                  </Button>
+                )}
+              </div>
+            </form>
+          </Card>
+        </div>
       )}
 
       {tab === 'audit' && (

@@ -294,3 +294,154 @@ export interface DashboardData {
   recent_tasks: BatchTask[]
   recent_logs: AuditLogItem[]
 }
+
+export interface TurnstileSettings {
+  site_key: string
+  secret_configured: boolean
+}
+
+export type RegistrationPasswordMode = 'auto_generate' | 'user_defined'
+export type RegistrationDisplayNameMode = 'hidden' | 'optional' | 'required'
+export type RegistrationCampaignStatus =
+  | 'active'
+  | 'disabled'
+  | 'org_missing'
+  | 'not_started'
+  | 'expired'
+  | 'exhausted'
+export type RegistrationCodeStatus = 'unused' | 'active' | 'exhausted' | 'revoked' | 'expired'
+
+export interface RegistrationCampaign {
+  id: string
+  slug: string
+  name: string
+  org_id: string | null
+  org_name: string
+  org_exists: boolean
+  enabled: boolean
+  available: boolean
+  status_code: RegistrationCampaignStatus
+  status_label: string
+  status_reason: string
+  allowed_domains: string[]
+  default_domain: string
+  sku_ids: string[]
+  check_license_quota: boolean
+  usage_location: string
+  password_mode: RegistrationPasswordMode
+  force_change_password: boolean
+  display_name_mode: RegistrationDisplayNameMode
+  prefix_min_len: number
+  prefix_max_len: number
+  reserved_prefixes: string[]
+  max_registrations: number | null
+  used_count: number
+  starts_at: string | null
+  expires_at: string | null
+  turnstile_enabled: boolean
+  public_title: string
+  public_description: string
+  success_message: string
+  total_codes: number
+  active_codes: number
+  success_count: number
+  failed_count: number
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface RegistrationCampaignPayload {
+  name?: string
+  slug?: string
+  org_id?: string
+  enabled?: boolean
+  allowed_domains?: string[]
+  default_domain?: string
+  sku_ids?: string[]
+  check_license_quota?: boolean
+  usage_location?: string
+  password_mode?: RegistrationPasswordMode
+  force_change_password?: boolean
+  display_name_mode?: RegistrationDisplayNameMode
+  prefix_min_len?: number
+  prefix_max_len?: number
+  reserved_prefixes?: string[]
+  max_registrations?: number | null
+  starts_at?: string | null
+  expires_at?: string | null
+  turnstile_enabled?: boolean
+  public_title?: string
+  public_description?: string
+  success_message?: string
+}
+
+export interface RegistrationCode {
+  id: number
+  campaign_id: string
+  code: string
+  code_type: 'shared' | 'unique'
+  code_type_label: string
+  max_uses: number | null
+  used_count: number
+  is_revoked: boolean
+  status: RegistrationCodeStatus
+  status_label: string
+  expires_at: string | null
+  batch_note: string
+  used_upns: string[]
+  created_at: string | null
+  last_used_at: string | null
+}
+
+export interface RegistrationRecord {
+  id: number
+  campaign_id: string | null
+  campaign_name: string
+  code_id: number | null
+  code: string
+  org_id: string | null
+  org_name: string
+  user_principal_name: string
+  display_name: string
+  assigned_sku_ids: string[]
+  status: 'success' | 'failed'
+  status_label: string
+  message: string
+  ip_address: string
+  created_at: string | null
+}
+
+export interface PublicRegisterConfig {
+  slug: string
+  available: boolean
+  status: RegistrationCampaignStatus
+  status_message: string
+  public_title: string
+  public_description: string
+  allowed_domains: string[]
+  default_domain: string
+  password_mode: RegistrationPasswordMode
+  force_change_password: boolean
+  display_name_mode: RegistrationDisplayNameMode
+  prefix_min_len: number
+  prefix_max_len: number
+  turnstile_enabled: boolean
+  turnstile_site_key: string
+}
+
+export interface PublicAvailabilityResult {
+  available: boolean
+  upn: string
+  reason: string | null
+}
+
+export interface PublicRegisterSubmitResult {
+  user_principal_name: string
+  display_name: string
+  password: string | null
+  password_mode: RegistrationPasswordMode
+  force_change_password: boolean
+  cloud_env: 'global' | 'china'
+  login_url: string
+  success_message: string
+}

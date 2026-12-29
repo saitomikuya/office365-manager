@@ -150,6 +150,7 @@ export const AUDIT_CATEGORY_LABELS: Record<string, string> = {
   user: '用户管理',
   recycle_bin: '回收站',
   task: '批量任务',
+  self_register: '自助注册',
   sku: 'SKU 映射',
   settings: '系统设置',
 }

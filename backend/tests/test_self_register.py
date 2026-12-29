@@ -1,0 +1,478 @@
+import pytest
+
+from app.core.security import public_check_rate_limiter, public_invalid_code_rate_limiter
+from app.db.database import db_session
+from app.db.models import RegistrationRecord, SystemSetting
+from app.services import self_register_service
+from app.services.graph_client import GraphAPIError, graph_client
+
+
+def _make_campaign(auth_client, org_id, **overrides):
+    payload = {
+        "name": "测试自助注册",
+        "slug": "test-reg",
+        "org_id": org_id,
+        "enabled": True,
+        "allowed_domains": ["demo.example.com"],
+        "default_domain": "demo.example.com",
+        "sku_ids": ["sku-e3"],
+        "check_license_quota": True,
+        "password_mode": "auto_generate",
+        "force_change_password": True,
+        "display_name_mode": "optional",
+        "prefix_min_len": 3,
+        "prefix_max_len": 20,
+        "public_title": "欢迎开通 M365 账号",
+        "public_description": "请输入注册码与想要的邮箱前缀",
+        "success_message": "请及时保存密码",
+    }
+    payload.update(overrides)
+    resp = auth_client.post("/api/self-register/campaigns", json=payload)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _mock_graph_env(monkeypatch, *, active_upns=None, deleted_upns=None, sku_available=10, fail_assign_times=0, deleted_filter_400=False):
+    active_set = {u.lower() for u in (active_upns or [])}
+    deleted_set = {u.lower() for u in (deleted_upns or [])}
+    state = {"calls": [], "assign_attempts": 0}
+
+    async def fake_request(creds, method, path, params=None, json_body=None, extra_headers=None):
+        state["calls"].append((method, path, params, json_body))
+        if method == "GET" and path == "/users":
+            flt = (params or {}).get("$filter", "").lower()
+            hit = any(f"'{u}'" in flt for u in active_set)
+            return {"value": [{"id": "existing-user"}] if hit else []}
+        if method == "GET" and path == "/directory/deletedItems/microsoft.graph.user":
+            if deleted_filter_400:
+                raise GraphAPIError("Unsupported filter", status_code=400)
+            flt = (params or {}).get("$filter", "").lower()
+            hit = any(f"'{u}'" in flt for u in deleted_set)
+            return {"value": [{"id": "deleted-user"}] if hit else []}
+        if method == "GET" and path == "/organization":
+            return {"value": [{"countryLetterCode": "US"}]}
+        if method == "POST" and path == "/users":
+            upn = (json_body or {}).get("userPrincipalName", "").lower()
+            if upn in active_set:
+                raise GraphAPIError("userPrincipalName already exists", status_code=409)
+            active_set.add(upn)
+            return {"id": "new-uid-123", "userPrincipalName": upn}
+        if method == "POST" and path.endswith("/assignLicense"):
+            state["assign_attempts"] += 1
+            if state["assign_attempts"] <= fail_assign_times:
+                raise GraphAPIError("License assignment failed", status_code=400)
+            return {}
+        if method == "DELETE" and path == "/users/new-uid-123":
+            # Simulate soft delete
+            return {}
+        if method == "DELETE" and path == "/directory/deletedItems/new-uid-123":
+            return {}
+        return {}
+
+    async def fake_get_all_pages(creds, path, params=None, extra_headers=None, max_pages=50):
+        state["calls"].append(("GET_ALL", path, params, None))
+        if path == "/domains":
+            return [{"id": "demo.example.com", "isVerified": True, "isDefault": True}]
+        if path == "/subscribedSkus":
+            return [
+                {
+                    "skuId": "sku-e3",
+                    "skuPartNumber": "ENTERPRISEPACK",
+                    "capabilityStatus": "Enabled",
+                    "prepaidUnits": {"enabled": sku_available + 5, "warning": 0, "suspended": 0},
+                    "consumedUnits": 5,
+                }
+            ]
+        if path == "/directory/subscriptions":
+            return []
+        if path == "/directory/deletedItems/microsoft.graph.user":
+            return [{"id": "del-1", "userPrincipalName": u, "displayName": u} for u in deleted_set]
+        return []
+
+    monkeypatch.setattr(graph_client, "request", fake_request)
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_get_all_pages)
+    return state
+
+
+def test_campaign_crud_clone_and_codes(auth_client, create_sample_org):
+    org = create_sample_org()
+    camp = _make_campaign(auth_client, org["id"])
+    cid = camp["id"]
+
+    # Duplicate slug rejected
+    dup = auth_client.post(
+        "/api/self-register/campaigns",
+        json={
+            "name": "重复短码",
+            "slug": "test-reg",
+            "org_id": org["id"],
+            "allowed_domains": ["demo.example.com"],
+        },
+    )
+    assert dup.status_code == 400
+
+    # Clone creates disabled copy
+    cloned = auth_client.post(f"/api/self-register/campaigns/{cid}/clone")
+    assert cloned.status_code == 200
+    assert cloned.json()["enabled"] is False
+    assert cloned.json()["slug"] != camp["slug"]
+
+    # Shared code & batch generate
+    sc = auth_client.post(
+        f"/api/self-register/campaigns/{cid}/codes/shared",
+        json={"code": "TEAM2026", "max_uses": 5, "batch_note": "通用口令"},
+    )
+    assert sc.status_code == 200
+    assert sc.json()["code_type"] == "shared"
+
+    bg = auth_client.post(
+        f"/api/self-register/campaigns/{cid}/codes/batch",
+        json={"count": 5, "prefix": "VIP-", "code_length": 8, "max_uses": 1, "batch_note": "首批"},
+    )
+    assert bg.status_code == 200
+    assert bg.json()["created"] == 5
+    assert all(c.startswith("VIP-") for c in bg.json()["codes"])
+
+    # List & revoke & export
+    listed = auth_client.get(f"/api/self-register/campaigns/{cid}/codes")
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 6
+    target_id = listed.json()["items"][0]["id"]
+
+    rev = auth_client.post(
+        f"/api/self-register/campaigns/{cid}/codes/revoke",
+        json={"code_ids": [target_id], "revoked": True},
+    )
+    assert rev.status_code == 200
+    assert rev.json()["updated"] == 1
+
+    exp_csv = auth_client.get(f"/api/self-register/campaigns/{cid}/codes/export?format=csv")
+    assert exp_csv.status_code == 200
+    assert "text/csv" in exp_csv.headers["content-type"]
+    assert "TEAM2026" in exp_csv.text
+
+    exp_txt = auth_client.get(f"/api/self-register/campaigns/{cid}/codes/export?format=txt")
+    assert exp_txt.status_code == 200
+    assert "TEAM2026" in exp_txt.text
+
+
+def test_public_info_hides_sensitive_fields_and_checks_status(auth_client, create_sample_org):
+    org = create_sample_org(name="Secret Org Name")
+    camp = _make_campaign(auth_client, org["id"], slug="pub-check")
+
+    pub = auth_client.get("/api/public/register/pub-check")
+    assert pub.status_code == 200
+    data = pub.json()
+    assert data["available"] is True
+    assert "org_id" not in data
+    assert "org_name" not in data
+    assert "sku_ids" not in data
+    assert "Secret Org Name" not in pub.text
+
+    # Disable campaign
+    upd = auth_client.put(f"/api/self-register/campaigns/{camp['id']}", json={"enabled": False})
+    assert upd.status_code == 200
+    pub2 = auth_client.get("/api/public/register/pub-check")
+    assert pub2.status_code == 200
+    assert pub2.json()["available"] is False
+    assert pub2.json()["status"] == "disabled"
+
+
+def test_availability_anti_enumeration_rules_and_conflicts(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()
+    camp = _make_campaign(auth_client, org["id"], slug="chk-slug")
+    auth_client.post(
+        f"/api/self-register/campaigns/{camp['id']}/codes/shared",
+        json={"code": "VALIDCODE", "max_uses": 10},
+    )
+    state = _mock_graph_env(
+        monkeypatch,
+        active_upns=["taken@demo.example.com"],
+        deleted_upns=["ghost@demo.example.com"],
+        deleted_filter_400=True,
+    )
+
+    # Invalid code must NOT hit Graph
+    bad = auth_client.post(
+        "/api/public/register/chk-slug/check-availability",
+        json={"code": "WRONGCODE", "prefix": "alice", "domain": "demo.example.com"},
+    )
+    assert bad.status_code == 400
+    assert not state["calls"]
+
+    # Reserved word blocked locally without hitting Graph
+    resv = auth_client.post(
+        "/api/public/register/chk-slug/check-availability",
+        json={"code": "VALIDCODE", "prefix": "admin", "domain": "demo.example.com"},
+    )
+    assert resv.status_code == 200
+    assert resv.json()["available"] is False
+    assert "保留词" in resv.json()["reason"]
+    assert not state["calls"]
+
+    # Active user conflict
+    taken = auth_client.post(
+        "/api/public/register/chk-slug/check-availability",
+        json={"code": "VALIDCODE", "prefix": "taken", "domain": "demo.example.com"},
+    )
+    assert taken.status_code == 200
+    assert taken.json()["available"] is False
+
+    # Deleted recycle-bin conflict (using fallback when $filter returns 400)
+    ghost = auth_client.post(
+        "/api/public/register/chk-slug/check-availability",
+        json={"code": "VALIDCODE", "prefix": "ghost", "domain": "demo.example.com"},
+    )
+    assert ghost.status_code == 200
+    assert ghost.json()["available"] is False
+    assert "回收站" in ghost.json()["reason"]
+
+    # Available
+    ok = auth_client.post(
+        "/api/public/register/chk-slug/check-availability",
+        json={"code": "VALIDCODE", "prefix": "alice", "domain": "demo.example.com"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["available"] is True
+    assert ok.json()["upn"] == "alice@demo.example.com"
+
+
+def test_submit_auto_password_and_user_defined_password(auth_client, create_sample_org, monkeypatch):
+    org_global = create_sample_org(name="Global Org", cloud_env="global")
+    camp1 = _make_campaign(auth_client, org_global["id"], slug="auto-pw", password_mode="auto_generate")
+    auth_client.post(
+        f"/api/self-register/campaigns/{camp1['id']}/codes/shared",
+        json={"code": "AUTOCODE", "max_uses": 1},
+    )
+    _mock_graph_env(monkeypatch, sku_available=5)
+
+    r1 = auth_client.post(
+        "/api/public/register/auto-pw/submit",
+        json={"code": "autocode", "prefix": "bob", "domain": "demo.example.com"},
+    )
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()
+    assert d1["user_principal_name"] == "bob@demo.example.com"
+    assert d1["password"] and len(d1["password"]) >= 12
+    assert d1["login_url"] == "https://portal.office.com"
+
+    # Exhausted single-use code rejected
+    r1_dup = auth_client.post(
+        "/api/public/register/auto-pw/submit",
+        json={"code": "autocode", "prefix": "bob2", "domain": "demo.example.com"},
+    )
+    assert r1_dup.status_code == 400
+
+    # Ensure password is never stored in records or CSV export
+    recs = auth_client.get("/api/self-register/records").json()
+    assert recs["total"] == 1
+    assert d1["password"] not in str(recs)
+    exp = auth_client.get("/api/self-register/records/export")
+    assert exp.status_code == 200
+    assert d1["password"] not in exp.text
+    assert "bob@demo.example.com" in exp.text
+
+    # China cloud + user-defined password + required display name
+    org_cn = create_sample_org(name="China Org", cloud_env="china")
+    camp2 = _make_campaign(
+        auth_client,
+        org_cn["id"],
+        slug="cn-custom",
+        password_mode="user_defined",
+        display_name_mode="required",
+    )
+    auth_client.post(
+        f"/api/self-register/campaigns/{camp2['id']}/codes/shared",
+        json={"code": "CNCODE", "max_uses": 5},
+    )
+    # Weak password rejected
+    weak = auth_client.post(
+        "/api/public/register/cn-custom/submit",
+        json={
+            "code": "CNCODE",
+            "prefix": "chen",
+            "domain": "demo.example.com",
+            "display_name": "陈同学",
+            "password": "weak",
+        },
+    )
+    assert weak.status_code == 400
+
+    # Missing display name rejected
+    no_name = auth_client.post(
+        "/api/public/register/cn-custom/submit",
+        json={
+            "code": "CNCODE",
+            "prefix": "chen",
+            "domain": "demo.example.com",
+            "password": "Strong!Password99",
+        },
+    )
+    assert no_name.status_code == 400
+
+    ok_cn = auth_client.post(
+        "/api/public/register/cn-custom/submit",
+        json={
+            "code": "CNCODE",
+            "prefix": "chen",
+            "domain": "demo.example.com",
+            "display_name": "陈同学",
+            "password": "Strong!Password99",
+        },
+    )
+    assert ok_cn.status_code == 200, ok_cn.text
+    assert ok_cn.json()["password"] is None
+    assert ok_cn.json()["login_url"] == "https://portal.partner.microsoftonline.cn"
+
+
+def test_license_quota_precheck_blocks_without_consuming_code(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()
+    camp = _make_campaign(auth_client, org["id"], slug="no-quota")
+    auth_client.post(
+        f"/api/self-register/campaigns/{camp['id']}/codes/shared",
+        json={"code": "QUOTACODE", "max_uses": 1},
+    )
+    state = _mock_graph_env(monkeypatch, sku_available=0)
+
+    resp = auth_client.post(
+        "/api/public/register/no-quota/submit",
+        json={"code": "QUOTACODE", "prefix": "frank", "domain": "demo.example.com"},
+    )
+    assert resp.status_code == 409
+    assert "余量不足" in resp.json()["detail"]
+    # User must NOT be created
+    assert not any(m == "POST" and p == "/users" for m, p, _, _ in state["calls"])
+    # Code must NOT be consumed
+    codes = auth_client.get(f"/api/self-register/campaigns/{camp['id']}/codes").json()["items"]
+    assert codes[0]["used_count"] == 0
+
+
+def test_license_failure_deletes_user_rolls_back_code_and_allows_retry(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()
+    camp = _make_campaign(auth_client, org["id"], slug="rollback-test")
+    auth_client.post(
+        f"/api/self-register/campaigns/{camp['id']}/codes/shared",
+        json={"code": "ONECODE", "max_uses": 1},
+    )
+    # Fail on first assignLicense call (400 is non-retryable in assign_licenses_with_retry), succeed on retry
+    state = _mock_graph_env(monkeypatch, sku_available=10, fail_assign_times=1)
+
+    fail_resp = auth_client.post(
+        "/api/public/register/rollback-test/submit",
+        json={"code": "ONECODE", "prefix": "retryme", "domain": "demo.example.com"},
+    )
+    assert fail_resp.status_code == 503
+    assert "已自动撤销" in fail_resp.json()["detail"]
+    assert "重新尝试" in fail_resp.json()["detail"]
+
+    # Must have called soft DELETE and permanent DELETE on recycle bin
+    assert ("DELETE", "/users/new-uid-123", None, None) in state["calls"]
+    assert ("DELETE", "/directory/deletedItems/new-uid-123", None, None) in state["calls"]
+
+    # Both code and campaign used_count must be rolled back to 0
+    codes = auth_client.get(f"/api/self-register/campaigns/{camp['id']}/codes").json()["items"]
+    assert codes[0]["used_count"] == 0
+    c_detail = auth_client.get(f"/api/self-register/campaigns/{camp['id']}").json()
+    assert c_detail["used_count"] == 0
+
+    # Retrying with the exact same code must now succeed
+    ok_resp = auth_client.post(
+        "/api/public/register/rollback-test/submit",
+        json={"code": "ONECODE", "prefix": "retryme2", "domain": "demo.example.com"},
+    )
+    assert ok_resp.status_code == 200, ok_resp.text
+    codes_after = auth_client.get(f"/api/self-register/campaigns/{camp['id']}/codes").json()["items"]
+    assert codes_after[0]["used_count"] == 1
+
+    # Verify audit logs recorded both failure and success
+    audit = auth_client.get("/api/audit-logs?category=self_register").json()
+    actions = [item["action"] for item in audit["items"]]
+    assert "用户自助注册失败" in actions
+    assert "用户自助注册成功" in actions
+
+
+def test_turnstile_settings_and_verification(auth_client, create_sample_org, monkeypatch):
+    # Initially unconfigured
+    cfg = auth_client.get("/api/settings/turnstile").json()
+    assert cfg["site_key"] == ""
+    assert cfg["secret_configured"] is False
+
+    # Save encrypted secret
+    saved = auth_client.put(
+        "/api/settings/turnstile",
+        json={"site_key": "site-123", "secret_key": "super-turnstile-secret"},
+    )
+    assert saved.status_code == 200
+    assert saved.json() == {"site_key": "site-123", "secret_configured": True}
+
+    # Regular /api/settings must NOT leak turnstile secret
+    sys_s = auth_client.get("/api/settings").json()
+    assert "turnstile_secret_key_enc" not in sys_s
+    assert "super-turnstile-secret" not in str(sys_s)
+
+    org = create_sample_org()
+    camp = _make_campaign(auth_client, org["id"], slug="ts-test", turnstile_enabled=True)
+    auth_client.post(
+        f"/api/self-register/campaigns/{camp['id']}/codes/shared",
+        json={"code": "TSCODE", "max_uses": 5},
+    )
+    _mock_graph_env(monkeypatch, sku_available=5)
+
+    # Missing token rejected
+    miss = auth_client.post(
+        "/api/public/register/ts-test/submit",
+        json={"code": "TSCODE", "prefix": "tsuser", "domain": "demo.example.com"},
+    )
+    assert miss.status_code == 400
+    assert "人机验证" in miss.json()["detail"]
+
+    # Mock Turnstile verifier
+    async def fake_verify(token, ip, secret):
+        return token == "good-token" and secret == "super-turnstile-secret"
+
+    monkeypatch.setattr(self_register_service, "verify_turnstile_token", fake_verify)
+
+    bad = auth_client.post(
+        "/api/public/register/ts-test/submit",
+        json={"code": "TSCODE", "prefix": "tsuser", "domain": "demo.example.com", "turnstile_token": "bad"},
+    )
+    assert bad.status_code == 400
+
+    ok = auth_client.post(
+        "/api/public/register/ts-test/submit",
+        json={"code": "TSCODE", "prefix": "tsuser", "domain": "demo.example.com", "turnstile_token": "good-token"},
+    )
+    assert ok.status_code == 200, ok.text
+
+
+def test_public_rate_limiter_and_delete_campaign_preserves_records(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()
+    camp = _make_campaign(auth_client, org["id"], slug="rl-test")
+    auth_client.post(
+        f"/api/self-register/campaigns/{camp['id']}/codes/shared",
+        json={"code": "RLCODE", "max_uses": 5},
+    )
+    _mock_graph_env(monkeypatch, sku_available=5)
+
+    ok = auth_client.post(
+        "/api/public/register/rl-test/submit",
+        json={"code": "RLCODE", "prefix": "kept", "domain": "demo.example.com"},
+    )
+    assert ok.status_code == 200
+
+    # Delete campaign preserves registration record snapshot
+    d = auth_client.delete(f"/api/self-register/campaigns/{camp['id']}")
+    assert d.status_code == 200
+    recs = auth_client.get("/api/self-register/records").json()
+    assert recs["total"] == 1
+    assert recs["items"][0]["campaign_name"] == "测试自助注册"
+
+    # Rate limit triggers 429
+    for _ in range(public_invalid_code_rate_limiter.max_attempts):
+        public_invalid_code_rate_limiter.record_failure("testclient")
+    limited = auth_client.post(
+        "/api/public/register/nonexistent/check-availability",
+        json={"code": "X", "prefix": "abc", "domain": "demo.example.com"},
+    )
+    assert limited.status_code == 429
+    public_check_rate_limiter._failures.clear()

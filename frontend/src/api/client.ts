@@ -13,11 +13,19 @@ import type {
   OrgMeta,
   OrgPermissionCheckResult,
   PaginatedResponse,
+  PublicAvailabilityResult,
+  PublicRegisterConfig,
+  PublicRegisterSubmitResult,
+  RegistrationCampaign,
+  RegistrationCampaignPayload,
+  RegistrationCode,
+  RegistrationRecord,
   RoleSummary,
   SkuInfo,
   SkuMappingItem,
   TenantSummary,
   TestCredentialsResult,
+  TurnstileSettings,
   UserDetail,
   UserRow,
 } from './types'
@@ -74,7 +82,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     trackInflight(-1)
   }
 
-  if (resp.status === 401 && !path.includes('/api/auth/login')) {
+  if (resp.status === 401 && !path.includes('/api/auth/login') && !path.startsWith('/api/public/')) {
     onUnauthorized?.()
     throw new ApiError(401, '未登录或会话已过期，请重新登录')
   }
@@ -392,6 +400,111 @@ export const api = {
   getSettings: () => request<Record<string, string>>('/api/settings'),
   updateSettings: (settings: Record<string, string>) =>
     request<Record<string, string>>('/api/settings', { method: 'PUT', body: JSON.stringify({ settings }) }),
+  getTurnstileSettings: () => request<TurnstileSettings>('/api/settings/turnstile'),
+  updateTurnstileSettings: (body: { site_key: string; secret_key?: string; clear_secret?: boolean }) =>
+    request<TurnstileSettings>('/api/settings/turnstile', { method: 'PUT', body: JSON.stringify(body) }),
+  selfRegister: {
+    listCampaigns: (signal?: AbortSignal) =>
+      request<RegistrationCampaign[]>('/api/self-register/campaigns', { signal }),
+    createCampaign: (body: RegistrationCampaignPayload) =>
+      request<RegistrationCampaign>('/api/self-register/campaigns', { method: 'POST', body: JSON.stringify(body) }),
+    updateCampaign: (campaignId: string, body: RegistrationCampaignPayload) =>
+      request<RegistrationCampaign>(`/api/self-register/campaigns/${campaignId}`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    cloneCampaign: (campaignId: string) =>
+      request<RegistrationCampaign>(`/api/self-register/campaigns/${campaignId}/clone`, { method: 'POST' }),
+    deleteCampaign: (campaignId: string) =>
+      request<{ ok: boolean }>(`/api/self-register/campaigns/${campaignId}`, { method: 'DELETE' }),
+    listCodes: (
+      campaignId: string,
+      params: { status?: string; code_type?: string; search?: string; page?: number; page_size?: number },
+      signal?: AbortSignal,
+    ) => {
+      const qs = new URLSearchParams()
+      if (params.status) qs.set('status', params.status)
+      if (params.code_type) qs.set('code_type', params.code_type)
+      if (params.search) qs.set('search', params.search)
+      qs.set('page', String(params.page || 1))
+      qs.set('page_size', String(params.page_size || 50))
+      return request<PaginatedResponse<RegistrationCode>>(
+        `/api/self-register/campaigns/${campaignId}/codes?${qs.toString()}`,
+        { signal },
+      )
+    },
+    createSharedCode: (
+      campaignId: string,
+      body: { code: string; max_uses?: number | null; expires_at?: string | null; batch_note?: string },
+    ) =>
+      request<RegistrationCode>(`/api/self-register/campaigns/${campaignId}/codes/shared`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    batchGenerateCodes: (
+      campaignId: string,
+      body: {
+        count: number
+        prefix?: string
+        code_length?: number
+        max_uses?: number
+        expires_at?: string | null
+        batch_note?: string
+      },
+    ) =>
+      request<{ created: number; codes: string[] }>(`/api/self-register/campaigns/${campaignId}/codes/batch`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    revokeCodes: (campaignId: string, code_ids: number[], revoked = true) =>
+      request<{ ok: boolean; updated: number }>(`/api/self-register/campaigns/${campaignId}/codes/revoke`, {
+        method: 'POST',
+        body: JSON.stringify({ code_ids, revoked }),
+      }),
+    deleteCodes: (campaignId: string, code_ids: number[]) =>
+      request<{ ok: boolean; deleted: number }>(`/api/self-register/campaigns/${campaignId}/codes/delete`, {
+        method: 'POST',
+        body: JSON.stringify({ code_ids }),
+      }),
+    listRecords: (
+      params: { campaign_id?: string; status?: string; search?: string; page?: number; page_size?: number },
+      signal?: AbortSignal,
+    ) => {
+      const qs = new URLSearchParams()
+      if (params.campaign_id) qs.set('campaign_id', params.campaign_id)
+      if (params.status) qs.set('status', params.status)
+      if (params.search) qs.set('search', params.search)
+      qs.set('page', String(params.page || 1))
+      qs.set('page_size', String(params.page_size || 50))
+      return request<PaginatedResponse<RegistrationRecord>>(`/api/self-register/records?${qs.toString()}`, {
+        signal,
+      })
+    },
+  },
+  publicRegister: {
+    getConfig: (slug: string, signal?: AbortSignal) =>
+      request<PublicRegisterConfig>(`/api/public/register/${encodeURIComponent(slug)}`, { signal }),
+    checkAvailability: (slug: string, body: { code: string; prefix: string; domain: string }) =>
+      request<PublicAvailabilityResult>(
+        `/api/public/register/${encodeURIComponent(slug)}/check-availability`,
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
+    submit: (
+      slug: string,
+      body: {
+        code: string
+        prefix: string
+        domain: string
+        display_name?: string
+        password?: string
+        turnstile_token?: string
+      },
+    ) =>
+      request<PublicRegisterSubmitResult>(`/api/public/register/${encodeURIComponent(slug)}/submit`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+  },
   listSkuMappings: (
     params: { search?: string; custom_only?: boolean; page?: number; page_size?: number },
     signal?: AbortSignal,

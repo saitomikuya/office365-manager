@@ -12,6 +12,7 @@ import {
   PanelLeft,
   Search,
   Settings2,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react'
@@ -28,6 +29,7 @@ const MAIN_NAV = [
   { to: '/dashboard', name: '工作台', icon: LayoutGrid },
   { to: '/users', name: '用户管理', icon: Users },
   { to: '/tasks', name: '批量任务', icon: ListChecks },
+  { to: '/self-register', name: '自助注册', icon: UserPlus },
   { to: '/orgs', name: '组织管理', icon: Building2 },
 ]
 
@@ -219,6 +221,8 @@ export function Layout() {
         )
       } else if (to === '/tasks') {
         prefetchQuery('tasks:1::::', (sig) => api.listTasks({ page: 1 }, sig), 30_000)
+      } else if (to === '/self-register') {
+        prefetchQuery('sr:campaigns', (sig) => api.selfRegister.listCampaigns(sig), 30_000)
       } else if (to === '/settings') {
         prefetchQuery('settings', () => api.getSettings(), 300_000)
       }

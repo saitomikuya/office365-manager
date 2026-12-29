@@ -7,7 +7,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import auth, dashboard, orgs, settings as settings_api, tasks, users
+from app.api import auth, dashboard, orgs, self_register, settings as settings_api, tasks, users
 from app.config import settings
 from app.db.init_db import init_db
 from app.services.graph_client import graph_client
@@ -58,6 +58,7 @@ app.include_router(dashboard.router)
 app.include_router(orgs.router)
 app.include_router(users.router)
 app.include_router(tasks.router)
+app.include_router(self_register.router)
 app.include_router(settings_api.router)
 
 

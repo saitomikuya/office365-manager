@@ -121,10 +121,17 @@ def request_token(request: Request) -> str:
 class LoginRateLimiter:
     """Simple in-memory sliding-window rate limiter against brute-force logins."""
 
-    def __init__(self, max_attempts: int = 10, window_seconds: int = 300, max_keys: int = 10000) -> None:
+    def __init__(
+        self,
+        max_attempts: int = 10,
+        window_seconds: int = 300,
+        max_keys: int = 10000,
+        error_detail: str = "登录失败次数过多，请稍后再试",
+    ) -> None:
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
         self.max_keys = max_keys
+        self.error_detail = error_detail
         self._failures: Dict[str, Deque[float]] = defaultdict(deque)
 
     def _cleanup_stale(self, now: float) -> None:
@@ -153,7 +160,7 @@ class LoginRateLimiter:
         if len(q) >= self.max_attempts:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="登录失败次数过多，请稍后再试",
+                detail=self.error_detail,
             )
 
     def record_failure(self, key: str) -> None:
@@ -182,6 +189,21 @@ def build_content_disposition(filename: str) -> str:
 
 
 login_rate_limiter = LoginRateLimiter()
+public_check_rate_limiter = LoginRateLimiter(
+    max_attempts=20,
+    window_seconds=60,
+    error_detail="查重请求过于频繁，请稍后再试",
+)
+public_invalid_code_rate_limiter = LoginRateLimiter(
+    max_attempts=10,
+    window_seconds=900,
+    error_detail="注册码尝试失败次数过多，请 15 分钟后再试",
+)
+public_submit_rate_limiter = LoginRateLimiter(
+    max_attempts=10,
+    window_seconds=3600,
+    error_detail="提交注册过于频繁，请稍后再试",
+)
 
 
 def get_current_admin(request: Request) -> str:

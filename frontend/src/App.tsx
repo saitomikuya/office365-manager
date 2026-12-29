@@ -9,6 +9,8 @@ import {
   DashboardPage,
   LoginPage,
   OrganizationsPage,
+  PublicRegisterPage,
+  SelfRegisterPage,
   SettingsPage,
   TaskDetailPage,
   TasksPage,
@@ -85,6 +87,14 @@ export function App() {
                   }
                 />
                 <Route
+                  path="/r/:slug"
+                  element={
+                    <ErrorBoundary>
+                      <PublicRegisterPage />
+                    </ErrorBoundary>
+                  }
+                />
+                <Route
                   element={
                     <ProtectedRoute>
                       <Layout />
@@ -121,6 +131,14 @@ export function App() {
                     element={
                       <RouteView>
                         <TaskDetailPage />
+                      </RouteView>
+                    }
+                  />
+                  <Route
+                    path="/self-register"
+                    element={
+                      <RouteView>
+                        <SelfRegisterPage />
                       </RouteView>
                     }
                   />

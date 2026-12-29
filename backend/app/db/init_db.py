@@ -36,6 +36,12 @@ def init_db() -> None:
                 "ON batch_task_items (task_id, status, processed_at)"
             )
         )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_reg_codes_campaign_code_norm "
+                "ON registration_codes (campaign_id, code_norm)"
+            )
+        )
 
     with database.db_session() as db:
         # Ensure master key is initialized

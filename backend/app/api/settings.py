@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.security import build_content_disposition, get_client_ip, get_current_admin
+from app.core.security import build_content_disposition, cipher, get_client_ip, get_current_admin
 from app.db.database import get_db
 from app.db.models import SystemSetting, to_utc_iso, utcnow
 from app.services.cache import org_cache
@@ -36,10 +36,85 @@ class SkuUpsertRequest(BaseModel):
     product_name: str
 
 
+def _public_settings_dict(db: Session) -> Dict[str, str]:
+    rows = db.scalars(select(SystemSetting)).all()
+    return {
+        r.key: r.value
+        for r in rows
+        if not r.key.endswith("_enc") and not r.key.startswith("turnstile_")
+    }
+
+
 @router.get("/settings")
 def get_settings(admin: str = Depends(get_current_admin), db: Session = Depends(get_db)) -> Dict[str, str]:
-    rows = db.scalars(select(SystemSetting)).all()
-    return {r.key: r.value for r in rows}
+    return _public_settings_dict(db)
+
+
+class TurnstileSettingsRequest(BaseModel):
+    site_key: str = ""
+    secret_key: Optional[str] = None
+    clear_secret: bool = False
+
+
+@router.get("/settings/turnstile")
+def get_turnstile_settings(
+    admin: str = Depends(get_current_admin), db: Session = Depends(get_db)
+) -> Dict[str, Any]:
+    site_row = db.get(SystemSetting, "turnstile_site_key")
+    sec_row = db.get(SystemSetting, "turnstile_secret_key_enc")
+    return {
+        "site_key": (site_row.value if site_row else "").strip(),
+        "secret_configured": bool(sec_row and (sec_row.value or "").strip()),
+    }
+
+
+@router.put("/settings/turnstile")
+def put_turnstile_settings(
+    payload: TurnstileSettingsRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    now = utcnow()
+    site_key = (payload.site_key or "").strip()
+    site_row = db.get(SystemSetting, "turnstile_site_key")
+    if site_row:
+        site_row.value = site_key
+        site_row.updated_at = now
+    else:
+        db.add(SystemSetting(key="turnstile_site_key", value=site_key, updated_at=now))
+
+    action_detail = f"site_key={'已设置' if site_key else '未设置'}"
+    if payload.clear_secret:
+        sec_row = db.get(SystemSetting, "turnstile_secret_key_enc")
+        if sec_row:
+            sec_row.value = ""
+            sec_row.updated_at = now
+        action_detail += ", secret_key=已清除"
+    elif payload.secret_key is not None and payload.secret_key.strip():
+        enc = cipher.encrypt(payload.secret_key.strip())
+        sec_row = db.get(SystemSetting, "turnstile_secret_key_enc")
+        if sec_row:
+            sec_row.value = enc
+            sec_row.updated_at = now
+        else:
+            db.add(SystemSetting(key="turnstile_secret_key_enc", value=enc, updated_at=now))
+        action_detail += ", secret_key=已更新"
+
+    db.commit()
+    record_audit(
+        "settings",
+        "更新 Cloudflare Turnstile 配置",
+        actor=admin,
+        detail=action_detail,
+        ip_address=get_client_ip(request),
+        db=db,
+    )
+    sec_row = db.get(SystemSetting, "turnstile_secret_key_enc")
+    return {
+        "site_key": site_key,
+        "secret_configured": bool(sec_row and (sec_row.value or "").strip()),
+    }
 
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -129,8 +204,7 @@ def put_settings(
         ip_address=get_client_ip(request),
         db=db,
     )
-    rows = db.scalars(select(SystemSetting)).all()
-    return {r.key: r.value for r in rows}
+    return _public_settings_dict(db)
 
 
 # ---------------------------------------------------------------------------

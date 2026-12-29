@@ -11,7 +11,12 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.config import settings
-from app.core.security import login_rate_limiter
+from app.core.security import (
+    login_rate_limiter,
+    public_check_rate_limiter,
+    public_invalid_code_rate_limiter,
+    public_submit_rate_limiter,
+)
 from app.db.init_db import init_db
 from app.main import app
 from app.services.cache import org_cache
@@ -30,6 +35,9 @@ def temp_env(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("ENCRYPTION_KEY", raising=False)
     monkeypatch.delenv("SECRET_KEY", raising=False)
     login_rate_limiter._failures.clear()
+    public_check_rate_limiter._failures.clear()
+    public_invalid_code_rate_limiter._failures.clear()
+    public_submit_rate_limiter._failures.clear()
     graph_client._token_cache.clear()
     graph_client._token_locks.clear()
     org_cache.clear()
