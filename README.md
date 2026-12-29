@@ -1,8 +1,18 @@
 # Office365 Manager
 
-现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.4`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
+现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.6.5`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
 
 > 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
+
+## 2.6.5 更新
+
+- **修复规则建号随机人名样例重复**：`TaskWizard` 预览样例现在会展示 3 个不同的随机人名 / 随机字母数字与离散数字后缀，并提供「换一批」按钮随时刷新样例。
+- **Graph API 频次削减与防风控保护**：
+  - `GraphClient` 新增租户级共享 `429` 冷却期与软并发闸门（每租户最多 16 并发），任一子请求触发限流时同租户其余并发请求自动退避等待，避免叠加风控；
+  - 快捷批量分配/回收许可升级为乐观优先的 `POST /$batch`（仅对缺少 `usageLocation` 的账号批量 `PATCH` 后重试），50 人许可操作从 ~100 次 HTTP 请求降至 ~3–5 次；
+  - 缓存 `get_tenant_country_code`（1 小时），`_get_sku_id_to_product_name` 直接复用 `{org_id}:skus` 缓存，上调角色/域名/SKU/概况缓存 TTL；
+  - `test_organization` 与 `check_organization_permissions` 在组织本身正常时不再清空已有热缓存。
+- **前端悬停防抖与无效刷新裁剪**：悬停预取增加 280ms 防抖并取消划过时的投机 `/users` 拉取；优化批量操作后的静默缓存标记与自动收敛节奏（`6s / 16s / 32s`），消除 0ms 无效重复请求；`revoke_sessions` 不再刷新列表/概况；回收站角标预加载延迟至 2.5s（5 分钟缓存）。
 
 ## 2.6.4 更新
 
@@ -73,7 +83,7 @@ docker compose up -d
 ```
 
 默认镜像地址：
-- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.4`、`:2.6` 标签）
+- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.6.5`、`:2.6` 标签）
 - Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
 
 默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：

@@ -46,7 +46,7 @@ function TenantUsers() {
   const { data: meta, error: metaError, loading: metaLoading, refetch: refetchMeta } = useQuery<OrgMeta>(
     activeOrgId ? `meta:${activeOrgId}` : null,
     (_, refresh) => api.getOrgMeta(activeOrgId, refresh),
-    { staleTime: 120_000, keepPrevious: false },
+    { staleTime: 300_000, keepPrevious: false },
   )
 
   // Delay recycle bin count fetch so active users & meta load without Graph contention
@@ -57,14 +57,14 @@ function TenantUsers() {
     }
     setRecycleEnabled(false)
     if (!activeOrgId) return
-    const timer = window.setTimeout(() => setRecycleEnabled(true), 1500)
+    const timer = window.setTimeout(() => setRecycleEnabled(true), 2500)
     return () => window.clearTimeout(timer)
   }, [activeOrgId, activeTab])
 
   const { data: deletedList } = useQuery<DeletedUser[]>(
     activeOrgId && (activeTab === 'deleted' || recycleEnabled) ? `recycle:${activeOrgId}` : null,
     (signal, refresh) => api.listDeletedUsers(activeOrgId, signal, refresh),
-    { staleTime: 60_000, keepPrevious: false },
+    { staleTime: 300_000, keepPrevious: false },
   )
   const optimistic = useOrgOptimistic(activeOrgId)
   const adjustedDeletedCount = deletedList

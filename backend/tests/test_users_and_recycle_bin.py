@@ -285,4 +285,65 @@ def test_invalidate_org_user_cache_preserves_static_meta():
     assert org_cache.get(f"{oid}:summary") is None
 
 
+def test_quick_batch_licenses_use_graph_batch_and_handle_missing_location(auth_client, create_sample_org, monkeypatch):
+    from app.services import user_service
+
+    monkeypatch.setattr(user_service, "_LICENSE_RETRY_DELAYS", (0.0, 0.0))
+    org = create_sample_org()
+    batch_calls = []
+    req_calls = []
+
+    async def fake_batch(creds, specs, chunk_size=20, max_concurrency=3, retry_404_attempts=0):
+        batch_calls.append([(s["method"], s["url"], s.get("body")) for s in specs])
+        if specs[0]["url"].endswith("/assignLicense"):
+            out = {}
+            for s in specs:
+                if s["url"].startswith("/users/u-noloc/"):
+                    out[str(s["id"])] = (
+                        400,
+                        {"error": {"code": "Request_BadRequest", "message": "User without a usage location"}},
+                    )
+                else:
+                    out[str(s["id"])] = (200, {})
+            return out
+        # PATCH usageLocation batch
+        return {str(s["id"]): (204, {}) for s in specs}
+
+    async def fake_request(creds, method, endpoint, params=None, json_body=None, **kwargs):
+        req_calls.append((method, endpoint))
+        if method == "GET" and endpoint == "/organization":
+            return {"value": [{"countryLetterCode": "CN"}]}
+        if method == "POST" and endpoint == "/users/u-noloc/assignLicense":
+            return {}
+        return {}
+
+    monkeypatch.setattr(graph_client, "batch_request", fake_batch)
+    monkeypatch.setattr(graph_client, "request", fake_request)
+
+    # remove_licenses uses single /$batch call
+    r_rem = auth_client.post(
+        f"/api/orgs/{org['id']}/users/quick-batch",
+        json={"user_ids": ["u1", "u2"], "action": "remove_licenses", "sku_ids": ["sku-e3"]},
+    )
+    assert r_rem.status_code == 200
+    assert r_rem.json()["success"] == 2 and r_rem.json()["fail"] == 0
+    assert len(batch_calls) == 1
+    assert len(batch_calls[0]) == 2
+    assert batch_calls[0][0][2]["removeLicenses"] == ["sku-e3"]
+
+    # assign_licenses: optimistic /$batch -> batch PATCH only u-noloc -> retry assignLicense for u-noloc
+    batch_calls.clear()
+    req_calls.clear()
+    r_add = auth_client.post(
+        f"/api/orgs/{org['id']}/users/quick-batch",
+        json={"user_ids": ["u1", "u-noloc"], "action": "assign_licenses", "sku_ids": ["sku-e3"]},
+    )
+    assert r_add.status_code == 200
+    assert r_add.json()["success"] == 2 and r_add.json()["fail"] == 0
+    assert len(batch_calls) == 2
+    assert batch_calls[1] == [("PATCH", "/users/u-noloc", {"usageLocation": "CN"})]
+    assert ("POST", "/users/u-noloc/assignLicense") in req_calls
+    assert ("GET", "/users/u1") not in req_calls
+
+
 

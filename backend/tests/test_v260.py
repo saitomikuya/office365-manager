@@ -5,7 +5,7 @@ from app.services.graph_client import graph_client
 def test_health_version_is_260(client):
     r = client.get("/api/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "version": "2.6.4"}
+    assert r.json() == {"status": "ok", "version": "2.6.5"}
 
 
 def test_builtin_sku_protection_and_reset(auth_client):
@@ -105,3 +105,49 @@ def test_summary_warms_meta_cache(auth_client, create_sample_org, monkeypatch):
     assert len(data["roles"]) == 1
     # Zero additional Graph API calls!
     assert len(calls) == calls_after_summary
+
+
+def test_country_code_sku_names_cache_and_ok_probe_preserves_cache(auth_client, create_sample_org, monkeypatch):
+    import asyncio
+    from app.services import user_service
+    from app.services.cache import org_cache
+    from app.services.graph_client import GraphCredentials
+
+    org = create_sample_org()
+    creds = GraphCredentials(org["id"], "global", "t", "c", "s")
+    org_calls = []
+
+    async def fake_request(c, method, endpoint, params=None, **kwargs):
+        org_calls.append((method, endpoint))
+        if endpoint == "/organization":
+            return {"value": [{"countryLetterCode": "hk"}]}
+        return {"value": []}
+
+    async def fake_pages(c, endpoint, params=None, **kwargs):
+        org_calls.append(("PAGES", endpoint))
+        return []
+
+    monkeypatch.setattr(graph_client, "request", fake_request)
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_pages)
+
+    # get_tenant_country_code caches valid 2-letter code
+    cc1 = asyncio.run(user_service.get_tenant_country_code(creds))
+    cc2 = asyncio.run(user_service.get_tenant_country_code(creds))
+    assert cc1 == "HK" and cc2 == "HK"
+    assert org_calls.count(("GET", "/organization")) == 1
+
+    # _get_sku_id_to_product_name reuses cached {org_id}:skus with 0 Graph calls
+    org_cache.set(f"{org['id']}:skus", [{"sku_id": "sku-e3", "product_name": "Office 365 E3"}], 300)
+    org_cache.invalidate_prefix(f"{org['id']}:sku_names")
+    org_calls.clear()
+    names = asyncio.run(user_service._get_sku_id_to_product_name(creds))
+    assert names == {"sku-e3": "Office 365 E3"}
+    assert org_calls == []
+
+    # First probe transitions untested -> ok; subsequent probe on ok org preserves warm cache
+    t1 = auth_client.post(f"/api/orgs/{org['id']}/test")
+    assert t1.status_code == 200 and t1.json()["api_status"] == "ok"
+    org_cache.set(f"{org['id']}:domains", {"domains": [{"id": "keep.example", "is_verified": True}]}, 600)
+    t2 = auth_client.post(f"/api/orgs/{org['id']}/test")
+    assert t2.status_code == 200 and t2.json()["api_status"] == "ok"
+    assert org_cache.get(f"{org['id']}:domains") is not None

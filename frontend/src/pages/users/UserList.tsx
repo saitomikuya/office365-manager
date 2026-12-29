@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ChevronLeft,
@@ -108,6 +108,10 @@ export function UserList({
   const [exporting, setExporting] = useState(false)
   const [batchRunning, setBatchRunning] = useState(false)
   const [batchElapsed, setBatchElapsed] = useState(0)
+  const metaRefreshTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (metaRefreshTimerRef.current !== null) window.clearTimeout(metaRefreshTimerRef.current)
+  }, [])
 
   // Modals
   const [batchLicMode, setBatchLicMode] = useState<'assign_licenses' | 'remove_licenses' | null>(null)
@@ -214,7 +218,7 @@ export function UserList({
   // Gentle auto-convergence refetches while Microsoft Graph directory index settles
   useEffect(() => {
     if (!optimistic.isSyncing) return
-    const delays = [4_000, 10_000, 20_000, 35_000]
+    const delays = [6_000, 16_000, 32_000]
     const timers = delays.map((ms) =>
       window.setTimeout(() => {
         if (!document.hidden) void refetch(true)
@@ -333,10 +337,21 @@ export function UserList({
       setBatchConfirm(null)
       setBatchSkuIds([])
       setSelectedIds([])
-      invalidate(`users:${orgId}`)
-      invalidate(`recycle:${orgId}`)
-      invalidate(`summary:${orgId}`)
-      onMetaRefresh()
+      if (okIds.length > 0 && action !== 'revoke_sessions') {
+        invalidate(`users:${orgId}`, false, true)
+        invalidate(`summary:${orgId}`, false, true)
+        if (action === 'delete') {
+          invalidate(`recycle:${orgId}`, false, true)
+        }
+        if (action === 'delete' || action === 'assign_licenses' || action === 'remove_licenses') {
+          invalidate(`meta:${orgId}`, false, true)
+          if (metaRefreshTimerRef.current !== null) window.clearTimeout(metaRefreshTimerRef.current)
+          metaRefreshTimerRef.current = window.setTimeout(() => {
+            metaRefreshTimerRef.current = null
+            if (!document.hidden) onMetaRefresh()
+          }, 6_000)
+        }
+      }
 
       if (res.fail > 0) {
         const items: ResultItem[] = (res.results || []).map((r: any) => ({

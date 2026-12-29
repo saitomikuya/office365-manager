@@ -37,6 +37,21 @@ function OrgSwitcher() {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
   const wrapRef = useRef<HTMLDivElement>(null)
+  const hoverTimerRef = useRef<number | null>(null)
+  const clearHover = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = null
+    }
+  }
+  const scheduleMetaPrefetch = (orgId: string) => {
+    clearHover()
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null
+      prefetchQuery(`meta:${orgId}`, () => api.getOrgMeta(orgId, false), 300_000)
+    }, 280)
+  }
+  useEffect(() => clearHover, [])
 
   useEffect(() => {
     if (!open) return
@@ -121,15 +136,10 @@ function OrgSwitcher() {
                     type="button"
                     role="option"
                     aria-selected={selected}
-                    onMouseEnter={() => {
-                      prefetchQuery(`meta:${o.id}`, () => api.getOrgMeta(o.id, false), 120_000)
-                      prefetchQuery(
-                        `users:${o.id}:::::1:50`,
-                        (sig) => api.listUsers(o.id, { page: 1, page_size: 50 }, sig),
-                        60_000,
-                      )
-                    }}
+                    onMouseEnter={() => scheduleMetaPrefetch(o.id)}
+                    onMouseLeave={clearHover}
                     onClick={() => {
+                      clearHover()
                       setActiveOrgId(o.id)
                       setOpen(false)
                     }}
@@ -178,6 +188,14 @@ export function Layout() {
   const { pathname } = useLocation()
   useEffect(() => { window.scrollTo(0, 0) }, [pathname])
   const drawerRef = useRef<HTMLDialogElement>(null)
+  const hoverTimerRef = useRef<number | null>(null)
+  const clearHover = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = null
+    }
+  }
+  useEffect(() => clearHover, [])
 
   const [folded, setFolded] = useState(() => {
     try {
@@ -189,18 +207,30 @@ export function Layout() {
 
   const prefetchNavData = (to: string) => {
     prefetchRoute(to)
-    if (to === '/users' && activeOrgId) {
-      prefetchQuery(`meta:${activeOrgId}`, () => api.getOrgMeta(activeOrgId, false), 120_000)
-      prefetchQuery(
-        `users:${activeOrgId}:::::1:50`,
-        (sig) => api.listUsers(activeOrgId, { page: 1, page_size: 50 }, sig),
-        60_000,
-      )
-    } else if (to === '/tasks') {
-      prefetchQuery('tasks:1::::', (sig) => api.listTasks({ page: 1 }, sig), 30_000)
-    } else if (to === '/settings') {
-      prefetchQuery('settings', () => api.getSettings(), 300_000)
-    }
+    clearHover()
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null
+      if (to === '/users' && activeOrgId) {
+        prefetchQuery(`meta:${activeOrgId}`, () => api.getOrgMeta(activeOrgId, false), 300_000)
+        prefetchQuery(
+          `users:${activeOrgId}:::::1:50`,
+          (sig) => api.listUsers(activeOrgId, { page: 1, page_size: 50 }, sig),
+          60_000,
+        )
+      } else if (to === '/tasks') {
+        prefetchQuery('tasks:1::::', (sig) => api.listTasks({ page: 1 }, sig), 30_000)
+      } else if (to === '/settings') {
+        prefetchQuery('settings', () => api.getSettings(), 300_000)
+      }
+    }, 280)
+  }
+
+  const scheduleOrgMetaPrefetch = (orgId: string) => {
+    clearHover()
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null
+      prefetchQuery(`meta:${orgId}`, () => api.getOrgMeta(orgId, false), 300_000)
+    }, 280)
   }
 
   useEffect(() => {
@@ -286,6 +316,7 @@ export function Layout() {
               title={compact ? name : undefined}
               onClick={closeMobile}
               onMouseEnter={() => prefetchNavData(to)}
+              onMouseLeave={clearHover}
               className={({ isActive }) =>
                 cn(
                   'flex items-center nav-link gap-3.5 h-12 rounded-xl text-base font-medium transition-colors',
@@ -308,17 +339,11 @@ export function Layout() {
               <div className="space-y-1">
                 {orgs.slice(0, 6).map(org => (
                   <button type="button" key={org.id} title={org.name} onClick={() => {
+                    clearHover()
                     setActiveOrgId(org.id)
                     closeMobile()
                     navigate('/users')
-                  }} onMouseEnter={() => {
-                    prefetchQuery(`meta:${org.id}`, () => api.getOrgMeta(org.id, false), 120_000)
-                    prefetchQuery(
-                      `users:${org.id}:::::1:50`,
-                      (sig) => api.listUsers(org.id, { page: 1, page_size: 50 }, sig),
-                      60_000,
-                    )
-                  }} className={cn(
+                  }} onMouseEnter={() => scheduleOrgMetaPrefetch(org.id)} onMouseLeave={clearHover} className={cn(
                     'flex items-center gap-2.5 w-full text-left rounded-xl px-2.5 py-2 text-sm hover:bg-slate-100/80 transition-colors',
                     activeOrgId === org.id ? 'bg-slate-100/80 text-slate-900 font-semibold' : 'text-slate-600',
                   )}>
@@ -340,6 +365,7 @@ export function Layout() {
             title={compact ? '设置' : undefined}
             onClick={closeMobile}
             onMouseEnter={() => prefetchNavData('/settings')}
+            onMouseLeave={clearHover}
             className={({ isActive }) =>
               cn(
                 'flex items-center nav-link gap-3.5 h-12 rounded-xl text-base font-medium transition-colors',
@@ -391,7 +417,7 @@ export function Layout() {
                 },
               },
               {
-                label: `版本 v${user?.version || '2.6.4'}`,
+                label: `版本 v${user?.version || '2.6.5'}`,
                 disabled: true,
                 divider: true,
               },

@@ -12,7 +12,7 @@ from app.services.graph_client import GraphAPIError, GraphCredentials, extract_b
 from app.services.org_service import get_org_credentials, get_org_domains
 from app.services.sku_service import get_sku_map
 
-_ROLE_CACHE_TTL = 600.0
+_ROLE_CACHE_TTL = 1800.0
 _LICENSE_RETRY_DELAYS: Tuple[float, ...] = (1.5, 2.5, 4.0, 5.0, 6.0, 7.0, 8.0)
 _LICENSE_INITIAL_DELAY_RANGE: Tuple[float, float] = (0.6, 1.1)
 
@@ -112,12 +112,18 @@ async def assign_licenses_with_retry(
 
 
 async def get_tenant_country_code(creds: GraphCredentials) -> str:
+    cache_key = f"{creds.org_id}:country_code"
+    cached = org_cache.get(cache_key)
+    if isinstance(cached, str) and len(cached) == 2:
+        return cached
     try:
         info = await graph_client.request(creds, "GET", "/organization", params={"$select": "countryLetterCode"})
         if isinstance(info, dict) and info.get("value"):
             code = info["value"][0].get("countryLetterCode")
             if code and isinstance(code, str) and len(code.strip()) == 2:
-                return code.strip().upper()
+                normalized = code.strip().upper()
+                org_cache.set(cache_key, normalized, ttl_seconds=3600.0)
+                return normalized
     except Exception:
         pass
     return "US"
@@ -177,7 +183,7 @@ async def list_activated_roles(org_id: str, force_refresh: bool = False) -> List
         ))
         return roles
 
-    return await get_or_load_async(org_cache, cache_key, 120.0, _load, force_refresh=force_refresh)
+    return await get_or_load_async(org_cache, cache_key, 300.0, _load, force_refresh=force_refresh)
 
 
 async def _get_role_assignment_map(
@@ -206,7 +212,7 @@ async def _get_role_assignment_map(
         result = (user_roles, role_names)
         return result
 
-    return await get_or_load_async(org_cache, cache_key, 60.0, _load, force_refresh=force_refresh)
+    return await get_or_load_async(org_cache, cache_key, 300.0, _load, force_refresh=force_refresh)
 
 
 def _format_user_row(
@@ -244,6 +250,20 @@ def _format_user_row(
 async def _get_sku_id_to_product_name(creds: GraphCredentials, force_refresh: bool = False) -> Dict[str, str]:
     cache_key = f"{creds.org_id}:sku_names"
 
+    if not force_refresh:
+        cached_names = org_cache.get(cache_key)
+        if isinstance(cached_names, dict):
+            return cached_names
+        cached_skus = org_cache.get(f"{creds.org_id}:skus")
+        if isinstance(cached_skus, list):
+            derived = {
+                s["sku_id"]: s.get("product_name") or s["sku_id"]
+                for s in cached_skus
+                if isinstance(s, dict) and s.get("sku_id")
+            }
+            org_cache.set(cache_key, derived, ttl_seconds=600.0)
+            return derived
+
     async def _load():
         with db_session() as db:
             sku_map = get_sku_map(db)
@@ -257,7 +277,7 @@ async def _get_sku_id_to_product_name(creds: GraphCredentials, force_refresh: bo
         return out
 
     try:
-        return await get_or_load_async(org_cache, cache_key, 120.0, _load, force_refresh=force_refresh)
+        return await get_or_load_async(org_cache, cache_key, 600.0, _load, force_refresh=force_refresh)
     except Exception:
         return {}
 

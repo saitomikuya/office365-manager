@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -124,6 +124,14 @@ function OrgSummaryCard({
     summary?.verified_domains?.find((d) => d.is_default)?.id || summary?.verified_domains?.[0]?.id
 
   const openDetail = () => navigate(`/orgs?summary=${encodeURIComponent(org.id)}`)
+  const hoverTimerRef = useRef<number | null>(null)
+  const clearHover = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current)
+      hoverTimerRef.current = null
+    }
+  }
+  useEffect(() => clearHover, [])
   const status = summary?.organization && (summary.organization.api_checked_at || '') > (org.api_checked_at || '')
     ? summary.organization : org
   return (
@@ -215,14 +223,20 @@ function OrgSummaryCard({
           size="xs"
           className="tinted-button flex-1"
           onMouseEnter={() => {
-            prefetchQuery(`meta:${org.id}`, () => api.getOrgMeta(org.id, false), 120_000)
-            prefetchQuery(
-              `users:${org.id}:::::1:50`,
-              (sig) => api.listUsers(org.id, { page: 1, page_size: 50 }, sig),
-              60_000,
-            )
+            clearHover()
+            hoverTimerRef.current = window.setTimeout(() => {
+              hoverTimerRef.current = null
+              prefetchQuery(`meta:${org.id}`, () => api.getOrgMeta(org.id, false), 300_000)
+              prefetchQuery(
+                `users:${org.id}:::::1:50`,
+                (sig) => api.listUsers(org.id, { page: 1, page_size: 50 }, sig),
+                60_000,
+              )
+            }, 280)
           }}
+          onMouseLeave={clearHover}
           onClick={() => {
+            clearHover()
             setActiveOrgId(org.id)
             navigate('/users')
           }}

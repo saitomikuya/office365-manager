@@ -49,7 +49,7 @@ export function DeletedUsers({
 
   useEffect(() => {
     if (!optimistic.isSyncing) return
-    const delays = [4_000, 10_000, 20_000, 35_000]
+    const delays = [6_000, 16_000, 32_000]
     const timers = delays.map((ms) =>
       window.setTimeout(() => {
         if (!document.hidden) void refetch(true)
@@ -88,23 +88,30 @@ export function DeletedUsers({
     if (!ids.length) return
     setProcessing(true)
     try {
+      let optimisticApplied = false
       if (ids.length === 1) {
         await api.restoreDeletedUser(orgId, ids[0])
         markRecycleRemoved(orgId, ids, 'restore', filtered.length)
+        optimisticApplied = true
         showToast('已恢复用户（微软目录同步中，列表已即时更新）', 'success')
       } else {
         const res = await api.batchDeletedUsers(orgId, ids, 'restore')
         const okIds = (res.results || []).filter((r: any) => r.success).map((r: any) => String(r.id))
-        if (okIds.length) markRecycleRemoved(orgId, okIds, 'restore', filtered.length)
+        if (okIds.length) {
+          markRecycleRemoved(orgId, okIds, 'restore', filtered.length)
+          optimisticApplied = true
+        }
         showToast(
           `恢复完成：成功 ${res.success}，失败 ${res.fail}${okIds.length ? '（目录同步中）' : ''}`,
           res.fail > 0 ? 'warning' : 'success',
         )
       }
       setSelected([])
-      invalidate(`users:${orgId}`)
-      invalidate(`summary:${orgId}`)
-      invalidate(`recycle:${orgId}`)
+      if (optimisticApplied) {
+        invalidate(`users:${orgId}`, false, true)
+        invalidate(`summary:${orgId}`, false, true)
+        invalidate(`recycle:${orgId}`, false, true)
+      }
     } catch (err: any) {
       showToast(err.message || '恢复失败', 'error')
     } finally {
@@ -116,14 +123,19 @@ export function DeletedUsers({
     if (!confirmTarget) return
     setProcessing(true)
     try {
+      let optimisticApplied = false
       if (confirmTarget.mode === 'single') {
         await api.permanentDeleteUser(orgId, confirmTarget.ids[0])
         markRecycleRemoved(orgId, confirmTarget.ids, 'purge', filtered.length)
+        optimisticApplied = true
         showToast('已永久清除（回收站索引同步中，列表已即时更新）', 'success')
       } else {
         const res = await api.batchDeletedUsers(orgId, confirmTarget.ids, 'permanent_delete')
         const okIds = (res.results || []).filter((r: any) => r.success).map((r: any) => String(r.id))
-        if (okIds.length) markRecycleRemoved(orgId, okIds, 'purge', filtered.length)
+        if (okIds.length) {
+          markRecycleRemoved(orgId, okIds, 'purge', filtered.length)
+          optimisticApplied = true
+        }
         showToast(
           `清除完成：成功 ${res.success}，失败 ${res.fail}${okIds.length ? '（回收站索引同步中）' : ''}`,
           res.fail > 0 ? 'warning' : 'success',
@@ -131,8 +143,10 @@ export function DeletedUsers({
       }
       setConfirmTarget(null)
       setSelected([])
-      invalidate(`summary:${orgId}`)
-      invalidate(`recycle:${orgId}`)
+      if (optimisticApplied) {
+        invalidate(`summary:${orgId}`, false, true)
+        invalidate(`recycle:${orgId}`, false, true)
+      }
     } catch (err: any) {
       showToast(err.message || '彻底清除失败', 'error')
     } finally {

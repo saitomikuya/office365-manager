@@ -212,3 +212,51 @@ async def test_batch_request_retry_404_attempts(monkeypatch):
     await gc.close()
 
 
+@pytest.mark.asyncio
+async def test_per_tenant_429_shared_cooldown(monkeypatch):
+    import time as _time
+
+    slept = []
+    real_sleep = asyncio.sleep
+
+    async def tracked_sleep(delay):
+        slept.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", tracked_sleep)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "oauth2/v2.0/token" in url:
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        return httpx.Response(200, json={"ok": True})
+
+    gc = GraphClient(max_retries=2)
+    gc._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    creds = _creds("global", "cool-org")
+    # Simulate a sibling request having just hit 429 Retry-After: 5
+    gc._note_tenant_cooldown(creds.org_id, 5.0)
+    assert gc._tenant_cooldown_until[creds.org_id] > _time.monotonic()
+
+    # Clear cooldown right after first sleep call so the loop terminates cleanly
+    async def clear_after_first_sleep(delay):
+        slept.append(delay)
+        gc._tenant_cooldown_until.pop(creds.org_id, None)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", clear_after_first_sleep)
+    res = await gc.request(creds, "GET", "/users")
+    assert res == {"ok": True}
+    assert len(slept) == 1 and 4.0 < slept[0] <= 5.5
+
+    # Other tenant is unaffected by cool-org's cooldown
+    slept.clear()
+    gc._note_tenant_cooldown("cool-org", 5.0)
+    other = _creds("global", "other-org")
+    res_other = await gc.request(other, "GET", "/users")
+    assert res_other == {"ok": True}
+    assert slept == []
+
+    await gc.close()
+
+

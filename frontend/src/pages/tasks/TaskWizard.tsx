@@ -4,6 +4,7 @@ import {
   Download,
   FileSpreadsheet,
   KeyRound,
+  RefreshCw,
   ToggleLeft,
   Upload,
   UserPlus,
@@ -31,6 +32,19 @@ export const TASK_TYPES: {
   { value: 'batch_license', group: 'modify', label: '批量分配/回收许可', desc: '批量添加或移除订阅', icon: CreditCard },
   { value: 'batch_status', group: 'modify', label: '批量启用/禁用', desc: '可同时撤销登录会话', icon: ToggleLeft },
   { value: 'batch_delete', group: 'delete', label: '批量删除用户', desc: '移入回收站，排除管理员', icon: UserX },
+]
+
+const SAMPLE_FIRST_NAMES = [
+  'james', 'emily', 'david', 'sarah', 'michael', 'olivia',
+  'daniel', 'sophia', 'kevin', 'claire', 'lucas', 'hannah',
+]
+const SAMPLE_LAST_NAMES = [
+  'smith', 'clark', 'wilson', 'taylor', 'brown', 'miller',
+  'davis', 'moore', 'martin', 'walker', 'hall', 'young',
+]
+const SAMPLE_RANDOM_TOKENS = [
+  'k8m2x9', 'p4q7r3', 't9w5n2', 'c6v3b8', 'h2j9f4',
+  'm7x4d6', 'r5z8k2', 'n3p6w9', 'v8c2q5',
 ]
 
 function parseUpnLines(text: string): { valid: string[]; duplicates: number; invalidLines: string[] } {
@@ -105,6 +119,7 @@ export function TaskWizard({
   const [prefixType, setPrefixType] = useState<'name' | 'custom' | 'random'>('name')
   const [prefixValue, setPrefixValue] = useState('')
   const [suffixType, setSuffixType] = useState<'none' | 'random_digits' | 'sequential'>('random_digits')
+  const [previewSeed, setPreviewSeed] = useState(0)
   const [passwordRule, setPasswordRule] = useState<'random' | 'same'>('random')
   const [customPassword, setCustomPassword] = useState('')
   const [forceChangePw, setForceChangePw] = useState(false)
@@ -139,6 +154,7 @@ export function TaskWizard({
     setTotalCount(10)
     setPrefixType('name')
     setSuffixType('random_digits')
+    setPreviewSeed(0)
     setForceChangePw(false)
     setRevokeSessions(true)
     setAccountEnabledTarget(false)
@@ -225,20 +241,28 @@ export function TaskWizard({
 
   const rulePreviewSamples = useMemo(() => {
     if (!domain) return []
-    const baseName =
-      prefixType === 'custom'
-        ? prefixValue.trim().replace(/[^a-zA-Z0-9._-]/g, '') || 'user'
-        : prefixType === 'random'
-          ? 'x7k9m2'
-          : 'james.smith'
+    const customPrefix = prefixValue.trim().replace(/[^a-zA-Z0-9._-]/g, '') || 'user'
     const width = Math.max(3, String(totalCount || 1).length)
-    return [1, 2, Math.max(3, totalCount)].slice(0, Math.min(3, Math.max(1, totalCount))).map((idx) => {
+    const digitMod = (totalCount || 1) >= 4000 ? 89999 : 8999
+    const digitBase = (totalCount || 1) >= 4000 ? 10000 : 1000
+    const indices = [1, 2, Math.max(3, totalCount)].slice(0, Math.min(3, Math.max(1, totalCount)))
+    return indices.map((idx, i) => {
+      let baseName = customPrefix
+      if (prefixType === 'name') {
+        const first = SAMPLE_FIRST_NAMES[(previewSeed * 3 + i) % SAMPLE_FIRST_NAMES.length]
+        const last = SAMPLE_LAST_NAMES[(previewSeed * 5 + i * 2) % SAMPLE_LAST_NAMES.length]
+        baseName = `${first}.${last}`
+      } else if (prefixType === 'random') {
+        baseName = SAMPLE_RANDOM_TOKENS[(previewSeed * 3 + i) % SAMPLE_RANDOM_TOKENS.length]
+      }
       let suffix = ''
       if (suffixType === 'sequential') suffix = String(idx).padStart(width, '0')
-      else if (suffixType === 'random_digits') suffix = String(1000 + idx * 173).slice(0, 4)
+      else if (suffixType === 'random_digits') {
+        suffix = String(digitBase + ((previewSeed * 997 + i * 2749 + 381) % digitMod))
+      }
       return `${baseName}${suffix}@${domain}`
     })
-  }, [domain, prefixType, prefixValue, suffixType, totalCount])
+  }, [domain, prefixType, prefixValue, suffixType, totalCount, previewSeed])
 
   const handleClose = () => {
     if (submittingRef.current) return
@@ -771,6 +795,17 @@ export function TaskWizard({
                         {s}
                       </code>
                     ))}
+                    {(prefixType !== 'custom' || suffixType === 'random_digits') && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewSeed((s) => s + 1)}
+                        className="ml-auto inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:text-blue-700 hover:underline cursor-pointer shrink-0"
+                        title="刷新示例账号"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        换一批
+                      </button>
+                    )}
                   </div>
                 )}
 

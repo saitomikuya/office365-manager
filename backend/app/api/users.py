@@ -236,50 +236,98 @@ async def quick_batch_users(
             else:
                 results.append({"id": uid, "success": False, "message": extract_batch_error_message(status_code, body)})
     else:
-        # License actions reuse loaded credentials and invalidate cache once
-        sem = asyncio.Semaphore(12)
-        default_loc_cache: Optional[str] = None
-        loc_lock = asyncio.Lock()
+        # Optimistic-first Graph /$batch for license assignment / removal
+        to_add = [s for s in payload.sku_ids if s] if payload.action == "assign_licenses" else []
+        to_rem = [s for s in payload.sku_ids if s] if payload.action == "remove_licenses" else []
+        body_payload = {
+            "addLicenses": [{"skuId": sid, "disabledPlans": []} for sid in to_add],
+            "removeLicenses": to_rem,
+        }
+        specs = [
+            {
+                "id": str(idx),
+                "method": "POST",
+                "url": f"/users/{uid}/assignLicense",
+                "headers": {"Content-Type": "application/json"},
+                "body": body_payload,
+            }
+            for idx, uid in enumerate(payload.user_ids)
+        ]
+        batch_res = await graph_client.batch_request(creds, specs, chunk_size=20, max_concurrency=3)
+        by_idx: Dict[int, Dict[str, Any]] = {}
+        need_loc: List[tuple[int, str]] = []
+        retry_concurrency: List[tuple[int, str]] = []
 
-        async def _get_default_loc() -> str:
-            nonlocal default_loc_cache
-            if default_loc_cache is not None:
-                return default_loc_cache
-            async with loc_lock:
-                if default_loc_cache is None:
-                    default_loc_cache = await get_tenant_country_code(creds)
-                return default_loc_cache
+        for idx, uid in enumerate(payload.user_ids):
+            status_code, body = batch_res.get(str(idx), (500, None))
+            if 200 <= status_code < 300:
+                by_idx[idx] = {"id": uid, "success": True, "message": "成功"}
+                continue
+            msg = extract_batch_error_message(status_code, body)
+            msg_lower = msg.lower()
+            err_code = ""
+            if isinstance(body, dict) and isinstance(body.get("error"), dict):
+                err_code = str(body["error"].get("code") or "").lower()
+            if to_add and status_code == 400 and ("usage location" in msg_lower or "usagelocation" in msg_lower):
+                need_loc.append((idx, uid))
+            elif status_code in (409, 412, 423) or "concurrency" in err_code or "concurrency" in msg_lower or "try again" in msg_lower:
+                retry_concurrency.append((idx, uid))
+            else:
+                by_idx[idx] = {"id": uid, "success": False, "message": msg}
 
-        async def _run_lic(uid: str) -> Dict[str, Any]:
-            async with sem:
-                try:
-                    to_add = [s for s in payload.sku_ids if s] if payload.action == "assign_licenses" else []
-                    to_rem = [s for s in payload.sku_ids if s] if payload.action == "remove_licenses" else []
-                    loc_patched = False
-                    if to_add:
-                        u_info = await graph_client.request(
-                            creds, "GET", f"/users/{uid}", params={"$select": "usageLocation"}
+        sem = asyncio.Semaphore(8)
+
+        if need_loc:
+            default_loc = await get_tenant_country_code(creds)
+            patch_specs = [
+                {
+                    "id": str(idx),
+                    "method": "PATCH",
+                    "url": f"/users/{uid}",
+                    "headers": {"Content-Type": "application/json"},
+                    "body": {"usageLocation": default_loc},
+                }
+                for idx, uid in need_loc
+            ]
+            patch_res = await graph_client.batch_request(creds, patch_specs, chunk_size=20, max_concurrency=3)
+
+            async def _retry_after_loc(idx: int, uid: str) -> None:
+                p_code, p_body = patch_res.get(str(idx), (500, None))
+                if not (200 <= p_code < 300):
+                    by_idx[idx] = {"id": uid, "success": False, "message": extract_batch_error_message(p_code, p_body)}
+                    return
+                async with sem:
+                    try:
+                        await assign_licenses_with_retry(
+                            creds,
+                            uid,
+                            add_sku_ids=to_add,
+                            remove_sku_ids=to_rem,
+                            usage_location_just_set=True,
                         )
-                        if isinstance(u_info, dict) and not u_info.get("usageLocation"):
-                            loc = await _get_default_loc()
-                            await graph_client.request(
-                                creds, "PATCH", f"/users/{uid}", json_body={"usageLocation": loc}
-                            )
-                            loc_patched = True
-                    await assign_licenses_with_retry(
-                        creds,
-                        uid,
-                        add_sku_ids=to_add,
-                        remove_sku_ids=to_rem,
-                        usage_location_just_set=loc_patched,
-                    )
-                    return {"id": uid, "success": True, "message": "成功"}
-                except GraphAPIError as exc:
-                    return {"id": uid, "success": False, "message": exc.message}
-                except ValueError as exc:
-                    return {"id": uid, "success": False, "message": str(exc)}
+                        by_idx[idx] = {"id": uid, "success": True, "message": "成功"}
+                    except GraphAPIError as exc:
+                        by_idx[idx] = {"id": uid, "success": False, "message": exc.message}
 
-        results = await asyncio.gather(*[_run_lic(uid) for uid in payload.user_ids])
+            await asyncio.gather(*[_retry_after_loc(idx, uid) for idx, uid in need_loc])
+
+        if retry_concurrency:
+            async def _retry_conc(idx: int, uid: str) -> None:
+                async with sem:
+                    try:
+                        await assign_licenses_with_retry(
+                            creds,
+                            uid,
+                            add_sku_ids=to_add,
+                            remove_sku_ids=to_rem,
+                        )
+                        by_idx[idx] = {"id": uid, "success": True, "message": "成功"}
+                    except GraphAPIError as exc:
+                        by_idx[idx] = {"id": uid, "success": False, "message": exc.message}
+
+            await asyncio.gather(*[_retry_conc(idx, uid) for idx, uid in retry_concurrency])
+
+        results = [by_idx[idx] for idx in range(len(payload.user_ids))]
 
     ok_count = sum(1 for r in results if r["success"])
     fail_count = len(results) - ok_count

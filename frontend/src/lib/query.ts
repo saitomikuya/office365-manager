@@ -25,11 +25,16 @@ function publish(key: string, entry?: Entry) {
   }
 }
 
-export function invalidate(prefix: string, discard = false) {
+export function invalidate(prefix: string, discard = false, silent = false) {
   for (const [key, entry] of [...cache]) {
     if (!key.startsWith(prefix)) continue
-    entry.controller?.abort()
-    publish(key, prefix ? { ts: 0, data: discard ? undefined : entry.data, invalid: true } : undefined)
+    if (!silent) entry.controller?.abort()
+    publish(
+      key,
+      prefix
+        ? { ts: 0, data: discard ? undefined : entry.data, ...(silent ? {} : { invalid: true }) }
+        : undefined,
+    )
   }
 }
 
