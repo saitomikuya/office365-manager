@@ -70,7 +70,7 @@ body {
     'Hiragino Sans GB',
     'Microsoft YaHei',
     sans-serif;
-  font-size: 14px;
+  font-size: 14.5px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
@@ -239,7 +239,7 @@ dialog.mobile-nav-dialog[open] {
 .tbl {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13.5px;
+  font-size: 14px;
   text-align: left;
 }
 
@@ -262,7 +262,7 @@ dialog.mobile-nav-dialog[open] {
 
 .tbl th {
   padding: 9px 14px;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0.015em;
   color: var(--muted);
@@ -272,7 +272,7 @@ dialog.mobile-nav-dialog[open] {
 
 .tbl td {
   padding: 10px 14px;
-  font-size: 13.5px;
+  font-size: 14px;
   border-bottom: 1px solid rgb(var(--slate-100));
   vertical-align: middle;
   color: var(--ink);
@@ -338,7 +338,7 @@ dialog.mobile-nav-dialog[open] {
     gap: 12px;
     padding: 0;
     border: 0;
-    font-size: 13.5px;
+    font-size: 14px;
     text-align: right;
   }
 
@@ -561,7 +561,7 @@ button svg.lucide:not(.metric-icon) { min-width: 16px; min-height: 16px; }
 input:not([type=checkbox]):not([type=radio]):not([type=file]), select.ui-select {
   min-width: 0;
   min-height: 36px;
-  font-size: 13.5px;
+  font-size: 14px;
 }
 input[type=checkbox], input[type=radio] { flex-shrink: 0; }
 .tbl th:first-child,.tbl td:first-child { padding-left: 16px; }
@@ -593,7 +593,7 @@ body:has(dialog[open]) { overflow: hidden; }
   border-radius: 12px;
   padding: 11px 14px;
   text-align: left;
-  font-size: 13.5px;
+  font-size: 14px;
   transition: border-color .15s, box-shadow .15s;
 }
 button.metric:hover { border-color: rgb(var(--blue-300)); box-shadow: 0 4px 15px #34579111; }

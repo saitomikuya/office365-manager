@@ -38,7 +38,7 @@ export function PageHeader({
   return (
     <div className={cn('flex flex-wrap items-center justify-between gap-2', className)}>
       <div className="min-w-0 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-        <h1 className="text-[19px] sm:text-[22px] leading-tight font-semibold text-slate-900 tracking-tight">{title}</h1>
+        <h1 className="text-[20px] sm:text-[23px] leading-tight font-semibold text-slate-900 tracking-tight">{title}</h1>
         {meta && <span className="text-xs text-slate-500">{meta}</span>}
       </div>
       {actions && <div className="page-actions flex flex-wrap items-center gap-2 sm:gap-3">{actions}</div>}

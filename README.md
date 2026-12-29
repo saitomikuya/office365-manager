@@ -1,8 +1,13 @@
 # Office365 Manager
 
-现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.7.2`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
+现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.7.3`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
 
 > 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
+
+## 2.7.3 更新
+
+- **字号温和回升半档**：保留 `v2.7.2` 紧凑卡片留白，将全局字号略微上调约 `0.5–1px`（正文 `14.5px`、表格/表单 `14px`、辅助文字 `12.5px`、徽章/计数 `12px`、标题 `20–23px`），兼顾可读性与信息密度。
+- **CI 多架构构建稳定性**：`Dockerfile` 前端构建阶段启用 `--platform=$BUILDPLATFORM`，避免 QEMU 模拟构建 Node/esbuild 偶发卡死。
 
 ## 2.7.2 更新
 
@@ -99,7 +104,7 @@ docker compose up -d
 ```
 
 默认镜像地址：
-- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.7.2`、`:2.7` 标签）
+- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.7.3`、`:2.7` 标签）
 - Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
 
 默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：

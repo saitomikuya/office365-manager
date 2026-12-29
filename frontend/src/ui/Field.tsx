@@ -23,7 +23,7 @@ export function Field({
   return (
     <div className={cn('space-y-1 min-w-0', className)}>
       {label && (
-        <label htmlFor={htmlFor} className="block text-[13px] font-medium text-slate-700">
+        <label htmlFor={htmlFor} className="block text-[13.5px] font-medium text-slate-700">
           {label}
           {required && <span className="text-rose-500 ml-0.5">*</span>}
         </label>
