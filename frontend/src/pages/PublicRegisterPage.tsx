@@ -204,6 +204,7 @@ export function PublicRegisterPage() {
     }
   }
 
+  const isPrefixVerified = Boolean(checkResult?.available)
   const pwStrength = getPasswordStrength(password)
   const pwMismatch = Boolean(
     config?.password_mode === 'user_defined' && confirmPassword && password !== confirmPassword,
@@ -223,6 +224,10 @@ export function PublicRegisterPage() {
     }
     if (!cleanPrefix) {
       setSubmitError('请输入想要的邮箱前缀')
+      return
+    }
+    if (!isPrefixVerified) {
+      setSubmitError('请先点击「检查可用性」确认邮箱前缀可用后再提交')
       return
     }
     if (config.display_name_mode === 'required' && !displayName.trim()) {
@@ -259,6 +264,9 @@ export function PublicRegisterPage() {
       const status = err instanceof ApiError ? err.status : 0
       setSubmitError(err?.message || '注册未完成，请稍后重试')
       setRetryableRollback(status === 503)
+      if (status === 409) {
+        setCheckResult(null)
+      }
       resetTurnstile()
     } finally {
       setSubmitting(false)
@@ -423,46 +431,74 @@ export function PublicRegisterPage() {
                 label="想要的邮箱前缀"
                 htmlFor="reg-prefix"
                 required
-                hint={`${config.prefix_min_len}–${config.prefix_max_len} 位，支持字母、数字、点号(.)、下划线(_)和连字符(-)`}
+                hint={`${config.prefix_min_len}–${config.prefix_max_len} 位，支持字母、数字、点号(.)、下划线(_)和连字符(-)，提交前需先检查可用性`}
               >
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <div className="flex flex-col sm:flex-row gap-2">
-                    <div className="relative flex-1 min-w-0">
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <Input
-                        id="reg-prefix"
-                        value={prefix}
-                        onChange={(e) => setPrefix(e.target.value)}
-                        placeholder="例如：zhangsan"
-                        autoComplete="off"
-                        required
-                        className="pl-9 h-10 font-mono"
-                      />
-                    </div>
                     {config.allowed_domains.length > 1 ? (
-                      <div className="flex items-center gap-1 sm:w-[190px] shrink-0">
-                        <span className="text-sm text-slate-400 font-mono">@</span>
-                        <Select
-                          value={effectiveDomain}
-                          onChange={(e) => setDomain(e.target.value)}
-                          className="h-10 font-mono text-xs"
-                        >
-                          {config.allowed_domains.map((d) => (
-                            <option key={d} value={d}>
-                              {d}
-                            </option>
-                          ))}
-                        </Select>
+                      <div className="flex flex-1 min-w-0 gap-1.5">
+                        <div className="relative flex-1 min-w-0">
+                          <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <Input
+                            id="reg-prefix"
+                            value={prefix}
+                            onChange={(e) => setPrefix(e.target.value)}
+                            placeholder="例如：zhangsan"
+                            autoComplete="off"
+                            required
+                            className="pl-9 h-10 font-mono"
+                          />
+                        </div>
+                        <div className="flex items-center gap-1 sm:w-[156px] shrink-0">
+                          <span className="text-sm text-slate-400 font-mono">@</span>
+                          <Select
+                            value={effectiveDomain}
+                            onChange={(e) => setDomain(e.target.value)}
+                            className="h-10 font-mono text-xs"
+                          >
+                            {config.allowed_domains.map((d) => (
+                              <option key={d} value={d}>
+                                {d}
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
                       </div>
                     ) : (
-                      <div className="h-10 px-3 inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono text-slate-600 shrink-0">
-                        @{effectiveDomain}
+                      <div className="flex flex-1 min-w-0 h-10 rounded-lg border border-slate-200 hover:border-slate-300 bg-white overflow-hidden focus-within:ring-2 focus-within:ring-blue-500/25 focus-within:border-blue-500 transition-colors">
+                        <div className="relative flex-1 min-w-0 flex items-center">
+                          <Mail className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+                          <input
+                            id="reg-prefix"
+                            value={prefix}
+                            onChange={(e) => setPrefix(e.target.value)}
+                            placeholder="例如：zhangsan"
+                            autoComplete="off"
+                            required
+                            className="w-full h-full pl-9 pr-2 bg-transparent text-slate-900 placeholder:text-slate-400 font-mono text-sm focus:outline-none min-w-0"
+                          />
+                        </div>
+                        <div className="px-2.5 inline-flex items-center border-l border-slate-200 bg-slate-50 text-xs font-mono text-slate-600 shrink-0 select-none">
+                          @{effectiveDomain}
+                        </div>
                       </div>
                     )}
+
+                    <Button
+                      type="button"
+                      variant={isPrefixVerified ? 'secondary' : 'primary'}
+                      size="sm"
+                      loading={checking}
+                      onClick={handleCheckAvailability}
+                      className="h-10 px-3 shrink-0"
+                    >
+                      {isPrefixVerified ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <SearchCheck className="w-3.5 h-3.5" />}
+                      {isPrefixVerified ? '已通过' : '检查可用性'}
+                    </Button>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-h-[20px] text-xs flex items-center gap-1.5">
+                  {(checkError || checkResult) && (
+                    <div className="text-xs flex items-center gap-1.5 pt-0.5">
                       {checkError && <span className="text-rose-600">{checkError}</span>}
                       {checkResult?.available && (
                         <span className="text-emerald-600 inline-flex items-center gap-1 font-medium">
@@ -477,17 +513,7 @@ export function PublicRegisterPage() {
                         </span>
                       )}
                     </div>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      loading={checking}
-                      onClick={handleCheckAvailability}
-                    >
-                      <SearchCheck className="w-3.5 h-3.5" />
-                      检查可用性
-                    </Button>
-                  </div>
+                  )}
                 </div>
               </Field>
 
@@ -591,11 +617,11 @@ export function PublicRegisterPage() {
                 type="submit"
                 variant="primary"
                 loading={submitting}
-                disabled={pwMismatch || (config.turnstile_enabled && !turnstileToken)}
+                disabled={!isPrefixVerified || pwMismatch || (config.turnstile_enabled && !turnstileToken)}
                 className="w-full h-10"
               >
-                {submitting ? '正在开通账号并分配许可…' : '提交注册'}
-                {!submitting && <ArrowRight className="w-4 h-4" />}
+                {submitting ? '正在开通账号并分配许可…' : isPrefixVerified ? '提交注册' : '请先检查邮箱可用性'}
+                {!submitting && isPrefixVerified && <ArrowRight className="w-4 h-4" />}
               </Button>
             </form>
           )}

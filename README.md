@@ -1,8 +1,14 @@
 # Office365 Manager
 
-现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.7.4`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
+现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.7.5`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
 
 > 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
+
+## 2.7.5 更新
+
+- **修复 `proxyAddresses` 冲突查重与提示**：自助注册查重同步检查 `mailNickname`、租户初始 `.onmicrosoft.com` 代理地址、邮件组/共享邮箱（`/groups`）及回收站；若许可分配仍触发代理地址冲突，自动撤销并回滚后明确提示更换其他邮箱前缀。
+- **回滚清理加固**：延长刚创建账号软删除后从回收站彻底清除的退避重试窗口（`2–6s` 阶梯）。
+- **公开注册页强制查重与排版优化**：合并邮箱前缀、`@域名` 与「检查可用性」按钮至同一行紧凑排布，仅在有结果或报错时展示状态行消除多余空白；提交前必须通过可用性检查，修改注册码/前缀/域名后需重新验证。
 
 ## 2.7.4 更新
 
@@ -108,7 +114,7 @@ docker compose up -d
 ```
 
 默认镜像地址：
-- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.7.4`、`:2.7` 标签）
+- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.7.5`、`:2.7` 标签）
 - Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
 
 默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：

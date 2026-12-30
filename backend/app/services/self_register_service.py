@@ -91,6 +91,7 @@ _CODE_STATUS_LABELS: Dict[str, str] = {
 }
 
 _TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+_PURGE_RETRY_DELAYS: Tuple[float, ...] = (2.0, 3.0, 4.0, 5.0, 6.0)
 
 
 def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -973,31 +974,112 @@ def _lookup_valid_code(db: Session, campaign_id: str, code_raw: str) -> Optional
     return row
 
 
-async def _check_upn_exists_in_graph(creds: GraphCredentials, org_id: str, upn: str) -> Tuple[bool, Optional[str]]:
-    """Return (exists, reason) checking both active users and 30-day recycle bin."""
-    upn_lower = upn.lower()
-    safe_upn = upn_lower.replace("'", "''")
-    active_filter = (
-        f"userPrincipalName eq '{safe_upn}' "
-        f"or mail eq '{safe_upn}' "
-        f"or proxyAddresses/any(c:c eq 'smtp:{safe_upn}')"
-    )
-    resp = await graph_client.request(
-        creds,
-        "GET",
-        "/users",
-        params={"$filter": active_filter, "$select": "id", "$top": "1"},
-    )
-    if isinstance(resp, dict) and resp.get("value"):
-        return True, "该邮箱前缀已被占用，请更换"
-
-    # Also check 30-day deleted users recycle bin to prevent UPN collision on create
+async def _get_initial_domain(org_id: str) -> Optional[str]:
+    """Return the tenant's initial *.onmicrosoft.com / *.onmschina.cn domain from cached org domains."""
     try:
+        dom_info = await get_org_domains(org_id, force_refresh=False)
+        domains = dom_info.get("domains") or []
+        for d in domains:
+            if d.get("is_initial") and d.get("id"):
+                return str(d["id"]).strip().lower()
+        for d in domains:
+            did = str(d.get("id") or "").strip().lower()
+            if did.endswith(".onmicrosoft.com") or did.endswith(".partner.onmschina.cn"):
+                return did
+    except Exception:
+        pass
+    return None
+
+
+async def _check_upn_exists_in_graph(
+    creds: GraphCredentials,
+    org_id: str,
+    upn: str,
+    prefix: str = "",
+) -> Tuple[bool, Optional[str]]:
+    """Return (exists, reason) checking users, proxyAddresses, mailNickname, groups, and recycle bin."""
+    upn_lower = upn.lower()
+    domain_lower = upn_lower.split("@", 1)[1] if "@" in upn_lower else ""
+    nick = _safe_mail_nickname(prefix or upn_lower.split("@", 1)[0]).lower()
+    safe_upn = upn_lower.replace("'", "''")
+    safe_nick = nick.replace("'", "''")
+
+    initial_domain = await _get_initial_domain(org_id)
+    initial_upn = (
+        f"{nick}@{initial_domain}"
+        if initial_domain and initial_domain != domain_lower
+        else None
+    )
+    safe_init_upn = initial_upn.replace("'", "''") if initial_upn else None
+
+    # 1. Active users (UPN, mail, mailNickname, proxyAddresses including initial domain)
+    user_clauses = [
+        f"userPrincipalName eq '{safe_upn}'",
+        f"mail eq '{safe_upn}'",
+        f"mailNickname eq '{safe_nick}'",
+        f"proxyAddresses/any(c:c eq 'smtp:{safe_upn}')",
+    ]
+    if safe_init_upn:
+        user_clauses.append(f"userPrincipalName eq '{safe_init_upn}'")
+        user_clauses.append(f"proxyAddresses/any(c:c eq 'smtp:{safe_init_upn}')")
+
+    try:
+        resp = await graph_client.request(
+            creds,
+            "GET",
+            "/users",
+            params={"$filter": " or ".join(user_clauses), "$select": "id", "$top": "1"},
+        )
+        if isinstance(resp, dict) and resp.get("value"):
+            return True, "该邮箱前缀已被占用，请更换"
+    except GraphAPIError as exc:
+        if exc.status_code == 400:
+            # Fallback to simpler UPN/mail/proxyAddresses filter if tenant rejects mailNickname clause
+            for simple_flt in (
+                f"userPrincipalName eq '{safe_upn}' or mail eq '{safe_upn}' or proxyAddresses/any(c:c eq 'smtp:{safe_upn}')",
+                f"mailNickname eq '{safe_nick}'",
+            ):
+                try:
+                    sub = await graph_client.request(
+                        creds, "GET", "/users", params={"$filter": simple_flt, "$select": "id", "$top": "1"}
+                    )
+                    if isinstance(sub, dict) and sub.get("value"):
+                        return True, "该邮箱前缀已被占用，请更换"
+                except GraphAPIError as sub_exc:
+                    if sub_exc.status_code != 400:
+                        raise
+        else:
+            raise
+
+    # 2. Mail-enabled groups / M365 groups / shared mailboxes (best-effort)
+    group_clauses = [
+        f"mail eq '{safe_upn}'",
+        f"mailNickname eq '{safe_nick}'",
+        f"proxyAddresses/any(c:c eq 'smtp:{safe_upn}')",
+    ]
+    if safe_init_upn:
+        group_clauses.append(f"proxyAddresses/any(c:c eq 'smtp:{safe_init_upn}')")
+    try:
+        grp_resp = await graph_client.request(
+            creds,
+            "GET",
+            "/groups",
+            params={"$filter": " or ".join(group_clauses), "$select": "id", "$top": "1"},
+        )
+        if isinstance(grp_resp, dict) and grp_resp.get("value"):
+            return True, "该邮箱前缀已被租户内的邮件组或共享邮箱占用，请更换"
+    except GraphAPIError as exc:
+        if exc.status_code not in (400, 403):
+            raise
+
+    # 3. 30-day deleted users recycle bin
+    try:
+        del_flt = f"userPrincipalName eq '{safe_upn}' or mail eq '{safe_upn}' or mailNickname eq '{safe_nick}'"
         del_resp = await graph_client.request(
             creds,
             "GET",
             "/directory/deletedItems/microsoft.graph.user",
-            params={"$filter": f"userPrincipalName eq '{safe_upn}'", "$select": "id", "$top": "1"},
+            params={"$filter": del_flt, "$select": "id", "$top": "1"},
         )
         if isinstance(del_resp, dict) and del_resp.get("value"):
             return True, "该邮箱前缀处于回收站保留期内，请更换"
@@ -1005,10 +1087,27 @@ async def _check_upn_exists_in_graph(creds: GraphCredentials, org_id: str, upn: 
         if exc.status_code == 400:
             deleted = await list_deleted_users(org_id, force_refresh=False)
             for d in deleted:
-                if (d.get("user_principal_name") or "").lower() == upn_lower:
+                d_upn = (d.get("user_principal_name") or "").lower()
+                d_mail = (d.get("mail") or "").lower()
+                d_local = d_upn.split("@", 1)[0] if "@" in d_upn else d_upn
+                if d_upn == upn_lower or d_mail == upn_lower or (nick and d_local == nick):
                     return True, "该邮箱前缀处于回收站保留期内，请更换"
         else:
             raise
+
+    # 4. Deleted groups recycle bin (best-effort)
+    try:
+        del_grp_resp = await graph_client.request(
+            creds,
+            "GET",
+            "/directory/deletedItems/microsoft.graph.group",
+            params={"$filter": f"mail eq '{safe_upn}' or mailNickname eq '{safe_nick}'", "$select": "id", "$top": "1"},
+        )
+        if isinstance(del_grp_resp, dict) and del_grp_resp.get("value"):
+            return True, "该邮箱前缀与回收站中的邮件组冲突，请更换"
+    except GraphAPIError:
+        pass
+
     return False, None
 
 
@@ -1115,7 +1214,7 @@ async def _cleanup_created_user(creds: GraphCredentials, user_id: str) -> Tuple[
     """Soft-delete then permanently purge a newly created user after license failure."""
     soft_deleted = False
     last_err = ""
-    for delay in (0.0, 1.0, 1.0):
+    for delay in (0.0, 1.0, 2.0):
         if delay > 0:
             await asyncio.sleep(delay)
         try:
@@ -1134,7 +1233,7 @@ async def _cleanup_created_user(creds: GraphCredentials, user_id: str) -> Tuple[
     if not soft_deleted:
         return False, f"软删除失败: {last_err}"
 
-    for delay in (0.0, 1.0, 2.0, 3.0):
+    for delay in _PURGE_RETRY_DELAYS:
         if delay > 0:
             await asyncio.sleep(delay)
         try:
@@ -1214,7 +1313,7 @@ async def check_prefix_availability(
 
     try:
         creds, _ = get_org_credentials(org_id)
-        exists, conflict_reason = await _check_upn_exists_in_graph(creds, org_id, upn)
+        exists, conflict_reason = await _check_upn_exists_in_graph(creds, org_id, upn, prefix=prefix)
         if exists:
             return {"available": False, "upn": upn, "reason": conflict_reason}
         return {"available": True, "upn": upn, "reason": None}
@@ -1347,7 +1446,7 @@ async def submit_public_registration(
 
     # Pre-check UPN uniqueness to avoid burning quota or hitting Graph errors
     try:
-        exists, conflict_reason = await _check_upn_exists_in_graph(creds, org_id, upn)
+        exists, conflict_reason = await _check_upn_exists_in_graph(creds, org_id, upn, prefix=prefix)
         if exists:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict_reason or "该邮箱前缀已被占用")
     except HTTPException:
@@ -1452,6 +1551,12 @@ async def submit_public_registration(
                 message=fail_msg,
                 ip_address=client_ip,
             )
+            err_lower = (exc.message or "").lower()
+            if "proxyaddresses" in err_lower or "already exists" in err_lower:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="该邮箱前缀已被租户内其他账号、别名或邮件组占用，系统已自动撤销创建并退回注册码，请更换其他邮箱前缀重试",
+                ) from exc
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="许可分配失败，系统已自动撤销刚创建的账号并退回您的注册码，请稍后重新尝试",

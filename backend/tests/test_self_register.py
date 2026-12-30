@@ -32,8 +32,22 @@ def _make_campaign(auth_client, org_id, **overrides):
     return resp.json()
 
 
-def _mock_graph_env(monkeypatch, *, active_upns=None, deleted_upns=None, sku_available=10, fail_assign_times=0, deleted_filter_400=False):
+def _mock_graph_env(
+    monkeypatch,
+    *,
+    active_upns=None,
+    active_nicks=None,
+    group_nicks=None,
+    deleted_upns=None,
+    sku_available=10,
+    fail_assign_times=0,
+    fail_assign_msg="License assignment failed",
+    deleted_filter_400=False,
+):
+    monkeypatch.setattr(self_register_service, "_PURGE_RETRY_DELAYS", (0.0,))
     active_set = {u.lower() for u in (active_upns or [])}
+    nick_set = {n.lower() for n in (active_nicks or [])}
+    group_nick_set = {n.lower() for n in (group_nicks or [])}
     deleted_set = {u.lower() for u in (deleted_upns or [])}
     state = {"calls": [], "assign_attempts": 0}
 
@@ -41,14 +55,22 @@ def _mock_graph_env(monkeypatch, *, active_upns=None, deleted_upns=None, sku_ava
         state["calls"].append((method, path, params, json_body))
         if method == "GET" and path == "/users":
             flt = (params or {}).get("$filter", "").lower()
-            hit = any(f"'{u}'" in flt for u in active_set)
+            hit = any(f"'{u}'" in flt for u in active_set) or any(
+                f"mailnickname eq '{n}'" in flt or f"smtp:{n}@" in flt for n in nick_set
+            )
             return {"value": [{"id": "existing-user"}] if hit else []}
+        if method == "GET" and path == "/groups":
+            flt = (params or {}).get("$filter", "").lower()
+            hit = any(f"mailnickname eq '{n}'" in flt or f"smtp:{n}@" in flt for n in group_nick_set)
+            return {"value": [{"id": "existing-group"}] if hit else []}
         if method == "GET" and path == "/directory/deletedItems/microsoft.graph.user":
             if deleted_filter_400:
                 raise GraphAPIError("Unsupported filter", status_code=400)
             flt = (params or {}).get("$filter", "").lower()
             hit = any(f"'{u}'" in flt for u in deleted_set)
             return {"value": [{"id": "deleted-user"}] if hit else []}
+        if method == "GET" and path == "/directory/deletedItems/microsoft.graph.group":
+            return {"value": []}
         if method == "GET" and path == "/organization":
             return {"value": [{"countryLetterCode": "US"}]}
         if method == "POST" and path == "/users":
@@ -60,7 +82,7 @@ def _mock_graph_env(monkeypatch, *, active_upns=None, deleted_upns=None, sku_ava
         if method == "POST" and path.endswith("/assignLicense"):
             state["assign_attempts"] += 1
             if state["assign_attempts"] <= fail_assign_times:
-                raise GraphAPIError("License assignment failed", status_code=400)
+                raise GraphAPIError(fail_assign_msg, status_code=400)
             return {}
         if method == "DELETE" and path == "/users/new-uid-123":
             # Simulate soft delete
@@ -72,7 +94,10 @@ def _mock_graph_env(monkeypatch, *, active_upns=None, deleted_upns=None, sku_ava
     async def fake_get_all_pages(creds, path, params=None, extra_headers=None, max_pages=50):
         state["calls"].append(("GET_ALL", path, params, None))
         if path == "/domains":
-            return [{"id": "demo.example.com", "isVerified": True, "isDefault": True}]
+            return [
+                {"id": "demo.example.com", "isVerified": True, "isDefault": True},
+                {"id": "demo.onmicrosoft.com", "isVerified": True, "isInitial": True},
+            ]
         if path == "/subscribedSkus":
             return [
                 {
@@ -476,3 +501,47 @@ def test_public_rate_limiter_and_delete_campaign_preserves_records(auth_client, 
     )
     assert limited.status_code == 429
     public_check_rate_limiter._failures.clear()
+
+
+def test_proxy_address_group_and_assign_conflict_handling(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()
+    camp = _make_campaign(auth_client, org["id"], slug="proxy-test")
+    auth_client.post(
+        f"/api/self-register/campaigns/{camp['id']}/codes/shared",
+        json={"code": "PROXYCODE", "max_uses": 5},
+    )
+    _mock_graph_env(
+        monkeypatch,
+        active_nicks=["olduser"],
+        group_nicks=["sales"],
+        sku_available=5,
+        fail_assign_times=1,
+        fail_assign_msg="Another object with the same value for property proxyAddresses already exists.",
+    )
+
+    # Blocked by mailNickname / initial domain proxyAddresses
+    r_nick = auth_client.post(
+        "/api/public/register/proxy-test/check-availability",
+        json={"code": "PROXYCODE", "prefix": "olduser", "domain": "demo.example.com"},
+    )
+    assert r_nick.status_code == 200
+    assert r_nick.json()["available"] is False
+
+    # Blocked by group mail/proxyAddresses
+    r_grp = auth_client.post(
+        "/api/public/register/proxy-test/check-availability",
+        json={"code": "PROXYCODE", "prefix": "sales", "domain": "demo.example.com"},
+    )
+    assert r_grp.status_code == 200
+    assert r_grp.json()["available"] is False
+    assert "邮件组" in r_grp.json()["reason"]
+
+    # If assignLicense still hits proxyAddresses conflict, return 409 & roll back quota
+    r_sub = auth_client.post(
+        "/api/public/register/proxy-test/submit",
+        json={"code": "PROXYCODE", "prefix": "edgecase", "domain": "demo.example.com"},
+    )
+    assert r_sub.status_code == 409
+    assert "更换其他邮箱前缀" in r_sub.json()["detail"]
+    codes = auth_client.get(f"/api/self-register/campaigns/{camp['id']}/codes").json()["items"]
+    assert codes[0]["used_count"] == 0
