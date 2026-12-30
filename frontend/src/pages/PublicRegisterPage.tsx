@@ -445,7 +445,7 @@ export function PublicRegisterPage() {
                     placeholder="输入注册码或邀请码"
                     autoComplete="off"
                     required
-                    className="pl-9 h-10 font-mono"
+                    className="pl-9 font-mono"
                   />
                 </div>
               </Field>
@@ -457,7 +457,7 @@ export function PublicRegisterPage() {
                 hint={`${config.prefix_min_len}–${config.prefix_max_len} 位，支持字母、数字、点号(.)、下划线(_)和连字符(-)，提交前需先检查可用性`}
               >
                 <div className="space-y-1.5">
-                  <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                     {config.allowed_domains.length > 1 ? (
                       <div className="flex flex-1 min-w-0 gap-1.5">
                         <div className="relative flex-1 min-w-0">
@@ -469,7 +469,7 @@ export function PublicRegisterPage() {
                             placeholder="例如：zhangsan"
                             autoComplete="off"
                             required
-                            className="pl-9 h-10 font-mono"
+                            className="pl-9 font-mono"
                           />
                         </div>
                         <div className="flex items-center gap-1 sm:w-[156px] shrink-0">
@@ -477,7 +477,7 @@ export function PublicRegisterPage() {
                           <Select
                             value={effectiveDomain}
                             onChange={(e) => setDomain(e.target.value)}
-                            className="h-10 font-mono text-xs"
+                            className="font-mono text-xs"
                           >
                             {config.allowed_domains.map((d) => (
                               <option key={d} value={d}>
@@ -488,7 +488,7 @@ export function PublicRegisterPage() {
                         </div>
                       </div>
                     ) : (
-                      <div className="flex flex-1 min-w-0 h-10 rounded-lg border border-slate-200 hover:border-slate-300 bg-white overflow-hidden focus-within:ring-2 focus-within:ring-blue-500/25 focus-within:border-blue-500 transition-colors">
+                      <div className="flex flex-1 min-w-0 h-9 rounded-lg border border-slate-200 hover:border-slate-300 bg-white overflow-hidden focus-within:ring-2 focus-within:ring-blue-500/25 focus-within:border-blue-500 transition-colors">
                         <div className="relative flex-1 min-w-0 flex items-center">
                           <Mail className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
                           <input
@@ -498,7 +498,7 @@ export function PublicRegisterPage() {
                             placeholder="例如：zhangsan"
                             autoComplete="off"
                             required
-                            className="w-full h-full pl-9 pr-2 bg-transparent text-slate-900 placeholder:text-slate-400 font-mono text-sm focus:outline-none min-w-0"
+                            className="w-full h-full !min-h-0 pl-9 pr-2 bg-transparent text-slate-900 placeholder:text-slate-400 font-mono text-sm focus:outline-none min-w-0"
                           />
                         </div>
                         <div className="px-2.5 inline-flex items-center border-l border-slate-200 bg-slate-50 text-xs font-mono text-slate-600 shrink-0 select-none">
@@ -510,12 +510,12 @@ export function PublicRegisterPage() {
                     <Button
                       type="button"
                       variant={isPrefixVerified ? 'secondary' : 'primary'}
-                      size="sm"
+                      size="md"
                       loading={checking}
                       onClick={handleCheckAvailability}
-                      className="h-10 px-3 shrink-0"
+                      className="shrink-0"
                     >
-                      {isPrefixVerified ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <SearchCheck className="w-3.5 h-3.5" />}
+                      {isPrefixVerified ? <Check className="w-4 h-4 text-emerald-600" /> : <SearchCheck className="w-4 h-4" />}
                       {isPrefixVerified ? '已通过' : '检查可用性'}
                     </Button>
                   </div>
@@ -554,7 +554,7 @@ export function PublicRegisterPage() {
                       onChange={(e) => setDisplayName(e.target.value)}
                       placeholder="留空则默认使用邮箱前缀"
                       required={config.display_name_mode === 'required'}
-                      className="pl-9 h-10"
+                      className="pl-9"
                     />
                   </div>
                 </Field>
@@ -578,7 +578,7 @@ export function PublicRegisterPage() {
                         placeholder="输入符合要求的密码"
                         autoComplete="new-password"
                         required
-                        className="pl-9 pr-10 h-10"
+                        className="pl-9 pr-10"
                       />
                       <button
                         type="button"
@@ -619,7 +619,6 @@ export function PublicRegisterPage() {
                       autoComplete="new-password"
                       invalid={pwMismatch}
                       required
-                      className="h-10"
                     />
                   </Field>
                 </div>
@@ -641,7 +640,7 @@ export function PublicRegisterPage() {
                 variant="primary"
                 loading={submitting}
                 disabled={!isPrefixVerified || pwMismatch || (config.turnstile_enabled && !turnstileToken)}
-                className="w-full h-10"
+                className="w-full"
               >
                 {submitting ? '正在开通账号并分配许可…' : isPrefixVerified ? '提交注册' : '请先检查邮箱可用性'}
                 {!submitting && isPrefixVerified && <ArrowRight className="w-4 h-4" />}
