@@ -196,7 +196,7 @@ export function UserDrawer({
         const names = { display_name: '显示名称', given_name: '名', surname: '姓', usage_location: '地区', account_enabled: '启用状态' }
         for (const key of Object.keys(names) as (keyof typeof names)[]) {
           if (latest[key] !== detail[key]) {
-            const show = (v: string | boolean) => typeof v === 'boolean' ? (v ? '启用' : '禁用') : v || '空'
+            const show = (v: string | boolean | null) => v == null ? '未核实' : typeof v === 'boolean' ? (v ? '启用' : '禁用') : v || '空'
             changes.push(names[key] + ' ' + show(detail[key]) + ' → ' + show(latest[key]))
           }
         }
@@ -252,7 +252,7 @@ export function UserDrawer({
   }
 
   const handleToggleEnabled = async (enable: boolean) => {
-    if (!detail || loading || saving) return
+    if (!detail || detail.account_enabled == null || loading || saving) return
     setSaving(true)
     try {
       await api.updateUser(orgId, detail.id, { account_enabled: enable, original: { accountEnabled: detail.account_enabled } })
@@ -342,8 +342,8 @@ export function UserDrawer({
             <span className="inline-flex items-center gap-2.5 min-w-0">
               <UserAvatar name={detail.display_name} upn={detail.user_principal_name} size="md" />
               <span className="truncate">{detail.display_name}</span>
-              <Badge tone={detail.account_enabled ? 'success' : 'danger'}>
-                {detail.account_enabled ? '启用' : '禁用'}
+              <Badge tone={detail.account_enabled == null ? 'warning' : detail.account_enabled ? 'success' : 'danger'}>
+                {detail.account_enabled == null ? '状态未核实' : detail.account_enabled ? '启用' : '禁用'}
               </Badge>
             </span>
           ) : (
@@ -369,7 +369,7 @@ export function UserDrawer({
               >
                 重置密码
               </Button>
-              {detail.account_enabled ? (
+              {detail.account_enabled == null ? null : detail.account_enabled ? (
                 <Button
                   size="sm"
                   variant="secondary"

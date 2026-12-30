@@ -182,7 +182,7 @@ export interface UserRow {
   surname: string
   user_principal_name: string
   mail: string
-  account_enabled: boolean
+  account_enabled: boolean | null
   usage_location: string
   created_at: string | null
   roles: { id: string; display_name: string }[]

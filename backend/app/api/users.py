@@ -452,10 +452,10 @@ def _render_user_export(items: List[Dict[str, Any]], fmt: str, page: int) -> Res
             sanitize_spreadsheet_cell(u["given_name"]),
             sanitize_spreadsheet_cell(u["user_principal_name"]),
             sanitize_spreadsheet_cell(u["mail"]),
-            "启用" if u["account_enabled"] else "禁用",
+            "未核实" if u["account_enabled"] is None else ("启用" if u["account_enabled"] else "禁用"),
             sanitize_spreadsheet_cell(u["usage_location"]),
-            sanitize_spreadsheet_cell("; ".join(r["display_name"] for r in u["roles"])),
-            sanitize_spreadsheet_cell("; ".join(l["product_name"] for l in u["licenses"])),
+            "未核实" if u.get("roles_unknown") else sanitize_spreadsheet_cell("; ".join(r["display_name"] for r in u["roles"])),
+            "未核实" if u.get("licenses_unknown") else sanitize_spreadsheet_cell("; ".join(l["product_name"] for l in u["licenses"])),
             sanitize_spreadsheet_cell(u.get("created_at") or ""),
         ]
         for u in items

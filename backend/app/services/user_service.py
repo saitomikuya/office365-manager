@@ -230,31 +230,44 @@ async def _get_role_assignment_map(
     return await get_or_load_async(org_cache, cache_key, 300.0, _load, force_refresh=force_refresh)
 
 
+def _account_state(user: Dict[str, Any]) -> Optional[bool]:
+    enabled = user.get("accountEnabled")
+    return enabled if type(enabled) is bool else None
+
+
+def _read_licenses(user: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    entries = user.get("assignedLicenses")
+    if isinstance(entries, list) and all(isinstance(x, dict) and isinstance(x.get("skuId"), str)
+                                         and x.get("skuId") for x in entries):
+        return entries
+    return None
+
+
 def _format_user_row(
     u: Dict[str, Any],
     user_roles_map: Optional[Dict[str, List[Dict[str, str]]]],
     sku_id_to_name: Dict[str, str],
 ) -> Dict[str, Any]:
     uid = u.get("id") or ""
-    assigned = u.get("assignedLicenses") or []
+    assigned = _read_licenses(u)
     license_labels = [
         {
             "sku_id": lic.get("skuId"),
             "product_name": sku_id_to_name.get(lic.get("skuId") or "", lic.get("skuId") or ""),
         }
-        for lic in assigned
-        if lic.get("skuId")
+        for lic in assigned or []
     ]
     roles = (user_roles_map or {}).get(uid, [])
     return {
         "id": uid,
         "roles_unknown": user_roles_map is None,
+        "licenses_unknown": assigned is None,
         "display_name": u.get("displayName") or "",
         "given_name": u.get("givenName") or "",
         "surname": u.get("surname") or "",
         "user_principal_name": u.get("userPrincipalName") or "",
         "mail": u.get("mail") or "",
-        "account_enabled": bool(u.get("accountEnabled", True)),
+        "account_enabled": _account_state(u),
         "usage_location": u.get("usageLocation") or "",
         "created_at": u.get("createdDateTime"),
         "roles": [{"id": r["id"], "display_name": r["display_name"]} for r in roles],
@@ -318,7 +331,7 @@ async def read_changed_users(org_id: str, user_ids: List[str]) -> List[Dict[str,
         for row in rows:
             if (not isinstance(row, dict) or row.get("id") not in chunk
                     or type(row.get("accountEnabled")) is not bool or not row.get("userPrincipalName")
-                    or not isinstance(row.get("assignedLicenses"), list)):
+                    or _read_licenses(row) is None):
                 raise GraphAPIError("账号状态或许可不完整，请稍后刷新")
             results.append(_format_user_row(row, None, {}))
     if len({r["id"] for r in results}) != len(results):
@@ -453,7 +466,7 @@ async def list_users(
             for u in fetched:
                 if not u:
                     continue
-                if account_enabled is not None and bool(u.get("accountEnabled", True)) != account_enabled:
+                if account_enabled is not None and _account_state(u) != account_enabled:
                     continue
                 if domain_clean and not (u.get("userPrincipalName") or "").lower().endswith(f"@{domain_clean}"):
                     continue
@@ -639,7 +652,7 @@ async def list_users(
                             ql = search_clean.lower()
                             matched = [
                                 u for u in all_users
-                                if (account_enabled is None or bool(u.get("accountEnabled", True)) == account_enabled)
+                                if (account_enabled is None or _account_state(u) == account_enabled)
                                 and (not domain_clean or (u.get("userPrincipalName") or "").lower().endswith(f"@{domain_clean}"))
                                 and ql in " ".join([
                                     u.get("displayName") or "",
@@ -722,7 +735,8 @@ async def get_user_detail(org_id: str, user_id: str) -> Dict[str, Any]:
             )
 
     licenses = []
-    for lic in user.get("assignedLicenses") or []:
+    assigned = _read_licenses(user)
+    for lic in assigned or []:
         sid = lic.get("skuId")
         if not sid:
             continue
@@ -731,14 +745,14 @@ async def get_user_detail(org_id: str, user_id: str) -> Dict[str, Any]:
 
     return {
         "roles_unknown": roles_unknown,
-        "licenses_unknown": not isinstance(user.get("assignedLicenses"), list),
+        "licenses_unknown": assigned is None,
         "id": user.get("id"),
         "display_name": user.get("displayName") or "",
         "given_name": user.get("givenName") or "",
         "surname": user.get("surname") or "",
         "user_principal_name": user.get("userPrincipalName") or "",
         "mail": user.get("mail") or "",
-        "account_enabled": bool(user.get("accountEnabled", True)),
+        "account_enabled": _account_state(user),
         "usage_location": user.get("usageLocation") or "",
         "user_type": user.get("userType") or "Member",
         "created_at": user.get("createdDateTime"),
@@ -916,7 +930,10 @@ async def update_user(
             current = await graph_client.request(creds, "GET", f"/users/{enc_user_id}",
                                                  params={"$select": ",".join(fields)})
             for key in fields:
-                if key not in original or key not in current or (current[key] or "") != (original[key] or ""):
+                if key == "accountEnabled":
+                    if _account_state(current) is None or _account_state(current) is not _account_state(original):
+                        raise DirectoryConflict("账号状态已变化或未核实，请刷新后核对。")
+                elif key not in original or key not in current or (current[key] or "") != (original[key] or ""):
                     raise DirectoryConflict("用户信息已变化，请刷新后核对。已保留其他管理员的更改。")
     await graph_client.request(creds, "PATCH", f"/users/{enc_user_id}", json_body=patch)
     invalidate_org_user_cache(org_id)
@@ -944,7 +961,7 @@ async def update_user_licenses(
     if target_sku_ids is not None or original_sku_ids is not None or remove_sku_ids:
         user = await graph_client.request(creds, "GET", f"/users/{enc_user_id}",
                                           params={"$select": "assignedLicenses,licenseAssignmentStates,usageLocation"})
-        current_lics = user.get("assignedLicenses")
+        current_lics = _read_licenses(user)
         if not isinstance(current_lics, list):
             raise ValueError("无法读取现有许可，已停止保存")
         current_ids = {lic.get("skuId") for lic in current_lics if lic.get("skuId")}

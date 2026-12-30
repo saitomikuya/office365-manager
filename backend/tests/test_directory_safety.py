@@ -81,3 +81,16 @@ def test_partial_creation_reports_actual_licensing(auth_client, create_sample_or
     assert result["license_status"] == "failed"
     log = auth_client.get("/api/audit-logs?category=user").json()["items"][0]
     assert log["status"] == "warning" and "许可=failed" in log["detail"]
+
+
+@pytest.mark.parametrize("raw", [{}, {"accountEnabled": None}, {"accountEnabled": "false", "assignedLicenses": [{}]}])
+def test_unconfirmed_user_state_is_not_reported_as_enabled_or_unlicensed(raw):
+    from app.api.users import _render_user_export
+    from app.services.user_service import _format_user_row
+    row = _format_user_row({"id": "u", **raw}, None, {})
+    assert row["account_enabled"] is None and row["roles_unknown"] and row["licenses_unknown"]
+    csv = _render_user_export([row], "csv", 1).body.decode("utf-8-sig")
+    assert csv.count("未核实") == 3
+    known = _format_user_row({"id": "u", "accountEnabled": False, "assignedLicenses": []}, {}, {})
+    assert known["account_enabled"] is False and not known["licenses_unknown"]
+    assert "禁用" in _render_user_export([known], "csv", 1).body.decode("utf-8-sig")

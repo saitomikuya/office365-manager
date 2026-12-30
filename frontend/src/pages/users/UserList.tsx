@@ -237,6 +237,8 @@ export function UserList({
   const selectedUsers = locked ? [] : users.filter((u) => selection.includes(u.id))
   const selectedIds = selectedUsers.map((u) => u.id)
   const largeBatch = selectedIds.length > 20
+  const stateUnknown = selectedUsers.some(u => u.account_enabled == null)
+  const stateHint = stateUnknown ? '请先取消选择状态未核实的账号' : undefined
   const hasProtected = selectedUsers.some((u) => u.roles_unknown || u.roles.length > 0)
   const hasFilters = Boolean(searchInput.trim() || statusFilter || roleFilter || domainFilter)
   const filterCount = [statusFilter, roleFilter, domainFilter].filter(Boolean).length
@@ -566,7 +568,7 @@ export function UserList({
                         <div className="flex items-center gap-1.5 min-w-0">
                           <button type="button" className="text-sm text-left font-semibold text-slate-900 truncate" aria-label={`打开 ${u.user_principal_name}`}>{u.display_name || u.user_principal_name}</button>
                           {prependedIds.has(u.id) && <Badge tone="primary">同步中</Badge>}
-                          {u.account_enabled ? (
+                          {u.account_enabled == null ? <Badge tone="warning">状态未核实</Badge> : u.account_enabled ? (
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" title="已启用" />
                           ) : (
                             <Badge tone="danger">禁用</Badge>
@@ -605,7 +607,7 @@ export function UserList({
                           items={[
                             { label: '管理', icon: <Users className="w-4 h-4" />, onClick: () => onOpenUser(u) },
                             { label: '重置密码', icon: <KeyRound className="w-4 h-4" />, onClick: () => onResetPassword(u) },
-                            u.account_enabled
+                            u.account_enabled == null ? { label: '状态未核实', disabled: true } : u.account_enabled
                               ? {
                                   label: '禁用',
                                   icon: <UserX className="w-4 h-4" />,
@@ -722,8 +724,8 @@ export function UserList({
                           </div>
                         </td>
                         <td className="whitespace-nowrap">
-                          <Badge tone={u.account_enabled ? 'success' : 'danger'}>
-                            {u.account_enabled ? '启用' : '禁用'}
+                          <Badge tone={u.account_enabled == null ? 'warning' : u.account_enabled ? 'success' : 'danger'}>
+                            {u.account_enabled == null ? '未核实' : u.account_enabled ? '启用' : '禁用'}
                           </Badge>
                         </td>
                         <td className="whitespace-nowrap">
@@ -788,7 +790,7 @@ export function UserList({
                               items={[
                                 { label: '管理', icon: <Users className="w-4 h-4" />, onClick: () => onOpenUser(u) },
                                 { label: '重置密码', icon: <KeyRound className="w-4 h-4" />, onClick: () => onResetPassword(u) },
-                                u.account_enabled
+                                u.account_enabled == null ? { label: '状态未核实', disabled: true } : u.account_enabled
                                   ? {
                                       label: '禁用',
                                       icon: <UserX className="w-4 h-4" />,
@@ -907,12 +909,14 @@ export function UserList({
           </Button>
         }
       >
-        {largeBatch ? <Button size="sm" disabled={batchRunning} icon={<ToggleLeft size={16} />}
+        {largeBatch ? <Button size="sm" disabled={batchRunning || stateUnknown} title={stateHint} icon={<ToggleLeft size={16} />}
           onClick={() => sendToTask('batch_status')}>启用 / 禁用</Button> : <>
         <Button
           size="sm"
           variant="secondary"
           loading={batchRunning}
+          disabled={stateUnknown}
+          title={stateHint}
           icon={<UserCheck className="w-3.5 h-3.5" />}
           onClick={() => setBatchConfirm({ action: 'enable', ids: selectedIds, labels: selectedUsers.map(u => u.user_principal_name) })}
         >
@@ -921,7 +925,8 @@ export function UserList({
         <Button
           size="sm"
           variant="secondary"
-          disabled={batchRunning}
+          disabled={batchRunning || stateUnknown}
+          title={stateHint}
           icon={<UserX className="w-3.5 h-3.5" />}
           onClick={() => {
             setDisableRevoke(true)
