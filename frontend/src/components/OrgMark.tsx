@@ -1,12 +1,10 @@
 import React from 'react'
-import { useOrg } from '../context/OrgContext'
 import type { Organization } from '../api/types'
 
 const colors = ['#3e68eb', '#7a53d3', '#00897f', '#bc5940', '#3779a5']
 
 export function OrgMark({ org, small = false }: { org: Organization; small?: boolean }) {
-  const { orgs } = useOrg()
-  const index = Math.max(0, orgs.findIndex((item) => item.id === org.id))
+  const index = Array.from(org.id).reduce((n, c) => (n * 31 + c.charCodeAt(0)) % colors.length, 0)
   return (
     <span
       aria-hidden="true"

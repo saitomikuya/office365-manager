@@ -1,5 +1,6 @@
 import React, { Suspense } from 'react'
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { createBrowserRouter, Navigate, Route, RouterProvider, Routes, useLocation } from 'react-router-dom'
+import { LeaveGuard } from './context/LeaveGuard'
 import { Layout } from './components/Layout'
 import { ToastProvider } from './components/Toast'
 import { AuthProvider, useAuth } from './context/AuthContext'
@@ -70,100 +71,105 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>
 }
 
+const router = createBrowserRouter([{
+  path: '*',
+  element: <LeaveGuard>
+  <Suspense fallback={<div className="min-h-screen bg-canvas" />}>
+    <Routes>
+      <Route
+        path="/login"
+        element={
+          <ErrorBoundary>
+            <LoginPage />
+          </ErrorBoundary>
+        }
+      />
+      <Route
+        path="/r/:slug"
+        element={
+          <ErrorBoundary>
+            <PublicRegisterPage />
+          </ErrorBoundary>
+        }
+      />
+      <Route
+        element={
+          <ProtectedRoute>
+            <Layout />
+          </ProtectedRoute>
+        }
+      >
+        <Route
+          path="/dashboard"
+          element={
+            <RouteView>
+              <DashboardPage />
+            </RouteView>
+          }
+        />
+        <Route
+          path="/users"
+          element={
+            <RouteView>
+              <UsersPage />
+            </RouteView>
+          }
+        />
+        <Route path="/recycle-bin" element={<Navigate to="/users?tab=deleted" replace />} />
+        <Route
+          path="/tasks"
+          element={
+            <RouteView>
+              <TasksPage />
+            </RouteView>
+          }
+        />
+        <Route
+          path="/tasks/:taskId"
+          element={
+            <RouteView>
+              <TaskDetailPage />
+            </RouteView>
+          }
+        />
+        <Route
+          path="/self-register"
+          element={
+            <RouteView>
+              <SelfRegisterPage />
+            </RouteView>
+          }
+        />
+        <Route
+          path="/orgs"
+          element={
+            <RouteView>
+              <OrganizationsPage />
+            </RouteView>
+          }
+        />
+        <Route
+          path="/settings"
+          element={
+            <RouteView>
+              <SettingsPage />
+            </RouteView>
+          }
+        />
+        <Route path="/" element={<Navigate to="/dashboard" replace />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/dashboard" replace />} />
+    </Routes>
+  </Suspense>
+  </LeaveGuard>,
+}])
+
 export function App() {
   return (
     <ToastProvider>
       <AuthProvider>
         <OrgProvider>
-          <BrowserRouter>
-            <Suspense fallback={<div className="min-h-screen bg-canvas" />}>
-              <Routes>
-                <Route
-                  path="/login"
-                  element={
-                    <ErrorBoundary>
-                      <LoginPage />
-                    </ErrorBoundary>
-                  }
-                />
-                <Route
-                  path="/r/:slug"
-                  element={
-                    <ErrorBoundary>
-                      <PublicRegisterPage />
-                    </ErrorBoundary>
-                  }
-                />
-                <Route
-                  element={
-                    <ProtectedRoute>
-                      <Layout />
-                    </ProtectedRoute>
-                  }
-                >
-                  <Route
-                    path="/dashboard"
-                    element={
-                      <RouteView>
-                        <DashboardPage />
-                      </RouteView>
-                    }
-                  />
-                  <Route
-                    path="/users"
-                    element={
-                      <RouteView>
-                        <UsersPage />
-                      </RouteView>
-                    }
-                  />
-                  <Route path="/recycle-bin" element={<Navigate to="/users?tab=deleted" replace />} />
-                  <Route
-                    path="/tasks"
-                    element={
-                      <RouteView>
-                        <TasksPage />
-                      </RouteView>
-                    }
-                  />
-                  <Route
-                    path="/tasks/:taskId"
-                    element={
-                      <RouteView>
-                        <TaskDetailPage />
-                      </RouteView>
-                    }
-                  />
-                  <Route
-                    path="/self-register"
-                    element={
-                      <RouteView>
-                        <SelfRegisterPage />
-                      </RouteView>
-                    }
-                  />
-                  <Route
-                    path="/orgs"
-                    element={
-                      <RouteView>
-                        <OrganizationsPage />
-                      </RouteView>
-                    }
-                  />
-                  <Route
-                    path="/settings"
-                    element={
-                      <RouteView>
-                        <SettingsPage />
-                      </RouteView>
-                    }
-                  />
-                  <Route path="/" element={<Navigate to="/dashboard" replace />} />
-                </Route>
-                <Route path="*" element={<Navigate to="/dashboard" replace />} />
-              </Routes>
-            </Suspense>
-          </BrowserRouter>
+          <RouterProvider router={router} />
         </OrgProvider>
       </AuthProvider>
     </ToastProvider>

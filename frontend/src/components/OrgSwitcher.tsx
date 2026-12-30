@@ -1,0 +1,133 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { Check, ChevronDown, Pin, Search } from 'lucide-react'
+import type { Organization } from '../api/types'
+import { useOrg } from '../context/OrgContext'
+import { StatusDot, cn } from '../ui'
+
+export function matchesOrganization(org: Organization, query: string) {
+  const term = query.trim().toLowerCase()
+  return !term || [org.name, org.cloud_env_label, org.notes, org.client_id, org.tenant_id, org.default_domain]
+    .some(value => value?.toLowerCase().includes(term))
+}
+
+export function OrgSwitcher() {
+  const { orgs, activeOrgId, activeOrg, setActiveOrgId, loading, pinned, shortcuts } = useOrg()
+  const navigate = useNavigate()
+  const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  const [cursor, setCursor] = useState(0)
+  const [limit, setLimit] = useState(40)
+  const wrap = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const filtered = useMemo(() => {
+    if (!open) return []
+    const preferred = new Set(shortcuts.map(o => o.id))
+    return [...shortcuts, ...orgs.filter(o => !preferred.has(o.id))].filter(o => matchesOrganization(o, q))
+  }, [open, orgs, shortcuts, q])
+  const close = () => {
+    setOpen(false)
+    button.current?.focus()
+  }
+  const choose = (org?: Organization) => {
+    if (!org) return
+    setActiveOrgId(org.id)
+    close()
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const outside = (event: Event) => {
+      if (!wrap.current?.contains(event.target as Node)) setOpen(false)
+    }
+    window.addEventListener('pointerdown', outside)
+    window.addEventListener('focusin', outside)
+    return () => {
+      window.removeEventListener('pointerdown', outside)
+      window.removeEventListener('focusin', outside)
+    }
+  }, [open])
+  useEffect(() => {
+    if (!open) return
+    list.current?.querySelector<HTMLElement>('[data-focused="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [cursor, open, q])
+
+  if (loading && !orgs.length) return <div className="h-9 w-36 rounded-lg bg-slate-100 animate-pulse" />
+  if (!orgs.length) return <Link to="/orgs?add=1" className="text-sm text-blue-600">新增组织</Link>
+  return (
+    <div ref={wrap} className="relative min-w-0 flex">
+      <button
+        ref={button} type="button" aria-haspopup="listbox" aria-expanded={open}
+        aria-label={`切换组织，当前 ${activeOrg?.name || '未选择'}`}
+        onClick={() => {
+          setOpen(!open)
+          setCursor(0)
+          setLimit(40)
+          setQ('')
+        }}
+        className="inline-flex items-center gap-2 h-9 px-2.5 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-sm transition-colors w-full sm:w-auto max-w-full sm:max-w-[300px] cursor-pointer shadow-xs"
+      >
+        <StatusDot status={activeOrg?.api_status} />
+        <span className="font-medium text-slate-900 truncate">{activeOrg?.name || '选择组织'}</span>
+        <span className="text-xs text-slate-500 shrink-0 hidden sm:inline">{activeOrg?.cloud_env_label}</span>
+        <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+      </button>
+      {open && (
+        <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-[min(348px,calc(100vw-4.5rem))] bg-white border border-slate-200 rounded-xl shadow-lg p-1.5">
+          <div className="flex items-center gap-2 px-2.5 my-1 h-10 border-b border-slate-100">
+            <Search className="w-4 h-4 text-slate-500" />
+            <input
+              autoFocus role="combobox" aria-expanded aria-controls="org-options" aria-label="搜索组织" autoComplete="off"
+              aria-activedescendant={filtered[cursor] ? `org-option-${cursor}` : undefined}
+              className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none"
+              value={q} onChange={e => { setQ(e.target.value); setCursor(0); setLimit(40) }}
+              placeholder="名称、域名、备注或 ID"
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Escape') close()
+                else if (e.key === 'Enter') choose(filtered[cursor])
+                else if (['ArrowDown', 'ArrowUp'].includes(e.key) && filtered.length) {
+                  e.preventDefault()
+                  const index = Math.max(0, Math.min(filtered.length - 1, cursor + (e.key === 'ArrowDown' ? 1 : -1)))
+                  if (index >= limit) setLimit(n => n + 40)
+                  setCursor(index)
+                }
+              }}
+            />
+            <span className="text-xs text-slate-500 tabular-nums">{filtered.length}</span>
+          </div>
+          <div ref={list} id="org-options" role="listbox" aria-label="组织列表"
+            className="max-h-[min(42vh,300px)] overflow-y-auto overscroll-contain scrollbar-thin"
+            onScroll={e => {
+              const t = e.currentTarget
+              if (limit < filtered.length && t.scrollHeight - t.scrollTop - t.clientHeight < 60) setLimit(n => n + 40)
+            }}>
+            {!filtered.length && <div className="p-4 text-sm text-slate-500 text-center">未找到组织</div>}
+            {filtered.slice(0, limit).map((org, index) => (
+              <button key={org.id} id={`org-option-${index}`} data-focused={index === cursor} type="button"
+                role="option" tabIndex={-1} aria-selected={org.id === activeOrgId} onClick={() => choose(org)}
+                className={cn("w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-sm hover:bg-slate-100",
+                  index === cursor ? "bg-blue-50 text-blue-700" : "text-slate-700")}>
+                <StatusDot status={org.api_status} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{org.name}</span>
+                  <span className="block truncate text-xs text-slate-500">
+                    {org.cloud_env_label}{org.default_domain && ' · ' + org.default_domain}
+                    {org.api_status === 'error' && ' · 连接异常'}
+                  </span>
+                </span>
+                {pinned.includes(org.id) && <Pin className="w-3.5 h-3.5 text-slate-500" />}
+                {org.id === activeOrgId && <Check className="w-4 h-4 text-blue-600" />}
+              </button>
+            ))}
+          </div>
+          <button type="button" onClick={() => { close(); navigate('/orgs') }}
+            className="w-full border-t border-slate-100 mt-1 px-2.5 py-2 text-left text-sm text-blue-600 hover:bg-blue-50 rounded-lg">
+            管理组织 →
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}

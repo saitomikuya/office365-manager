@@ -5,7 +5,35 @@ export interface AuthUser {
   version?: string
 }
 
+export interface Overview {
+  id: string
+  checked_at: string | null
+  stale: boolean
+  incomplete: string[]
+  default_domain?: string | null
+  total_users?: number | null
+  global_admin_count?: number | null
+  roles_unknown?: boolean
+  pending?: number
+  alerts?: number
+  first_alert?: string | null
+  renewal_days?: number | null
+  products?: number
+}
+
+export type ScanKind = 'connection' | 'permissions' | 'summary'
+export interface Scan {
+  id: string
+  kind: ScanKind
+  total: number
+  done: number
+  running: boolean
+  cancelled: boolean
+  result: { total: number; ok: number; error: number; partial?: number; results: (OrgPermissionCheckResult | Organization)[] } | null
+}
+
 export interface Organization {
+  default_domain?: string | null
   id: string
   name: string
   cloud_env: 'global' | 'china'
@@ -117,6 +145,8 @@ export interface RoleSummary {
 }
 
 export interface TenantSummary {
+  overview: Overview
+  incomplete: string[]
   organization: Organization | null
   tenant_display_name: string
   country_code: string
@@ -211,6 +241,7 @@ export interface BatchTask {
 }
 
 export interface BatchTaskDetail extends BatchTask {
+  pending_review: number
   failures: { reason: string; count: number }[]
   logs: string[]
   log_truncated: boolean
@@ -221,6 +252,7 @@ export interface BatchTaskDetail extends BatchTask {
     display_name: string | null
     password: string | null
     status: string
+    pending_review: boolean
     message: string | null
     processed_at: string | null
   }[]
@@ -290,6 +322,9 @@ export interface TestCredentialsResult {
 }
 
 export interface DashboardData {
+  overview: Overview[]
+  scans: Scan[]
+  metrics: Record<string, number>
   is_default_password: boolean
   org_stats: {
     total: number
@@ -358,6 +393,7 @@ export interface RegistrationCampaign {
   success_message: string
   total_codes: number
   active_codes: number
+  pending_count: number
   success_count: number
   failed_count: number
   created_at: string | null
@@ -418,7 +454,10 @@ export interface RegistrationRecord {
   user_principal_name: string
   display_name: string
   assigned_sku_ids: string[]
-  status: 'success' | 'failed'
+  status: 'success' | 'failed' | 'pending' | 'partial'
+  review_step?: string | null
+  object_id?: string | null
+  next_check?: string | null
   status_label: string
   message: string
   ip_address: string

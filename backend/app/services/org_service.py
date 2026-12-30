@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import cipher, sanitize_spreadsheet_cell
 from app.db.database import db_session
-from app.db.models import BatchTask, Organization, OrganizationSnapshot, RegistrationHold, SystemSetting, to_utc_iso, utcnow
+from app.db.models import BatchTask, Organization, OrganizationSnapshot, RegistrationCampaign, RegistrationHold, SystemSetting, to_utc_iso, utcnow
 from app.services.cache import get_or_load_async, invalidate_org_cache, org_cache
 from app.services.graph_client import GraphAPIError, GraphCredentials, graph_client
 from app.services.sku_service import get_product_name, get_sku_map
@@ -236,6 +236,10 @@ def update_organization(
             exclude_org_id=org.id,
             allow_duplicate_tenant=allow_duplicate_tenant,
         )
+
+        for campaign in db.scalars(select(RegistrationCampaign).where(RegistrationCampaign.org_id == org_id)):
+            campaign.enabled = False
+            campaign.updated_at = utcnow()
 
     if creds_changed:
         check_org_tasks(db, org_id)

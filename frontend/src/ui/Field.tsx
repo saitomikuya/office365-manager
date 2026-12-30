@@ -3,6 +3,12 @@ import { createPortal } from 'react-dom'
 import { Check, ChevronDown } from 'lucide-react'
 import { cn } from './cn'
 
+const FieldLabel = React.createContext<string | undefined>(undefined)
+function useFieldLabel(ariaLabel?: string) {
+  const id = React.useContext(FieldLabel)
+  return ariaLabel ? undefined : id
+}
+
 export function Field({
   label,
   required,
@@ -20,15 +26,16 @@ export function Field({
   className?: string
   children: React.ReactNode
 }) {
+  const labelId = React.useId()
   return (
     <div className={cn('space-y-1 min-w-0', className)}>
       {label && (
-        <label htmlFor={htmlFor} className="block text-[13.5px] font-medium text-slate-700">
+        <label id={labelId} htmlFor={htmlFor} className="block text-[13.5px] font-medium text-slate-700">
           {label}
           {required && <span className="text-rose-500 ml-0.5">*</span>}
         </label>
       )}
-      {children}
+      <FieldLabel.Provider value={label && !htmlFor ? labelId : undefined}>{children}</FieldLabel.Provider>
       {error ? (
         <p role="alert" className="text-xs text-rose-600 leading-snug">
           {error}
@@ -50,6 +57,7 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> 
 export const Input = forwardRef<HTMLInputElement, InputProps>(({ invalid, className, ...rest }, ref) => (
   <input
     ref={ref}
+    aria-labelledby={useFieldLabel(rest['aria-label'])}
     aria-invalid={invalid || undefined}
     className={cn(
       'h-9',
@@ -111,6 +119,7 @@ export interface SelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectE
 
 export const Select = forwardRef<HTMLButtonElement, SelectProps>(
   ({ invalid, className, children, value, defaultValue, onChange, disabled, title, id, name, required, ...rest }, ref) => {
+    const fieldLabel = useFieldLabel(rest['aria-label'])
     const hasWidth = /(^|\s)(?:[a-z]+:)?w-/.test(className || '')
     const options = useMemo(() => parseSelectOptions(children), [children])
     const [internalValue, setInternalValue] = useState<string>(() =>
@@ -258,6 +267,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
           aria-required={required || undefined}
           aria-invalid={invalid || undefined}
           aria-label={rest['aria-label']}
+          aria-labelledby={rest['aria-labelledby'] || fieldLabel}
           title={title || selectedOption?.text}
           disabled={disabled}
           onClick={(e) => {
@@ -348,6 +358,7 @@ export interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextArea
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(({ invalid, className, ...rest }, ref) => (
   <textarea
     ref={ref}
+    aria-labelledby={useFieldLabel(rest['aria-label'])}
     aria-invalid={invalid || undefined}
     className={cn(
       inputBase,

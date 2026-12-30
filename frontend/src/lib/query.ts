@@ -76,6 +76,15 @@ export function setQueryData<T>(key: string, data: T) {
   publish(key, { data, ts: Date.now() })
 }
 
+/** Patch projections already on screen. Keep their own expiry and invalidation state. */
+export function patchQueries<T>(prefix: string, update: (data: T) => T) {
+  for (const [key, entry] of [...cache]) {
+    if (!key.startsWith(prefix) || entry.pending || !entry.data) continue
+    const next = update(entry.data as T)
+    if (next !== entry.data) publish(key, { ...entry, data: next })
+  }
+}
+
 export interface UseQueryOptions<T> {
   staleTime?: number
   keepPrevious?: boolean
@@ -94,7 +103,16 @@ export function useQuery<T>(key: string | null, fetcher: Fetcher<T>, opts: UseQu
     subs.add(fn)
     return () => {
       subs.delete(fn)
-      if (!subs.size) listeners.delete(key)
+      if (!subs.size) {
+        listeners.delete(key)
+        // Allow StrictMode and a sibling subscribing in the same commit to retain the shared read.
+        queueMicrotask(() => {
+          const old = cache.get(key)
+          if (listeners.has(key) || !old?.pending) return
+          old.controller?.abort()
+          publish(key, old.data === undefined ? undefined : { data: old.data, ts: old.ts })
+        })
+      }
     }
   }, [key])
   const entry = useSyncExternalStore(subscribe, () => key ? cache.get(key) as Entry<T> | undefined : undefined)
@@ -143,5 +161,5 @@ export function useQuery<T>(key: string | null, fetcher: Fetcher<T>, opts: UseQu
   const error = entry?.error || ''
   const data = entry?.data ?? (key && keepPrevious && !error ? previous.current : undefined)
   const loading = Boolean(key && data === undefined && !error)
-  return { data, error, loading, fetching: loading || Boolean(entry?.pending), refetch, mutate }
+  return { data, error, loading, previousData: data !== undefined && entry?.data === undefined, fetching: loading || Boolean(entry?.pending), refetch, mutate }
 }

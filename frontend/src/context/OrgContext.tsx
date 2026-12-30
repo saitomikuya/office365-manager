@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState, useMemo } from 'react'
 import { api } from '../api/client'
 import type { Organization } from '../api/types'
 import { useAuth } from './AuthContext'
@@ -7,6 +7,9 @@ const STORAGE_KEY = 'o365_active_org_id'
 
 interface OrgContextValue {
   orgs: Organization[]
+  shortcuts: Organization[]
+  pinned: string[]
+  togglePin: (id: string) => void
   activeOrgId: string
   activeOrg: Organization | null
   loading: boolean
@@ -23,6 +26,29 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   const [orgs, setOrgs] = useState<Organization[]>([])
   const [activeOrgId, setActiveOrgIdState] = useState('')
   const key = STORAGE_KEY + ':' + (user?.username || '')
+  const [recent, setRecent] = useState<string[]>([])
+  const [pinned, setPinned] = useState<string[]>([])
+  useEffect(() => {
+    const read = (suffix: string): string[] => {
+      try {
+        const data = JSON.parse(localStorage.getItem(key + suffix) || '[]')
+        return Array.isArray(data) ? data.filter(v => typeof v === 'string') : []
+      } catch { return [] }
+    }
+    setPinned(read(':pinned'))
+    setRecent(read(':recent'))
+  }, [key])
+  const togglePin = useCallback((id: string) => {
+    setPinned(old => {
+      const next = old.includes(id) ? old.filter(k => k !== id) : [id, ...old]
+      localStorage.setItem(key + ':pinned', JSON.stringify(next))
+      return next
+    })
+  }, [key])
+  const shortcuts = useMemo(() => {
+    const byId = new Map(orgs.map(org => [org.id, org]))
+    return [...new Set([...pinned, activeOrgId, ...recent])].flatMap(id => byId.get(id) || [])
+  }, [activeOrgId, pinned, recent, orgs])
   const [error, setError] = useState('')
   const seq = useRef(0)
   const [loading, setLoading] = useState(false)
@@ -30,7 +56,14 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   const setActiveOrgId = useCallback(
     (id: string) => {
       setActiveOrgIdState(id)
-      if (id) localStorage.setItem(key, id)
+      if (id) {
+        localStorage.setItem(key, id)
+        setRecent(old => {
+          const next = [id, ...old.filter(o => o !== id)].slice(0, 12)
+          localStorage.setItem(key + ':recent', JSON.stringify(next))
+          return next
+        })
+      }
       else localStorage.removeItem(key)
     },
     [key],
@@ -84,12 +117,13 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       if (
         cur.api_status === updated.api_status &&
         cur.api_latency_ms === updated.api_latency_ms &&
-        cur.api_checked_at === updated.api_checked_at
+        cur.api_checked_at === updated.api_checked_at &&
+        cur.default_domain === updated.default_domain
       ) {
         return prev
       }
       const next = [...prev]
-      next[idx] = { ...cur, ...updated }
+      next[idx] = { ...cur, ...updated, default_domain: updated.default_domain ?? cur.default_domain }
       return next
     })
   }, [])
@@ -97,7 +131,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   const activeOrg = orgs.find((o) => o.id === activeOrgId) || null
 
   return (
-    <OrgContext.Provider value={{ orgs, activeOrgId, activeOrg, loading, error, setActiveOrgId, refreshOrgs, mergeOrgStatus }}>
+    <OrgContext.Provider value={{ orgs, shortcuts, pinned, togglePin, activeOrgId, activeOrg, loading, error, setActiveOrgId, refreshOrgs, mergeOrgStatus }}>
       {children}
     </OrgContext.Provider>
   )

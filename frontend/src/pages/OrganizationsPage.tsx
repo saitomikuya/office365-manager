@@ -1,630 +1,150 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import {
-  AlertTriangle,
-  BarChart3,
-  Building2,
-  Download,
-  Edit3,
-  FileDown,
-  MoreHorizontal,
-  Plus,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  Trash2,
-  Upload,
-  Users,
-} from 'lucide-react'
+import { Building2, Download, FileDown, KeyRound, Search, Upload } from 'lucide-react'
 import { api, downloadFile } from '../api/client'
-import type { Organization, OrgPermissionCheckResult, TenantSummary } from '../api/types'
-import { OrgFormModal, OrgImportModal, OrgPermissionModal, OrgSummaryModal } from '../components/OrgModals'
-import { OrgMark } from '../components/OrgMark'
+import type { Organization } from '../api/types'
+import { OrganizationList, Pager } from '../components/OrganizationList'
+import { useOrgTools } from '../components/OrganizationTools'
+import { matchesOrganization } from '../components/OrgSwitcher'
 import { useToast } from '../components/Toast'
 import { useOrg } from '../context/OrgContext'
 import { invalidate, useQuery } from '../lib/query'
-import {
-  Badge,
-  Button,
-  Card,
-  ConfirmDialog,
-  EmptyState,
-  IconButton,
-  Input,
-  Menu,
-  PageHeader,
-  StatusDot,
-  TableSkeleton,
-} from '../ui'
-import { classifyLicenseAlerts, formatRelativeTime } from '../utils/format'
+import { Button, Card, ConfirmDialog, EmptyState, Field, Input, Menu, Modal, Notice, PageHeader, Select, TableSkeleton } from '../ui'
 
-function OrgScaleCell({ orgId, mode }: { orgId: string; mode: 'full' | 'inline' }) {
-  const { data } = useQuery<TenantSummary>(
-    `summary:${orgId}`,
-    () => api.getOrgSummary(orgId, false),
-    { staleTime: 120_000 },
-  )
-  if (!data) return <span className="text-xs text-slate-400">—</span>
-  const dom = data.verified_domains?.find((d) => d.is_default)?.id || data.verified_domains?.[0]?.id
-  if (mode === 'inline') {
-    return (
-      <span className="truncate min-w-0">
-        {data.total_users ?? '—'} 用户{dom ? ` · ${dom}` : ''}
-      </span>
-    )
+function Backup({ count, close }: { count: number; close: () => void }) {
+  const [password, setPassword] = useState('')
+  const [fmt, setFmt] = useState('json')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!password || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await downloadFile('/api/orgs/backup', 'organizations_backup.' + fmt, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count, fmt, password }),
+      })
+      close()
+    } catch (err: any) { setError(err.message) }
+    finally { setPassword(''); setBusy(false) }
   }
-  return (
-    <div className="leading-tight">
-      <div className="text-xs font-medium text-slate-800 tabular-nums">
-        {data.total_users ?? '—'} 用户
-        {data.global_admin_count !== null && (
-          <span className="text-slate-400 font-normal ml-1.5">· {data.global_admin_count} 管理员</span>
-        )}
-      </div>
-      {dom && <div className="text-[12.5px] font-mono text-slate-500 truncate max-w-[280px] mt-0.5">{dom}</div>}
-    </div>
-  )
+  return <Modal open title="迁移备份" busy={busy} onClose={close} size="sm" footer={<>
+    <Button disabled={busy} onClick={close}>取消</Button>
+    <Button type="submit" form="migration-backup" variant="primary" loading={busy} disabled={!password}>验证并下载</Button>
+  </>}>
+    <form id="migration-backup" onSubmit={submit} className="space-y-4">
+      <Notice tone="warning">包含全部 <strong>{count}</strong> 个组织的明文应用密钥。请加密保存，迁移后删除多余副本。</Notice>
+      <Field label="文件格式" htmlFor="backup-format"><Select id="backup-format" value={fmt} onChange={e => setFmt(e.target.value)}>
+        <option value="json">JSON</option><option value="csv">CSV</option>
+      </Select></Field>
+      <Field label="当前管理员密码" htmlFor="backup-password" error={error}>
+        <Input id="backup-password" type="password" autoComplete="current-password" value={password}
+          onChange={e => setPassword(e.target.value)} required />
+      </Field>
+    </form>
+  </Modal>
 }
 
-function OrgAlertPill({ orgId }: { orgId: string }) {
-  const { data } = useQuery<TenantSummary>(
-    `summary:${orgId}`,
-    () => api.getOrgSummary(orgId, false),
-    { staleTime: 120_000 },
-  )
-  if (!data) return null
-  const { seriousCount, renewalCount, soonestRenewalDays } = classifyLicenseAlerts(data.licenses)
-  if (seriousCount > 0) {
-    return (
-      <Badge tone="warning">
-        <AlertTriangle className="w-3 h-3" />
-        {seriousCount} 预警
-      </Badge>
-    )
-  }
-  if (renewalCount > 0) {
-    return (
-      <span className="inline-flex items-center text-[12px] text-slate-400 bg-slate-100/80 px-2 py-0.5 rounded-full whitespace-nowrap">
-        {soonestRenewalDays === 0 ? '今日续期' : soonestRenewalDays !== null ? `${soonestRenewalDays} 天后续期` : '近期续期'}
-      </span>
-    )
-  }
-  return null
-}
+const SIZE = 25
 
 export function OrganizationsPage() {
-  const { orgs, loading: orgLoading, setActiveOrgId, refreshOrgs } = useOrg()
+  const { orgs, loading, refreshOrgs, error } = useOrg()
   const { showToast } = useToast()
   const navigate = useNavigate()
   const location = useLocation()
-
-  const [testingId, setTestingId] = useState<string | null>(null)
-  const [testingAll, setTestingAll] = useState(false)
-  const [permMap, setPermMap] = useState<Record<string, OrgPermissionCheckResult>>({})
-  const [permModalOpen, setPermModalOpen] = useState(false)
-  const [permModalResults, setPermModalResults] = useState<OrgPermissionCheckResult[]>([])
-  const [permModalTitle, setPermModalTitle] = useState('连接与权限检测结果')
   const [query, setQuery] = useState('')
-
-  // Add / Edit Modal
-  const [modalOpen, setModalOpen] = useState(false)
-  const [editingOrg, setEditingOrg] = useState<Organization | null>(null)
-
-  // Import Modal
-  const [importOpen, setImportOpen] = useState(false)
-
-  // Delete Confirm
-  const [deletingOrg, setDeletingOrg] = useState<Organization | null>(null)
+  const [page, setPage] = useState(1)
+  const [backup, setBackup] = useState(false)
+  const [target, setTarget] = useState<Organization | null>(null)
   const [deleting, setDeleting] = useState(false)
-
-  // Summary Modal
-  const [summaryOrg, setSummaryOrg] = useState<Organization | null>(null)
-
-  const openAdd = () => {
-    setEditingOrg(null)
-    setModalOpen(true)
-  }
-
-  const openEdit = (org: Organization) => {
-    setEditingOrg(org)
-    setModalOpen(true)
-  }
+  const top = useRef<HTMLDivElement>(null)
+  const filtered = orgs.filter(org => matchesOrganization(org, query))
+  const current = Math.min(page, Math.ceil(filtered.length / SIZE) || 1)
+  const visible = filtered.slice((current - 1) * SIZE, current * SIZE)
+  const ids = visible.map(o => o.id)
+  const overview = useQuery(ids.length ? 'overview:' + ids.join(',') : null, signal => api.overview(ids, signal),
+    { staleTime: 15_000 })
+  const tools = useOrgTools(overview.data?.scans)
+  const { setEditing, setImportOpen, setSummary } = tools
+  const impact = useQuery(target && 'impact:' + target.id, signal => api.impact(target!.id, signal), { staleTime: 0 })
+  const counts = impact.data
 
   useEffect(() => {
     const qs = new URLSearchParams(location.search)
-    const sumId = qs.get('summary')
-    if (qs.has('add')) openAdd()
-    if (qs.has('import')) setImportOpen(true)
-    if (sumId) {
-      const target = orgs.find((o) => o.id === sumId)
-      if (target) setSummaryOrg(target)
-      else return
-    }
-    if (qs.has('add') || qs.has('import') || sumId) navigate('/orgs', { replace: true })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.search, orgs])
+    const id = qs.get('summary')
+    if (qs.has('add')) setEditing('add')
+    else if (qs.has('import')) setImportOpen(true)
+    else if (id) {
+      const org = orgs.find(o => o.id === id)
+      if (!org) return
+      setSummary(org)
+    } else return
+    navigate('/orgs', { replace: true })
+  }, [location.search, orgs, navigate, setEditing, setImportOpen, setSummary])
 
-  const handleDelete = async () => {
-    if (!deletingOrg) return
+  const remove = async () => {
+    if (!target || deleting || !counts || counts.pending || counts.tasks) return
     setDeleting(true)
     try {
-      await api.deleteOrg(deletingOrg.id)
-      for (const key of ['summary', 'meta', 'users', 'recycle']) invalidate(`${key}:${deletingOrg.id}`, true)
+      await api.deleteOrg(target.id)
+      for (const key of ['summary', 'meta', 'users', 'recycle', 'roles']) invalidate(key + ':' + target.id, true)
       invalidate('dashboard:')
+      invalidate('overview:', true, true)
+      invalidate('campaigns:')
+      setTarget(null)
+      await refreshOrgs()
       showToast('已移除组织', 'success')
-      setDeletingOrg(null)
-      await refreshOrgs()
-    } catch (err: any) {
-      showToast(err.message || '移除失败', 'error')
-    } finally {
-      setDeleting(false)
-    }
+    } catch (err: any) { showToast(err.message, 'error'); void impact.refetch() }
+    finally { setDeleting(false) }
   }
-
-  const handleTest = async (org: Organization) => {
-    setTestingId(org.id)
-    try {
-      const updated = await api.testOrg(org.id)
-      if (updated.api_status === 'ok') {
-        showToast(`${org.name} 正常 (${updated.api_latency_ms}ms)`, 'success')
-      } else {
-        showToast(`${org.name} 异常：${updated.api_last_error}`, 'error')
-      }
-      if (org.api_status !== updated.api_status) {
-        invalidate('dashboard:')
-        invalidate(`summary:${org.id}`)
-      } else {
-        invalidate('dashboard:', false, true)
-      }
-      await refreshOrgs()
-    } catch (err: any) {
-      showToast(err.message || '检测失败', 'error')
-    } finally {
-      setTestingId(null)
-    }
-  }
-
-  const handleCheckPermissions = async (org: Organization) => {
-    setTestingId(org.id)
-    try {
-      const res = await api.checkOrgPermissions(org.id)
-      setPermMap((prev) => ({ ...prev, [org.id]: res }))
-      setPermModalTitle(`${org.name} · 连接与权限检测`)
-      setPermModalResults([res])
-      setPermModalOpen(true)
-      const nextStatus = res.ok ? 'ok' : 'error'
-      if (org.api_status !== nextStatus) {
-        invalidate('dashboard:')
-        invalidate(`summary:${org.id}`)
-      } else {
-        invalidate('dashboard:', false, true)
-      }
-      await refreshOrgs()
-    } catch (err: any) {
-      showToast(err.message || '权限检测失败', 'error')
-    } finally {
-      setTestingId(null)
-    }
-  }
-
-  const handleTestAll = async () => {
-    setTestingAll(true)
-    try {
-      const prevStatusById = new Map(orgs.map((o) => [o.id, o.api_status]))
-      const res = await api.checkAllOrgsPermissions()
-      const nextMap: Record<string, OrgPermissionCheckResult> = {}
-      for (const item of res.results) {
-        nextMap[item.org_id] = item
-        const nextStatus = item.ok ? 'ok' : 'error'
-        if (prevStatusById.get(item.org_id) !== nextStatus) {
-          invalidate(`summary:${item.org_id}`)
-        }
-      }
-      setPermMap((prev) => ({ ...prev, ...nextMap }))
-      setPermModalTitle(`全部组织 · 连接与权限检测（完整 ${res.full}/${res.total}）`)
-      setPermModalResults(res.results)
-      setPermModalOpen(true)
-      showToast(
-        `检测完成：完整 ${res.full}，缺权 ${res.partial}，异常 ${res.error}`,
-        res.error > 0 || res.partial > 0 ? 'warning' : 'success',
-      )
-      invalidate('dashboard:')
-      await refreshOrgs()
-    } catch (err: any) {
-      showToast(err.message || '检测失败', 'error')
-    } finally {
-      setTestingAll(false)
-    }
-  }
-
-  const visibleOrgs = orgs.filter((o) =>
-    [o.name, o.tenant_id, o.client_id, o.notes, o.cloud_env_label]
-      .join(' ')
-      .toLowerCase()
-      .includes(query.trim().toLowerCase()),
-  )
-
-  return (
-    <div className="space-y-5 animate-fade-in">
-      <PageHeader
-        title="组织管理"
-        meta={orgs.length > 0 ? `共 ${orgs.length} 个租户` : undefined}
-        actions={
-          <>
-            <Menu
-              size="sm"
-              label={testingAll ? '检测中…' : '更多操作'}
-              icon={testingAll ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : undefined}
-              disabled={testingAll}
-              items={[
-                ...(orgs.length > 0
-                  ? [
-                      {
-                        label: '检测连接与权限',
-                        hint: '一键校验连通性、活跃订阅与授权',
-                        icon: <ShieldCheck className="w-4 h-4" />,
-                        onClick: handleTestAll,
-                      },
-                    ]
-                  : []),
-                {
-                  label: '导入 CSV / config.json',
-                  hint: '兼容旧版配置与 4/6 列 CSV',
-                  icon: <Upload className="w-4 h-4" />,
-                  divider: orgs.length > 0,
-                  onClick: () => setImportOpen(true),
-                },
-                {
-                  label: '下载 CSV 模板',
-                  icon: <FileDown className="w-4 h-4" />,
-                  onClick: () =>
-                    downloadFile('/api/orgs/template', 'organizations_template.csv').catch((e) =>
-                      showToast(e.message, 'error'),
-                    ),
-                },
-                {
-                  label: '导出 CSV 备份',
-                  hint: '含完整密钥，可直接导入迁移',
-                  icon: <Download className="w-4 h-4" />,
-                  divider: true,
-                  disabled: orgs.length === 0,
-                  onClick: () =>
-                    downloadFile('/api/orgs/export?fmt=csv', 'organizations_backup.csv').catch((e) =>
-                      showToast(e.message, 'error'),
-                    ),
-                },
-                {
-                  label: '导出 JSON 备份',
-                  hint: '含完整密钥，可直接导入迁移',
-                  icon: <Download className="w-4 h-4" />,
-                  disabled: orgs.length === 0,
-                  onClick: () =>
-                    downloadFile('/api/orgs/export?fmt=json', 'organizations_backup.json').catch((e) =>
-                      showToast(e.message, 'error'),
-                    ),
-                },
-              ]}
-            />
-            <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={openAdd}>
-              新增组织
-            </Button>
-          </>
-        }
-      />
-
-      {orgs.length > 5 && (
-        <div className="relative max-w-xs">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索组织或备注…"
-            className="pl-9"
-          />
+  const download = (path: string, name: string) => downloadFile('/api/orgs/' + path, name).catch(e => showToast(e.message, 'error'))
+  return <div ref={top} className="space-y-4 animate-fade-in scroll-mt-20">
+    <PageHeader title="组织管理" meta={`全部组织 · ${orgs.length}`} actions={<>
+      <Menu size="sm" label="更多操作" items={[
+        ...tools.scanItems,
+        { ...tools.importItem, divider: true },
+        { label: '下载 CSV 模板', icon: <FileDown size={16} />, onClick: () => void download('template', 'organizations_template.csv') },
+        { header: '组织清单 · 不含密钥', divider: true },
+        ...['csv', 'json'].map(fmt => ({ label: '导出 ' + fmt.toUpperCase() + ' 清单', icon: <Download size={16} />,
+          disabled: !orgs.length, onClick: () => void download('export?fmt=' + fmt, 'organizations.' + fmt) })),
+        { label: '迁移备份', hint: '含密钥，需验证身份', divider: true, disabled: !orgs.length,
+          icon: <KeyRound size={16} />, onClick: () => setBackup(true) },
+      ]} />
+      {tools.addButton}
+    </>} />
+    {tools.progress}
+    {overview.error && <Notice tone="warning" action={<Button onClick={() => void overview.refetch()}>重试</Button>}>{overview.error}</Notice>}
+    <Card padding={false}>
+      {orgs.length > 0 ? <>
+        <div className="flex items-center justify-between flex-wrap gap-2 p-3 sm:px-4 border-b border-slate-100">
+          <div className="relative w-full max-w-md">
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+            <Input type="search" className="pl-9" placeholder="搜索组织、域名、备注或 ID" aria-label="搜索组织、域名、备注或 ID"
+              value={query} onChange={e => { setQuery(e.target.value); setPage(1) }} />
+          </div>
+          <span className="text-xs text-slate-500">{query ? `匹配 ${filtered.length} 个组织` : '仅自动更新可见的过期概况'}</span>
         </div>
-      )}
-
-      <Card padding={false} className="overflow-hidden">
-        {orgLoading && !orgs.length ? (
-          <TableSkeleton rows={4} cols={4} />
-        ) : orgs.length === 0 ? (
-          <EmptyState
-            icon={<Building2 className="w-5 h-5" />}
-            title="接入 Microsoft 365 组织"
-            description="支持国际版与世纪互联，可手动填写凭证或导入配置。"
-            actions={
-              <>
-                <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={openAdd}>
-                  新增组织
-                </Button>
-                <Button variant="secondary" icon={<Upload className="w-4 h-4" />} onClick={() => setImportOpen(true)}>
-                  导入配置
-                </Button>
-              </>
-            }
-          />
-        ) : visibleOrgs.length === 0 ? (
-          <EmptyState
-            icon={<Search className="w-5 h-5" />}
-            title="没有匹配的组织"
-            actions={
-              <Button size="sm" variant="secondary" onClick={() => setQuery('')}>
-                清除搜索
-              </Button>
-            }
-          />
-        ) : (
-          <>
-            {/* Mobile compact 2-line org list */}
-            <div className="sm:hidden divide-y divide-slate-100">
-              {visibleOrgs.map((org) => (
-                <div
-                  key={org.id}
-                  onClick={() => setSummaryOrg(org)}
-                  className="px-3 py-2.5 flex items-center gap-2.5 cursor-pointer active:bg-slate-50"
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <StatusDot status={testingId === org.id ? 'running' : org.api_status} />
-                      <span className="text-base font-semibold text-slate-900 truncate">{org.name}</span>
-                      <Badge tone={org.cloud_env === 'china' ? 'primary' : 'neutral'}>{org.cloud_env_label}</Badge>
-                      <OrgAlertPill orgId={org.id} />
-                    </div>
-                    <div className="text-[12.5px] text-slate-500 mt-0.5 flex items-center gap-1.5 min-w-0">
-                      {org.api_status === 'ok' ? (
-                        <span className="tabular-nums shrink-0">{org.api_latency_ms ? `${org.api_latency_ms}ms` : '正常'}</span>
-                      ) : org.api_status === 'error' ? (
-                        <span className="text-rose-600 font-medium shrink-0">连接异常</span>
-                      ) : (
-                        <span className="shrink-0">未检测</span>
-                      )}
-                      <span className="shrink-0">·</span>
-                      <OrgScaleCell orgId={org.id} mode="inline" />
-                    </div>
-                  </div>
-                  <div className="inline-flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      onClick={() => {
-                        setActiveOrgId(org.id)
-                        navigate('/users')
-                      }}
-                    >
-                      用户
-                    </Button>
-                    <Menu
-                      trigger={
-                        <IconButton label="更多操作" size="sm">
-                          <MoreHorizontal className="w-4 h-4" />
-                        </IconButton>
-                      }
-                      items={[
-                        { label: '概况', icon: <BarChart3 className="w-4 h-4" />, onClick: () => setSummaryOrg(org) },
-                        {
-                          label: '权限检测',
-                          icon: <ShieldCheck className="w-4 h-4" />,
-                          disabled: testingId === org.id,
-                          onClick: () => handleCheckPermissions(org),
-                        },
-                        {
-                          label: '检测连接',
-                          icon: <RefreshCw className="w-4 h-4" />,
-                          disabled: testingId === org.id,
-                          onClick: () => handleTest(org),
-                        },
-                        { label: '编辑', icon: <Edit3 className="w-4 h-4" />, onClick: () => openEdit(org) },
-                        {
-                          label: '移除',
-                          icon: <Trash2 className="w-4 h-4" />,
-                          danger: true,
-                          divider: true,
-                          onClick: () => setDeletingOrg(org),
-                        },
-                      ]}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {/* PC / Tablet dense table */}
-            <div className="hidden sm:block tbl-wrap">
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th>组织</th>
-                    <th>环境</th>
-                    <th className="hidden md:table-cell">规模 / 默认域名</th>
-                    <th>状态</th>
-                    <th className="w-[1%] whitespace-nowrap text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleOrgs.map((org) => (
-                    <tr
-                      key={org.id}
-                      className="row-clickable"
-                      onClick={() => setSummaryOrg(org)}
-                    >
-                      <td>
-                        <div className="flex items-center gap-2 min-w-0">
-                          <OrgMark org={org} small />
-                          <button type="button" className="text-base font-semibold text-slate-900 hover:text-blue-600 truncate max-w-[200px]" title={org.name}>{org.name}</button>
-                          <OrgAlertPill orgId={org.id} />
-                        </div>
-                        {org.notes && <div className="text-[12.5px] text-slate-500 truncate max-w-[260px] mt-0.5">{org.notes}</div>}
-                      </td>
-                      <td className="whitespace-nowrap">
-                        <Badge tone={org.cloud_env === 'china' ? 'primary' : 'neutral'}>
-                          {org.cloud_env_label}
-                        </Badge>
-                      </td>
-                      <td className="hidden md:table-cell">
-                        <OrgScaleCell orgId={org.id} mode="full" />
-                      </td>
-                      <td>
-                        <div className="flex flex-col gap-0.5">
-                          <div className="inline-flex items-center gap-1.5 text-xs text-slate-700 whitespace-nowrap">
-                            <StatusDot status={testingId === org.id ? 'running' : org.api_status} />
-                            {org.api_status === 'ok' ? (
-                              <span className="tabular-nums">
-                                正常
-                                {org.api_latency_ms ? ` · ${org.api_latency_ms}ms` : ''}
-                                {org.api_checked_at && <span className="block text-xs text-slate-500">{formatRelativeTime(org.api_checked_at)}</span>}
-                              </span>
-                            ) : org.api_status === 'error' ? (
-                              <span className="text-rose-600 font-medium">异常</span>
-                            ) : (
-                              <span className="text-slate-400">未检测</span>
-                            )}
-                          </div>
-                          {org.api_status === 'error' && org.api_last_error && (
-                            <span
-                              title={org.api_last_error}
-                              className="text-[12.5px] text-rose-600 truncate max-w-[220px]"
-                            >
-                              {org.api_last_error}
-                            </span>
-                          )}
-                          {permMap[org.id] && permMap[org.id].ok && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                setPermModalTitle(`${org.name} · 连接与权限检测`)
-                                setPermModalResults([permMap[org.id]])
-                                setPermModalOpen(true)
-                              }}
-                              className="self-start cursor-pointer mt-0.5"
-                            >
-                              <Badge tone={permMap[org.id].fully_authorized ? 'success' : 'warning'}>
-                                <ShieldCheck className="w-3 h-3" />
-                                {permMap[org.id].fully_authorized
-                                  ? '授权完整'
-                                  : permMap[org.id].directory_roles_unknown
-                                    ? '角色待核实'
-                                    : `缺 ${permMap[org.id].missing_required.length} 项必填`}
-                              </Badge>
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                      <td className="w-[1%] text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                        <div className="inline-flex items-center justify-end gap-1">
-                          <Button
-                            size="xs"
-                            variant="secondary"
-                            icon={<BarChart3 className="w-3 h-3" />}
-                            onClick={() => setSummaryOrg(org)}
-                          >
-                            概况
-                          </Button>
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            icon={<Users className="w-3 h-3" />}
-                            onClick={() => {
-                              setActiveOrgId(org.id)
-                              navigate('/users')
-                            }}
-                          >
-                            用户
-                          </Button>
-                          <Menu
-                            trigger={
-                              <IconButton label="更多操作" size="sm">
-                                <MoreHorizontal className="w-4 h-4" />
-                              </IconButton>
-                            }
-                            items={[
-                              {
-                                label: '权限检测',
-                                icon: <ShieldCheck className="w-4 h-4" />,
-                                disabled: testingId === org.id,
-                                onClick: () => handleCheckPermissions(org),
-                              },
-                              {
-                                label: '检测连接',
-                                icon: <RefreshCw className="w-4 h-4" />,
-                                disabled: testingId === org.id,
-                                onClick: () => handleTest(org),
-                              },
-                              {
-                                label: '编辑',
-                                icon: <Edit3 className="w-4 h-4" />,
-                                onClick: () => openEdit(org),
-                              },
-                              {
-                                label: '移除',
-                                icon: <Trash2 className="w-4 h-4" />,
-                                danger: true,
-                                divider: true,
-                                onClick: () => setDeletingOrg(org),
-                              },
-                            ]}
-                          />
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-      </Card>
-
-      <OrgFormModal
-        open={modalOpen}
-        editingOrg={editingOrg}
-        orgs={orgs}
-        onClose={() => setModalOpen(false)}
-        onSaved={(saved, { isCreate, testAfter }) => {
-          if (isCreate && testAfter) void handleTest(saved)
-        }}
-      />
-
-      <OrgImportModal
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-      />
-
-      <OrgSummaryModal
-        open={Boolean(summaryOrg)}
-        org={summaryOrg}
-        checkingPermissions={Boolean(summaryOrg && testingId === summaryOrg.id)}
-        onClose={() => setSummaryOrg(null)}
-        onCheckPermissions={(target) => void handleCheckPermissions(target)}
-        onManageUsers={(target) => {
-          setActiveOrgId(target.id)
-          setSummaryOrg(null)
-          navigate('/users')
-        }}
-      />
-
-      <OrgPermissionModal
-        open={permModalOpen}
-        title={permModalTitle}
-        results={permModalResults}
-        onClose={() => setPermModalOpen(false)}
-      />
-
-      <ConfirmDialog
-        open={!!deletingOrg}
-        title="移除组织"
-        message={
-          <>
-            确定移除 <strong>{deletingOrg?.name}</strong> 吗？仅删除本地托管凭证，不影响 Microsoft 365 租户本身的数据。
-          </>
-        }
-        requireText={deletingOrg?.name}
-        confirmText="确认移除"
-        danger
-        loading={deleting}
-        onConfirm={handleDelete}
-        onCancel={() => setDeletingOrg(null)}
-      />
-    </div>
-  )
+        {visible.length ? <OrganizationList orgs={visible} byId={new Map(overview.data?.items.map(o => [o.id, o]))}
+          tools={tools} onDelete={setTarget} /> : <EmptyState title="没有匹配的组织"
+            actions={<Button onClick={() => setQuery('')}>清除搜索</Button>} />}
+        <Pager page={current} total={filtered.length} size={SIZE} change={value => {
+          setPage(value)
+          top.current?.scrollIntoView({ block: 'start' })
+        }} />
+      </> : loading ? <TableSkeleton rows={5} cols={3} /> : !error && <EmptyState icon={<Building2 size={22} />} title="添加第一个组织"
+        actions={<>{tools.addButton}<Button icon={<Upload size={16} />} onClick={() => setImportOpen(true)}>导入配置</Button></>} />}
+    </Card>
+    {tools.dialogs}
+    {backup && <Backup count={orgs.length} close={() => setBackup(false)} />}
+    <ConfirmDialog open={!!target} title="移除组织" message={<>
+      <strong className="break-all">{target?.name}</strong> 的托管凭证将被移除。Microsoft 365 租户数据保留。
+    </>} extra={!counts ? <p role="status">{impact.error || '正在核对关联数据…'}</p> :
+      <Notice tone={counts.tasks || counts.pending ? 'danger' : 'warning'}>
+        关联入口 {counts.campaigns} 个 · 未结束任务 {counts.tasks} 个 · 待核实注册 {counts.pending} 条
+        <div>{counts.tasks || counts.pending ? '请先处理任务和待核实注册。' : counts.campaigns ? '这些入口将无法注册，需重新绑定。' : ''}</div>
+      </Notice>}
+      requireText={target?.name} confirmText="确认移除" danger disabled={impact.fetching || !!impact.error || !counts || !!counts.tasks || !!counts.pending}
+      loading={deleting} onConfirm={remove} onCancel={() => setTarget(null)} />
+  </div>
 }

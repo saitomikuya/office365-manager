@@ -52,6 +52,8 @@ export function StatusDot({
       ? 'bg-emerald-500'
       : status === 'error'
         ? 'bg-rose-500'
+        : status === 'warning'
+          ? 'bg-amber-500'
         : status === 'running'
           ? 'bg-blue-500 animate-pulse'
           : 'bg-slate-300'

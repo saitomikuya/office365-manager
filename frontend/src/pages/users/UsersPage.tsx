@@ -42,31 +42,18 @@ function TenantUsers() {
   const [drawerUserId, setDrawerUserId] = useState<string | null>(null)
   const [drawerSeed, setDrawerSeed] = useState<UserRow | null>(null)
   const [drawerRefreshNonce, setDrawerRefreshNonce] = useState(0)
-  const [recycleEnabled, setRecycleEnabled] = useState(false)
   const [resetTarget, setResetTarget] = useState<{ id: string; display_name: string; user_principal_name: string } | null>(
     null,
   )
 
   const { data: meta, error: metaError, loading: metaLoading, refetch: refetchMeta } = useQuery<OrgMeta>(
     activeOrgId ? `meta:${activeOrgId}` : null,
-    (_, refresh) => api.getOrgMeta(activeOrgId, refresh),
+    (signal, refresh) => api.getOrgMeta(activeOrgId, refresh, signal),
     { staleTime: 300_000, keepPrevious: false },
   )
 
-  // Delay recycle bin count fetch so active users & meta load without Graph contention
-  useEffect(() => {
-    if (activeTab === 'deleted') {
-      setRecycleEnabled(true)
-      return
-    }
-    setRecycleEnabled(false)
-    if (!activeOrgId) return
-    const timer = window.setTimeout(() => setRecycleEnabled(true), 2500)
-    return () => window.clearTimeout(timer)
-  }, [activeOrgId, activeTab])
-
   const { data: deletedList } = useQuery<DeletedUser[]>(
-    activeOrgId && (activeTab === 'deleted' || recycleEnabled) ? `recycle:${activeOrgId}` : null,
+    activeOrgId && activeTab === 'deleted' ? `recycle:${activeOrgId}` : null,
     (signal, refresh) => api.listDeletedUsers(activeOrgId, signal, refresh),
     { staleTime: 300_000, keepPrevious: false },
   )

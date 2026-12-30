@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 
 export function useDelayedFlag(active: boolean, delayMs = 300): boolean {
   const [shown, setShown] = useState(false)
@@ -20,4 +20,15 @@ export function useDebouncedValue<T>(value: T, delayMs = 300): T {
     return () => window.clearTimeout(timer)
   }, [value, delayMs])
   return debounced
+}
+
+export function useMedia(query: string) {
+  const media = window.matchMedia(query)
+  return useSyncExternalStore(
+    listen => {
+      media.addEventListener('change', listen)
+      return () => media.removeEventListener('change', listen)
+    },
+    () => media.matches,
+  )
 }

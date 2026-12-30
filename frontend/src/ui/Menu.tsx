@@ -133,7 +133,7 @@ export function Menu({
         ref={triggerRef}
         type="button"
         disabled={disabled}
-        aria-label={trigger && React.isValidElement<{ label?: string }>(trigger) ? trigger.props.label : undefined}
+        aria-label={React.isValidElement<{ label?: string }>(trigger) ? trigger.props.label || '更多操作' : undefined}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={(e) => {

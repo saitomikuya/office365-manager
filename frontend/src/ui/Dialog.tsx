@@ -216,6 +216,7 @@ export function ConfirmDialog({
   danger = false,
   loading = false,
   loadingMessage,
+  disabled = false,
   requireText,
   requireCheckLabel,
   extra,
@@ -229,6 +230,7 @@ export function ConfirmDialog({
   cancelText?: string
   danger?: boolean
   loading?: boolean
+  disabled?: boolean
   loadingMessage?: string
   requireText?: string
   requireCheckLabel?: string
@@ -261,7 +263,7 @@ export function ConfirmDialog({
 
   const textOk = !requireText || typed.trim() === requireText
   const checkOk = !requireCheckLabel || checked
-  const canConfirm = !loading && textOk && checkOk
+  const canConfirm = !disabled && !loading && textOk && checkOk
 
   return (
     <Modal

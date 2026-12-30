@@ -15,12 +15,14 @@ import {
 } from 'lucide-react'
 import { api, downloadFile } from '../api/client'
 import type { Organization, OrgPermissionCheckResult, TenantSummary, TestCredentialsResult } from '../api/types'
+import { useUnsaved } from '../context/LeaveGuard'
 import { useOrg } from '../context/OrgContext'
-import { getQueryData, invalidate, prefetchQuery, setQueryData } from '../lib/query'
+import { getQueryData, invalidate, prefetchQuery, setQueryData, useQuery } from '../lib/query'
 import {
   Badge,
   Button,
   Checkbox,
+  ConfirmDialog,
   CopyButton,
   DetailSkeleton,
   Field,
@@ -86,6 +88,15 @@ export function OrgFormModal({
   const [credResult, setCredResult] = useState<TestCredentialsResult | null>(null)
   const [showSecret, setShowSecret] = useState(false)
   const [confirmSameTenant, setConfirmSameTenant] = useState(false)
+  const [changing, setChanging] = useState(false)
+  const impact = useQuery(changing && editingOrg ? 'impact:' + editingOrg.id : null,
+    signal => api.impact(editingOrg!.id, signal), { staleTime: 0 })
+  const counts = impact.data
+  const newIdentity = !!editingOrg && (editingOrg.cloud_env !== form.cloud_env ||
+    editingOrg.tenant_id !== form.tenant_id || editingOrg.client_id !== form.client_id)
+  const dirty = !!form.client_secret || (Object.keys(EMPTY_FORM) as (keyof OrgFormState)[]).some(k =>
+    k !== 'client_secret' && form[k] !== (editingOrg || EMPTY_FORM)[k])
+  const close = useUnsaved(open && dirty, onClose)
 
   useEffect(() => {
     if (!open) return
@@ -104,6 +115,7 @@ export function OrgFormModal({
     }
     setFormErrors({})
     setCredResult(null)
+    setChanging(false)
     setShowSecret(false)
     setConfirmSameTenant(false)
   }, [open, editingOrg])
@@ -165,6 +177,15 @@ export function OrgFormModal({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     if (saving || credTesting || !validateForm(false)) return
+    if (newIdentity || (editingOrg && form.client_secret.trim())) {
+      setChanging(true)
+      return
+    }
+    await save()
+  }
+
+  const save = async () => {
+    if (saving) return
     setSaving(true)
     try {
       const allowDupTenant = sameTenantOrgs.length > 0 && confirmSameTenant
@@ -197,6 +218,7 @@ export function OrgFormModal({
         showToast('已添加组织', 'success')
       }
       onClose()
+      invalidate('overview:', true)
       invalidate('dashboard:')
       await refreshOrgs()
       onSaved?.(saved, { isCreate, testAfter })
@@ -204,17 +226,18 @@ export function OrgFormModal({
       showToast(err.message || '保存失败', 'error')
     } finally {
       setSaving(false)
+      setChanging(false)
     }
   }
 
-  return (
+  return <>
     <Modal
       open={open}
       title={editingOrg ? '编辑组织' : '新增组织'}
       subtitle="应用密钥加密存储，保存后不再回显。"
       busy={saving || credTesting}
       closeOnBackdrop={false}
-      onClose={onClose}
+      onClose={close}
       size="md"
       footer={
         <div className="w-full flex flex-wrap items-center justify-between gap-2">
@@ -229,7 +252,7 @@ export function OrgFormModal({
             {credTesting ? '检测中…' : '测试连接'}
           </Button>
           <div className="flex items-center gap-2">
-            <Button variant="secondary" onClick={onClose} disabled={saving || credTesting}>
+            <Button variant="secondary" onClick={close} disabled={saving || credTesting}>
               取消
             </Button>
             <Button
@@ -394,13 +417,24 @@ export function OrgFormModal({
                 <li><code className="font-mono">User Administrator</code>（用户管理员，<strong>重置密码必填</strong>）</li>
                 <li><code className="font-mono">Privileged Role Administrator</code>（特权角色管理员，管理角色推荐）</li>
               </ul>
-              <p className="text-slate-500">中国版租户请将云环境选为「世纪互联 (21Vianet)」。网页端密钥最长 24 个月，如需更长有效期可通过 Graph API <code className="font-mono">addPassword</code> 设置。</p>
+              <p className="text-slate-500">中国版租户请选择「世纪互联」。</p>
             </div>
           </CollapsibleSection>
         </fieldset>
       </form>
     </Modal>
-  )
+    <ConfirmDialog open={open && changing} title={newIdentity ? '确认更换租户或应用' : '确认更新应用密钥'}
+      message={<><strong className="break-all">{editingOrg?.name}</strong> 将使用新凭证，旧概况会失效。
+        {newIdentity && <div className="break-all mt-2">目标租户 {form.tenant_id}<br />应用 {form.client_id}</div>}</>}
+      extra={!counts ? <p role="status">{impact.error || '正在核对关联数据…'}</p> : <Notice tone="warning">
+        关联入口 {counts.campaigns} 个 · 未结束任务 {counts.tasks} 个 · 待核实注册 {counts.pending} 条
+        {newIdentity && !!counts.campaigns && <div>关联入口将暂停。请核实域名、许可后重新开放。</div>}
+        {!!(counts.tasks || (newIdentity && counts.pending)) && <div>请先处理未完成的任务或注册。</div>}
+      </Notice>}
+      danger={newIdentity} requireText={newIdentity ? editingOrg?.name : undefined} confirmText="确认更换"
+      disabled={impact.fetching || !!impact.error || !counts || !!counts.tasks || (newIdentity && !!counts.pending)}
+      loading={saving} onConfirm={save} onCancel={() => setChanging(false)} />
+  </>
 }
 
 export function OrgImportModal({
@@ -419,7 +453,7 @@ export function OrgImportModal({
   const [dragging, setDragging] = useState(false)
   const [importFile, setImportFile] = useState<File | null>(null)
   const [importing, setImporting] = useState(false)
-  const [importResult, setImportResult] = useState<{ added: number; errors: string[] } | null>(null)
+  const [importResult, setImportResult] = useState<{ added: number; errors: string[]; names?: string[] } | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -446,9 +480,12 @@ export function OrgImportModal({
     setImporting(true)
     setImportResult(null)
     try {
-      const res = await api.importOrgs(file)
+      const preview = !importResult
+      const res = await api.importOrgs(file, preview)
       setImportResult(res)
+      if (preview) return
       setImportFile(null)
+      invalidate('overview:', true)
       invalidate('dashboard:')
       await refreshOrgs()
       if (res.added > 0) {
@@ -469,7 +506,7 @@ export function OrgImportModal({
     <Modal
       open={open}
       title="导入组织配置"
-      subtitle="支持 CSV、旧版 config.json 与组织数组，重复名称、API 配置或同租户将自动跳过。"
+      subtitle="先预览再导入，重复配置将跳过。"
       onClose={() => {
         setImportFile(null)
         onClose()
@@ -503,10 +540,10 @@ export function OrgImportModal({
             <Button
               variant="primary"
               loading={importing}
-              disabled={!importFile}
+              disabled={!importFile || importResult?.added === 0}
               onClick={() => importFile && processImportFile(importFile)}
             >
-              确认导入
+              {importFile && importResult ? '确认导入 ' + importResult.added + ' 个' : '预览导入'}
             </Button>
           </div>
         </div>
@@ -544,7 +581,7 @@ export function OrgImportModal({
         >
           <Upload className="w-6 h-6 text-slate-400 mx-auto mb-2" />
           <div className="text-sm font-medium text-slate-800">
-            {importing ? '正在导入…' : importFile?.name || '选择文件或拖到这里'}
+            {importing ? '正在处理…' : importFile?.name || '选择文件或拖到这里'}
           </div>
           <div className="text-xs text-slate-500 mt-1">
             {importFile ? '点击可重新选择' : 'CSV 或 JSON，最大 10 MB'}
@@ -554,9 +591,12 @@ export function OrgImportModal({
         {importResult && (
           <div className="space-y-2.5">
             <Notice tone={importResult.errors.length ? 'warning' : 'success'}>
-              成功导入 {importResult.added} 个组织
+              {importFile ? '预计新增' : '已导入'} {importResult.added} 个组织
               {importResult.errors.length ? `，${importResult.errors.length} 条异常` : ''}
             </Notice>
+            {importFile && !!importResult.names?.length && <div className="text-sm max-h-32 overflow-y-auto break-all">
+              {importResult.names.join('、')}
+            </div>}
             {importResult.errors.length > 0 && (
               <div className="max-h-44 overflow-y-auto border border-amber-200 rounded-xl p-3 bg-amber-50/40 text-xs text-amber-900 space-y-1 scrollbar-thin">
                 {importResult.errors.map((m, i) => (
@@ -611,11 +651,11 @@ export function OrgSummaryModal({
       if (!res) throw new Error('概况读取失败，请检查组织连接后重试。')
       if (seq !== seqRef.current) return
       setData(res)
-      if (res.organization) mergeOrgStatus(res.organization)
+      if (res.organization) mergeOrgStatus({ ...res.organization, default_domain: res.overview.default_domain })
+      onRefreshed?.(target, res)
       if (forceRefresh) {
         setQueryData(cacheKey, res)
         showToast('已刷新', 'success')
-        onRefreshed?.(target, res)
         void refreshOrgs()
       }
     } catch (err: any) {
@@ -643,7 +683,7 @@ export function OrgSummaryModal({
     <Modal
       open={open}
       title={org ? org.name : '租户概况'}
-      subtitle={data ? `${data.tenant_display_name} · ${data.country_code}` : org?.cloud_env_label}
+      subtitle={data ? [data.tenant_display_name, data.country_code].filter(Boolean).join(' · ') : org?.cloud_env_label}
       onClose={() => {
         ++seqRef.current
         onClose()
@@ -709,6 +749,7 @@ export function OrgSummaryModal({
           <DetailSkeleton />
         ) : data ? (
           <div className="space-y-3.5">
+            {!!data.incomplete.length && <Notice tone="warning">{data.incomplete.join('、')}未核实。可检测权限或稍后刷新。</Notice>}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div className="bg-slate-50 rounded-xl p-3 border border-slate-200">
                 <div className="text-xs text-slate-500">总用户数</div>
@@ -731,7 +772,7 @@ export function OrgSummaryModal({
               <div className="bg-slate-50 rounded-xl p-3 border border-slate-200">
                 <div className="text-xs text-slate-500">地区 / 预警</div>
                 <div className="text-xl font-semibold text-slate-900 mt-0.5 flex items-center gap-2">
-                  <span>{data.country_code}</span>
+                  <span>{data.country_code || '—'}</span>
                   {(() => {
                     const { seriousCount, renewalCount } = classifyLicenseAlerts(data.licenses)
                     if (seriousCount > 0) {
