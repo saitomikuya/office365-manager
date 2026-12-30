@@ -230,7 +230,7 @@ export function Layout() {
                 },
               },
               {
-                label: `版本 v${user?.version || '2.7.11'}`,
+                label: `版本 v${user?.version || '2.8.0'}`,
                 disabled: true,
                 divider: true,
               },

@@ -382,7 +382,7 @@ export function SettingsPage() {
 
   return (
     <div className="space-y-3.5 animate-fade-in">
-      <PageHeader title="系统设置" meta={`已托管 ${orgs.length} 个租户 · v${user?.version || '2.7.11'}`} />
+      <PageHeader title="系统设置" meta={`已托管 ${orgs.length} 个租户 · v${user?.version || '2.8.0'}`} />
       <div className="border-b border-slate-200">
         <Tabs
           value={tab}
