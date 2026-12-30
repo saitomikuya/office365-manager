@@ -11,9 +11,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.security import cipher
+from app.core.security import cipher, sanitize_spreadsheet_cell
 from app.db.database import db_session
-from app.db.models import BatchTask, Organization, SystemSetting, to_utc_iso, utcnow
+from app.db.models import BatchTask, Organization, RegistrationHold, SystemSetting, to_utc_iso, utcnow
 from app.services.cache import get_or_load_async, invalidate_org_cache, org_cache
 from app.services.graph_client import GraphAPIError, GraphCredentials, graph_client
 from app.services.sku_service import get_product_name, get_sku_map
@@ -223,6 +223,8 @@ def update_organization(
         org.notes = notes.strip()
 
     if identity_changed:
+        if db.scalar(select(RegistrationHold.record_id).where(RegistrationHold.org_id == org_id).limit(1)):
+            raise ValueError("请先核实此组织的注册记录，再更换租户或应用")
         _check_duplicate_org_credentials(
             db,
             cloud_env=org.cloud_env,
@@ -259,6 +261,8 @@ def delete_organization(db: Session, org_id: str) -> Optional[str]:
     if not org:
         return None
     name = org.name
+    if db.scalar(select(RegistrationHold.record_id).where(RegistrationHold.org_id == org_id).limit(1)):
+        raise ValueError("此组织仍有待核实的注册记录，暂时无法移除")
     check_org_tasks(db, org_id)
     db.delete(org)
     db.commit()
@@ -675,8 +679,9 @@ def org_csv_template() -> str:
     return "name,cloud_env,client_id,tenant_id,client_secret,notes\n"
 
 
-def _insert_org_records(db: Session, records: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _insert_org_records(db: Session, records: List[Dict[str, Any]], preview: bool = False) -> Dict[str, Any]:
     added = 0
+    names = []
     errors: List[str] = []
     existing_rows = list(db.scalars(select(Organization)).all())
     existing_names = {o.name for o in existing_rows}
@@ -732,17 +737,21 @@ def _insert_org_records(db: Session, records: List[Dict[str, Any]]) -> Dict[str,
                 api_status="untested",
             )
         )
+        names.append(name)
         existing_names.add(name)
         existing_apis[api_key] = name
         existing_tenants[tenant_key] = name
         added += 1
 
+    if preview:
+        db.rollback()
+        return {"added": added, "errors": errors, "names": names}
     if added > 0:
         db.commit()
     return {"added": added, "errors": errors}
 
 
-def import_orgs_csv(db: Session, raw_bytes: bytes) -> Dict[str, Any]:
+def import_orgs_csv(db: Session, raw_bytes: bytes, preview: bool = False) -> Dict[str, Any]:
     """Import organizations from legacy 4-column CSV or new 6-column CSV."""
     try:
         text = raw_bytes.decode("utf-8-sig")
@@ -758,10 +767,10 @@ def import_orgs_csv(db: Session, raw_bytes: bytes) -> Dict[str, Any]:
         norm = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
         norm["_label"] = f"第 {idx} 行"
         records.append(norm)
-    return _insert_org_records(db, records)
+    return _insert_org_records(db, records, preview)
 
 
-def import_orgs_json(db: Session, raw_bytes: bytes) -> Dict[str, Any]:
+def import_orgs_json(db: Session, raw_bytes: bytes, preview: bool = False) -> Dict[str, Any]:
     """Import organizations from legacy office365-manager config.json or a JSON array."""
     try:
         text = raw_bytes.decode("utf-8-sig")
@@ -789,16 +798,30 @@ def import_orgs_json(db: Session, raw_bytes: bytes) -> Dict[str, Any]:
         norm = {str(k).strip().lower(): v for k, v in item.items()}
         norm["_label"] = f"第 {idx} 项"
         records.append(norm)
-    return _insert_org_records(db, records)
+    return _insert_org_records(db, records, preview)
 
 
-def import_orgs_file(db: Session, raw_bytes: bytes, filename: str = "") -> Dict[str, Any]:
+def import_orgs_file(db: Session, raw_bytes: bytes, filename: str = "", preview: bool = False) -> Dict[str, Any]:
     """Auto-detect JSON (legacy config.json / array) vs CSV and import organizations."""
     fn = (filename or "").strip().lower()
     head = raw_bytes.lstrip(b"\xef\xbb\xbf").lstrip()[:1]
     if fn.endswith(".json") or head in (b"{", b"["):
-        return import_orgs_json(db, raw_bytes)
-    return import_orgs_csv(db, raw_bytes)
+        return import_orgs_json(db, raw_bytes, preview)
+    return import_orgs_csv(db, raw_bytes, preview)
+
+
+def export_inventory(db: Session, fmt: str) -> str:
+    fields = ["name", "cloud_env", "client_id", "tenant_id", "notes"]
+    items = [dict(row) for row in db.execute(select(*(getattr(Organization, col) for col in fields))
+                                           .order_by(Organization.name)).mappings()]
+    if fmt == "json":
+        return json.dumps(items, ensure_ascii=False, indent=2)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(fields)
+    for row in items:
+        writer.writerow([sanitize_spreadsheet_cell(row[col] or "") for col in fields])
+    return "\ufeff" + buf.getvalue()
 
 
 def export_orgs_csv(db: Session) -> str:

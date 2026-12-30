@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.security import get_current_admin
 from app.db.database import get_db
 from app.db.models import AdminUser, AuditLog, BatchTask, Organization, to_utc_iso
+from app.services.audit_service import masked_target
 from app.services.org_service import serialize_org
 from app.services.task_engine import serialize_task
 
@@ -53,8 +54,8 @@ def get_dashboard(admin: str = Depends(get_current_admin), db: Session = Depends
                 "category": log.category,
                 "action": log.action,
                 "org_name": log.org_name,
-                "target": log.target,
-                "detail": log.detail,
+                "target": masked_target(log),
+                "detail": None,
                 "status": log.status,
             }
             for log in recent_logs

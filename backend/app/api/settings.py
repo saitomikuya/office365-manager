@@ -13,7 +13,7 @@ from app.core.security import build_content_disposition, cipher, get_client_ip, 
 from app.db.database import get_db
 from app.db.models import SystemSetting, to_utc_iso, utcnow
 from app.services.cache import org_cache
-from app.services.audit_service import list_audit_logs, record_audit
+from app.services.audit_service import list_audit_logs, masked_detail, masked_target, record_audit
 from app.services.sku_service import (
     delete_sku_mapping,
     export_sku_mappings_json,
@@ -358,7 +358,7 @@ def export_audit_logs(
         status=status or None,
         search=search or None,
         page=1,
-        page_size=5000,
+        page_size=None,
     )
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -372,8 +372,8 @@ def export_audit_logs(
                 it.category,
                 it.action,
                 it.org_name or "",
-                it.target or "",
-                it.detail or "",
+                masked_target(it) or "",
+                masked_detail(it) or "",
                 it.status,
                 it.ip_address or "",
             )
@@ -381,7 +381,8 @@ def export_audit_logs(
     return Response(
         content=("\ufeff" + buf.getvalue()).encode("utf-8"),
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": build_content_disposition("audit_logs.csv")},
+        headers={"Content-Disposition": build_content_disposition("audit_logs.csv"),
+                 "X-Record-Count": str(_total)},
     )
 
 
@@ -409,8 +410,8 @@ def get_audit_logs(
                 "action": it.action,
                 "org_id": it.org_id,
                 "org_name": it.org_name,
-                "target": it.target,
-                "detail": it.detail,
+                "target": masked_target(it),
+                "detail": masked_detail(it),
                 "status": it.status,
                 "ip_address": it.ip_address,
             }

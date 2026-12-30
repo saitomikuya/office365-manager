@@ -4,12 +4,12 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.security import get_client_ip, get_current_admin
+from app.core.security import get_client_ip, get_current_admin, login_rate_limiter, verify_password
 from app.db.database import get_db
-from app.db.models import Organization
+from app.db.models import AdminUser, Organization
 from app.services.audit_service import record_audit
 from app.services.graph_client import GraphAPIError
 from app.services.org_service import (
@@ -18,6 +18,7 @@ from app.services.org_service import (
     check_organization_permissions,
     create_organization,
     delete_organization,
+    export_inventory,
     export_orgs_csv,
     export_orgs_json,
     get_org_domains,
@@ -126,24 +127,59 @@ def export_orgs(
     fmt_clean = (fmt or "csv").strip().lower()
     if fmt_clean not in ("csv", "json"):
         raise HTTPException(status_code=400, detail="导出格式仅支持 csv 或 json")
+    record_audit("organization", "导出组织清单", actor=admin,
+                 detail="不含密钥", ip_address=get_client_ip(request), db=db)
+    return Response(content=export_inventory(db, fmt_clean).encode("utf-8"),
+                    media_type="application/json" if fmt_clean == "json" else "text/csv",
+                    headers={"Content-Disposition": f"attachment; filename=organizations.{fmt_clean}"})
+
+
+class BackupRequest(BaseModel):
+    password: str
+    fmt: str = "json"
+    count: int
+
+
+@router.post("/backup")
+def backup_orgs(payload: BackupRequest, request: Request, admin: str = Depends(get_current_admin),
+                db: Session = Depends(get_db)) -> Response:
+    fmt_clean = payload.fmt.lower()
+    if fmt_clean not in ("json", "csv"):
+        raise HTTPException(400, "请选择 CSV 或 JSON")
+    ip = get_client_ip(request)
+    scope = "credentials:" + ip
+    login_rate_limiter.check(scope)
+    account = db.scalar(select(AdminUser).where(AdminUser.username == admin))
+    if not account or not verify_password(payload.password, account.password_hash):
+        login_rate_limiter.record_failure(scope)
+        record_audit("organization", "迁移备份验证失败", actor=admin, status="failed", ip_address=ip, db=db)
+        raise HTTPException(400, "管理员密码错误，未下载备份")
+    login_rate_limiter.reset(scope)
+    # Keep count and encrypted rows in one SQLite snapshot.
+    connection = db.connection()
+    if not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN")
+    count = db.scalar(select(func.count(Organization.id))) or 0
+    if payload.count != count:
+        raise HTTPException(409, "组织数量已变化，请刷新后重新确认")
+    content = export_orgs_json(db) if fmt_clean == "json" else export_orgs_csv(db)
+    db.commit()
     record_audit(
         "organization",
         "导出组织迁移备份",
         actor=admin,
-        detail=f"格式 {fmt_clean.upper()}",
+        detail=f"格式 {fmt_clean.upper()}，共 {count} 个组织",
         ip_address=get_client_ip(request),
         db=db,
     )
     if fmt_clean == "json":
-        json_text = export_orgs_json(db)
         return Response(
-            content=json_text.encode("utf-8"),
+            content=content.encode("utf-8"),
             media_type="application/json; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=organizations_backup.json"},
         )
-    csv_text = export_orgs_csv(db)
     return Response(
-        content=csv_text.encode("utf-8"),
+        content=content.encode("utf-8"),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=organizations_backup.csv"},
     )
@@ -153,17 +189,20 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
 @router.post("/import")
-async def import_orgs(
+def import_orgs(
     request: Request,
+    preview: bool = False,
     file: UploadFile = File(...),
     admin: str = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    raw = file.file.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="上传文件大小不能超过 10 MB")
     try:
-        result = import_orgs_file(db, raw, file.filename or "")
+        result = import_orgs_file(db, raw, file.filename or "", preview)
+        if preview:
+            return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     record_audit(

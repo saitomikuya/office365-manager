@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 from app.core.security import build_content_disposition, get_client_ip, get_current_admin
 from app.db.database import get_db
 from app.services.audit_service import record_audit
+from app.services.graph_client import GraphAPIError
+from app.services.registration_review import review
 from app.services.self_register_service import (
     batch_generate_codes,
     check_prefix_availability,
@@ -256,7 +258,7 @@ def api_create_shared_code(
         "self_register",
         "创建通用注册口令",
         actor=admin,
-        target=created["code"],
+        target=f"口令 #{created['id']}",
         detail=f"入口 ID: {campaign_id} | 上限: {payload.max_uses or '不限'}",
         ip_address=get_client_ip(request),
         db=db,
@@ -392,6 +394,22 @@ def api_list_records(
     return list_records(db, campaign_id, status_filter, search, page, page_size)
 
 
+class ReviewRequest(BaseModel):
+    action: str = "check"
+    confirmation: str = ""
+    object_id: str = ""
+
+
+@router.post("/self-register/records/{record_id}/review")
+async def review_registration(record_id: int, payload: ReviewRequest, admin: str = Depends(get_current_admin)):
+    try:
+        return await review(record_id, actor=admin, **payload.model_dump())
+    except GraphAPIError as exc:
+        raise HTTPException(409, exc.message) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.get("/self-register/records/export")
 def api_export_records(
     request: Request,
@@ -460,5 +478,6 @@ async def api_public_submit_registration(
         display_name_raw=payload.display_name,
         password_raw=payload.password,
         turnstile_token=payload.turnstile_token,
+        operation_id=request.headers.get("idempotency-key"),
         client_ip=get_client_ip(request),
     )

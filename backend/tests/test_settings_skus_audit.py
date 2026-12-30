@@ -56,3 +56,30 @@ def test_settings_and_audit_logs(auth_client):
     assert logs.status_code == 200
     assert logs.json()["total"] >= 1
     assert logs.json()["items"][0]["action"] == "更新系统与预警配置"
+
+
+def test_full_audit_export_redacts_legacy_codes(auth_client):
+    import csv
+    from app.db.database import db_session
+    from app.db.models import AuditLog
+
+    with db_session() as db:
+        db.bulk_save_objects([AuditLog(category="self_register", action=f"模拟 {i}") for i in range(5010)])
+        db.add(AuditLog(category="self_register", action="创建通用注册口令", target="OLD-PASSCODE"))
+        db.add(AuditLog(category="self_register", action="用户自助注册成功", actor="public",
+                        detail="入口: 甲 | 注册码: OLD-PASSCODE | 已登记"))
+    export = auth_client.get("/api/audit-logs/export?category=self_register")
+    rows = list(csv.reader(io.StringIO(export.content.decode("utf-8-sig"))))
+    assert len(rows) == 5013 and int(export.headers["X-Record-Count"]) == 5012
+    assert "OLD-PASSCODE" not in export.text
+    for path in ["/api/audit-logs", "/api/dashboard"]:
+        assert "OLD-PASSCODE" not in auth_client.get(path).text
+
+
+def test_operation_key_not_replayed_after_new_session(auth_client):
+    headers = {"Idempotency-Key": "simulated-save-001"}
+    payload = {"settings": {"timezone": "Asia/Shanghai"}}
+    assert auth_client.put("/api/settings", json=payload, headers=headers).status_code == 200
+    auth_client.post("/api/auth/logout")
+    auth_client.post("/api/auth/login", json={"username": "admin", "password": "Test-Workspace#18"})
+    assert auth_client.put("/api/settings", json=payload, headers=headers).status_code == 409

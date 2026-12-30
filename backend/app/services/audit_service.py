@@ -1,4 +1,4 @@
-from typing import List, Optional, Tuple
+from typing import Iterable, Optional, Tuple
 
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
@@ -40,6 +40,18 @@ def record_audit(
             s.add(entry)
 
 
+def masked_target(entry: AuditLog):
+    if entry.category == "self_register" and entry.action == "创建通用注册口令":
+        return "口令已隐藏"
+    return entry.target
+
+
+def masked_detail(entry: AuditLog):
+    if entry.category == "self_register" and entry.actor == "public":
+        return "历史记录已脱敏" if "注册码:" in (entry.detail or "") or "注册码：" in (entry.detail or "") else entry.detail
+    return entry.detail
+
+
 def list_audit_logs(
     db: Session,
     category: Optional[str] = None,
@@ -47,8 +59,8 @@ def list_audit_logs(
     status: Optional[str] = None,
     search: Optional[str] = None,
     page: int = 1,
-    page_size: int = 50,
-) -> Tuple[List[AuditLog], int]:
+    page_size: Optional[int] = 50,
+) -> Tuple[Iterable[AuditLog], int]:
     stmt = select(AuditLog)
     count_stmt = select(func.count(AuditLog.id))
 
@@ -73,6 +85,9 @@ def list_audit_logs(
         count_stmt = count_stmt.where(cond)
 
     total = db.scalar(count_stmt) or 0
+    stmt = stmt.order_by(desc(AuditLog.timestamp), desc(AuditLog.id))
+    if page_size is None:
+        return db.scalars(stmt.execution_options(yield_per=500)), total
     offset = max(page - 1, 0) * page_size
-    items = list(db.scalars(stmt.order_by(desc(AuditLog.timestamp)).offset(offset).limit(page_size)).all())
+    items = list(db.scalars(stmt.offset(offset).limit(page_size)).all())
     return items, total

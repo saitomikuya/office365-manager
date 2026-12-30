@@ -32,13 +32,20 @@ def test_org_crud_no_secret_leak(auth_client, create_sample_org):
     assert "cloud_env" in tpl.text
 
     # Full migration backup export (CSV & JSON) includes client_secret and can be re-imported cleanly
-    exp = auth_client.get("/api/orgs/export?fmt=csv")
+    for fmt in ("csv", "json"):
+        inventory = auth_client.get(f"/api/orgs/export?fmt={fmt}")
+        assert inventory.status_code == 200
+        assert "super-secret-value-xyz" not in inventory.text and "client_secret" not in inventory.text
+    backup = {"count": 1, "password": "Test-Workspace#18", "fmt": "csv"}
+    assert auth_client.post("/api/orgs/backup", json=dict(backup, password="wrong")).status_code == 400
+    assert auth_client.post("/api/orgs/backup", json=dict(backup, count=3)).status_code == 409
+    exp = auth_client.post("/api/orgs/backup", json=backup)
     assert exp.status_code == 200
     assert "organizations_backup.csv" in exp.headers.get("content-disposition", "")
     assert "super-secret-value-xyz" in exp.text
     assert "Contoso China" in exp.text
 
-    exp_json = auth_client.get("/api/orgs/export?fmt=json")
+    exp_json = auth_client.post("/api/orgs/backup", json=dict(backup, fmt="json"))
     assert exp_json.status_code == 200
     assert "organizations_backup.json" in exp_json.headers.get("content-disposition", "")
     exported_items = exp_json.json()
@@ -53,6 +60,10 @@ def test_org_crud_no_secret_leak(auth_client, create_sample_org):
     del_resp = auth_client.delete(f"/api/orgs/{org['id']}")
     assert del_resp.status_code == 200
 
+    preview = auth_client.post("/api/orgs/import?preview=true",
+                               files={"file": ("backup.csv", io.BytesIO(exp.content), "text/csv")})
+    assert preview.json()["names"] == ["Contoso China"]
+    assert auth_client.get("/api/orgs").json() == []
     restored = auth_client.post(
         "/api/orgs/import",
         files={"file": ("organizations_backup.csv", io.BytesIO(exp.content), "text/csv")},

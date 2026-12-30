@@ -24,6 +24,10 @@ def init_db() -> None:
 
     # Ensure composite indexes exist on pre-existing databases
     with database.engine.begin() as conn:
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_codes_campaign_created "
+                          "ON registration_codes (campaign_id, created_at DESC, id DESC)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_records_campaign_status "
+                          "ON registration_records (campaign_id, status)"))
         conn.execute(
             text(
                 "CREATE INDEX IF NOT EXISTS ix_task_items_task_status_seq "

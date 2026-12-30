@@ -1,4 +1,5 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import AsyncGenerator, Dict
 
@@ -12,15 +13,23 @@ from app.config import settings
 from app.db.init_db import init_db
 from app.services.graph_client import graph_client
 from app.services.task_engine import task_engine
+from app.services.registration_review import monitor_holds, recover_holds
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     init_db()
     graph_client.start()
-    yield
-    await task_engine.shutdown()
-    await graph_client.close()
+    recover_holds()
+    monitor = asyncio.create_task(monitor_holds(), name="registration-review")
+    try:
+        yield
+    finally:
+        monitor.cancel()
+        with suppress(asyncio.CancelledError):
+            await monitor
+        await task_engine.shutdown()
+        await graph_client.close()
 
 
 app = FastAPI(

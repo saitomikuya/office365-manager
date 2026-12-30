@@ -244,3 +244,25 @@ class RegistrationRecord(Base):
     message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     ip_address: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class RegistrationHold(Base):
+    """A quota reservation. Survives process death, never contains passwords."""
+
+    __tablename__ = "registration_holds"
+    record_id: Mapped[int] = mapped_column(ForeignKey("registration_records.id"), primary_key=True)
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), index=True)
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("registration_campaigns.id"), index=True)
+    code_id: Mapped[int] = mapped_column(ForeignKey("registration_codes.id"), index=True)
+    tenant_key: Mapped[str] = mapped_column(String(256))
+    target: Mapped[str] = mapped_column(String(512), unique=True)
+    object_id: Mapped[Optional[str]] = mapped_column(String(128))
+    step: Mapped[str] = mapped_column(String(32), default="creating")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    check_after: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class SubmittedOperation(Base):
+    __tablename__ = "submitted_operations"
+    key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)

@@ -1,4 +1,3 @@
-import asyncio
 import csv
 import io
 import json
@@ -10,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from fastapi import HTTPException, status
-from sqlalchemy import desc, func, or_, select, update
+from sqlalchemy import case, desc, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.security import (
@@ -28,12 +27,14 @@ from app.db.models import (
     RegistrationCampaign,
     RegistrationCode,
     RegistrationRecord,
+    RegistrationHold,
     SystemSetting,
     to_utc_iso,
     utcnow,
 )
+from app.services import registration_review as review
 from app.services.audit_service import record_audit
-from app.services.cache import invalidate_org_user_cache, org_cache
+from app.services.cache import invalidate_org_user_cache
 from app.services.graph_client import GraphAPIError, GraphCredentials, graph_client
 from app.services.org_service import get_org_credentials, get_org_domains, get_org_skus
 from app.services.user_service import (
@@ -92,7 +93,6 @@ _CODE_STATUS_LABELS: Dict[str, str] = {
 }
 
 _TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
-_PURGE_RETRY_DELAYS: Tuple[float, ...] = (2.0, 3.0, 4.0, 5.0, 6.0)
 
 
 def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -405,29 +405,41 @@ def _validate_campaign_payload(
     }
 
 
-def serialize_campaign(db: Session, campaign: RegistrationCampaign) -> Dict[str, Any]:
-    org_exists = bool(campaign.org_id and db.get(Organization, campaign.org_id) is not None)
+def _code_status_sql(now):
+    return case(
+        (RegistrationCode.is_revoked.is_(True), "revoked"),
+        (RegistrationCode.expires_at <= now, "expired"),
+        (RegistrationCode.used_count >= RegistrationCode.max_uses, "exhausted"),
+        (RegistrationCode.used_count > 0, "active"),
+        else_="unused",
+    )
+
+
+def _campaign_totals(db, campaign_id=None):
+    codes = select(
+        RegistrationCode.campaign_id, func.count(),
+        func.sum(case((_code_status_sql(utcnow()).in_(("active", "unused")), 1), else_=0)),
+    ).group_by(RegistrationCode.campaign_id)
+    records = select(
+        RegistrationRecord.campaign_id,
+        func.sum(case((RegistrationRecord.status == "success", 1), else_=0)),
+        func.sum(case((RegistrationRecord.status == "failed", 1), else_=0)),
+        func.sum(case((RegistrationRecord.status.in_(("pending", "partial")), 1), else_=0)),
+    ).group_by(RegistrationRecord.campaign_id)
+    if campaign_id is not None:
+        codes = codes.where(RegistrationCode.campaign_id == campaign_id)
+        records = records.where(RegistrationRecord.campaign_id == campaign_id)
+    return ({row[0]: row[1:] for row in db.execute(codes)},
+            {row[0]: row[1:] for row in db.execute(records)})
+
+
+def serialize_campaign(db: Session, campaign: RegistrationCampaign, totals=None, org_ids=None) -> Dict[str, Any]:
+    org_exists = (campaign.org_id in org_ids if org_ids is not None
+                  else bool(campaign.org_id and db.get(Organization, campaign.org_id) is not None))
     available, status_code, status_reason = compute_campaign_availability(campaign, org_exists)
-    now = utcnow()
-
-    codes = db.scalars(
-        select(RegistrationCode).where(RegistrationCode.campaign_id == campaign.id)
-    ).all()
-    total_codes = len(codes)
-    active_codes = sum(1 for c in codes if _compute_code_status(c, now) in ("unused", "active"))
-
-    success_count = db.scalar(
-        select(func.count(RegistrationRecord.id)).where(
-            RegistrationRecord.campaign_id == campaign.id,
-            RegistrationRecord.status == "success",
-        )
-    ) or 0
-    failed_count = db.scalar(
-        select(func.count(RegistrationRecord.id)).where(
-            RegistrationRecord.campaign_id == campaign.id,
-            RegistrationRecord.status == "failed",
-        )
-    ) or 0
+    codes, records = totals or _campaign_totals(db, campaign.id)
+    total_codes, active_codes = codes.get(campaign.id, (0, 0))
+    success_count, failed_count, pending_count = records.get(campaign.id, (0, 0, 0))
 
     return {
         "id": campaign.id,
@@ -464,6 +476,7 @@ def serialize_campaign(db: Session, campaign: RegistrationCampaign) -> Dict[str,
         "active_codes": active_codes,
         "success_count": int(success_count),
         "failed_count": int(failed_count),
+        "pending_count": int(pending_count),
         "created_at": to_utc_iso(campaign.created_at),
         "updated_at": to_utc_iso(campaign.updated_at),
     }
@@ -490,8 +503,11 @@ def serialize_code(code: RegistrationCode, used_upns: Optional[List[str]] = None
     }
 
 
-def serialize_record(rec: RegistrationRecord) -> Dict[str, Any]:
+def serialize_record(rec: RegistrationRecord, hold=None) -> Dict[str, Any]:
     return {
+        "review_step": hold.step if hold else None,
+        "object_id": hold.object_id if hold else None,
+        "next_check": to_utc_iso(hold.check_after) if hold else None,
         "id": rec.id,
         "campaign_id": rec.campaign_id,
         "campaign_name": rec.campaign_name_snapshot,
@@ -503,7 +519,7 @@ def serialize_record(rec: RegistrationRecord) -> Dict[str, Any]:
         "display_name": rec.display_name,
         "assigned_sku_ids": _json_list(rec.assigned_sku_ids_json),
         "status": rec.status,
-        "status_label": "成功" if rec.status == "success" else "失败",
+        "status_label": review.LABELS.get(rec.status, "待核实"),
         "message": rec.message or "",
         "ip_address": rec.ip_address or "",
         "created_at": to_utc_iso(rec.created_at),
@@ -517,7 +533,11 @@ def serialize_record(rec: RegistrationRecord) -> Dict[str, Any]:
 
 def list_campaigns(db: Session) -> List[Dict[str, Any]]:
     rows = db.scalars(select(RegistrationCampaign).order_by(desc(RegistrationCampaign.created_at))).all()
-    return [serialize_campaign(db, r) for r in rows]
+    if not rows:
+        return []
+    totals = _campaign_totals(db)
+    org_ids = set(db.scalars(select(Organization.id)))
+    return [serialize_campaign(db, r, totals, org_ids) for r in rows]
 
 
 def get_campaign_detail(db: Session, campaign_id: str) -> Dict[str, Any]:
@@ -593,19 +613,21 @@ def delete_campaign(db: Session, campaign_id: str) -> Dict[str, Any]:
     campaign = db.get(RegistrationCampaign, campaign_id)
     if not campaign:
         raise LookupError("未找到该注册入口")
+    if db.scalar(select(RegistrationHold.record_id).where(RegistrationHold.campaign_id == campaign_id).limit(1)):
+        raise HTTPException(409, "请先核实该入口的注册记录，或暂时停用入口")
     info = {"id": campaign.id, "name": campaign.name, "slug": campaign.slug}
     db.delete(campaign)
     db.commit()
     return info
 
 
-def _load_filtered_codes(
+def _filtered_codes(
     db: Session,
     campaign_id: str,
     status_filter: Optional[str] = None,
     code_type: Optional[str] = None,
     search: Optional[str] = None,
-) -> List[RegistrationCode]:
+):
     if not db.get(RegistrationCampaign, campaign_id):
         raise LookupError("未找到该注册入口")
     stmt = select(RegistrationCode).where(RegistrationCode.campaign_id == campaign_id)
@@ -614,12 +636,9 @@ def _load_filtered_codes(
     if search and search.strip():
         pat = f"%{search.strip()}%"
         stmt = stmt.where(or_(RegistrationCode.code.ilike(pat), RegistrationCode.batch_note.ilike(pat)))
-    rows = list(db.scalars(stmt.order_by(desc(RegistrationCode.created_at), desc(RegistrationCode.id))).all())
     if status_filter and status_filter.strip():
-        now = utcnow()
-        target = status_filter.strip()
-        rows = [r for r in rows if _compute_code_status(r, now) == target]
-    return rows
+        stmt = stmt.where(_code_status_sql(utcnow()) == status_filter.strip())
+    return stmt.order_by(desc(RegistrationCode.created_at), desc(RegistrationCode.id))
 
 
 def list_codes(
@@ -631,13 +650,13 @@ def list_codes(
     page: int = 1,
     page_size: int = 50,
 ) -> Dict[str, Any]:
-    all_rows = _load_filtered_codes(db, campaign_id, status_filter, code_type, search)
-    total = len(all_rows)
+    stmt = _filtered_codes(db, campaign_id, status_filter, code_type, search)
+    total = db.scalar(stmt.order_by(None).with_only_columns(func.count(RegistrationCode.id))) or 0
     page = max(1, page)
     page_size = max(1, min(page_size, 200))
     total_pages = max(1, (total + page_size - 1) // page_size)
     offset = (page - 1) * page_size
-    page_rows = all_rows[offset : offset + page_size]
+    page_rows = db.scalars(stmt.limit(page_size).offset(offset)).all()
 
     upns_by_code: Dict[int, List[str]] = {}
     if page_rows:
@@ -781,6 +800,7 @@ def revoke_codes(db: Session, campaign_id: str, code_ids: List[int], revoked: bo
         .where(
             RegistrationCode.campaign_id == campaign_id,
             RegistrationCode.id.in_(code_ids),
+            RegistrationCode.is_revoked.is_(not revoked),
         )
         .values(is_revoked=bool(revoked))
     )
@@ -793,6 +813,9 @@ def delete_codes(db: Session, campaign_id: str, code_ids: List[int]) -> int:
         return 0
     if not db.get(RegistrationCampaign, campaign_id):
         raise LookupError("未找到该注册入口")
+    if db.scalar(select(RegistrationHold.record_id).where(
+            RegistrationHold.campaign_id == campaign_id, RegistrationHold.code_id.in_(code_ids)).limit(1)):
+        raise HTTPException(409, "所选注册码仍有待核实的注册，请先核实或作废")
     rows = db.scalars(
         select(RegistrationCode).where(
             RegistrationCode.campaign_id == campaign_id,
@@ -816,7 +839,7 @@ def export_codes(
     campaign = db.get(RegistrationCampaign, campaign_id)
     if not campaign:
         raise LookupError("未找到该注册入口")
-    rows = _load_filtered_codes(db, campaign_id, status_filter, code_type, search)
+    rows = db.scalars(_filtered_codes(db, campaign_id, status_filter, code_type, search).execution_options(yield_per=500))
     safe_slug = re.sub(r"[^a-zA-Z0-9_-]", "_", campaign.slug)
 
     if fmt == "txt":
@@ -854,7 +877,9 @@ def _query_records(
     stmt = select(RegistrationRecord)
     if campaign_id:
         stmt = stmt.where(RegistrationRecord.campaign_id == campaign_id)
-    if status_filter in ("success", "failed"):
+    if status_filter == "review":
+        stmt = stmt.where(RegistrationRecord.status.in_(["pending", "partial"]))
+    elif status_filter in review.LABELS:
         stmt = stmt.where(RegistrationRecord.status == status_filter)
     if search and search.strip():
         pat = f"%{search.strip()}%"
@@ -888,8 +913,12 @@ def list_records(
     total_pages = max(1, (total + page_size - 1) // page_size)
     offset = (page - 1) * page_size
     rows = db.scalars(stmt.order_by(desc(RegistrationRecord.created_at), desc(RegistrationRecord.id)).offset(offset).limit(page_size)).all()
+    pending_ids = [r.id for r in rows if r.status in ("pending", "partial")]
+    holds = {h.record_id: h for h in db.scalars(select(RegistrationHold).where(
+        RegistrationHold.record_id.in_(pending_ids)
+    ))} if pending_ids else {}
     return {
-        "items": [serialize_record(r) for r in rows],
+        "items": [serialize_record(r, holds.get(r.id)) for r in rows],
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -918,7 +947,7 @@ def export_records_csv(
                 r.user_principal_name,
                 r.display_name,
                 r.code_snapshot,
-                "成功" if r.status == "success" else "失败",
+                review.LABELS.get(r.status, "待核实"),
                 r.message or "",
                 r.ip_address or "",
             )
@@ -1119,62 +1148,6 @@ async def _check_upn_exists_in_graph(
     return False, None
 
 
-def _reserve_quota_atomic(campaign_id: str, code_id: int) -> bool:
-    """Atomically increment code and campaign used_count in a single short DB transaction."""
-    now = utcnow()
-    with db_session() as db:
-        code_res = db.execute(
-            update(RegistrationCode)
-            .where(
-                RegistrationCode.id == code_id,
-                RegistrationCode.campaign_id == campaign_id,
-                RegistrationCode.is_revoked.is_(False),
-                or_(RegistrationCode.expires_at.is_(None), RegistrationCode.expires_at > now),
-                or_(RegistrationCode.max_uses.is_(None), RegistrationCode.used_count < RegistrationCode.max_uses),
-            )
-            .values(used_count=RegistrationCode.used_count + 1, last_used_at=now)
-        )
-        if (code_res.rowcount or 0) != 1:
-            db.rollback()
-            return False
-
-        camp_res = db.execute(
-            update(RegistrationCampaign)
-            .where(
-                RegistrationCampaign.id == campaign_id,
-                RegistrationCampaign.enabled.is_(True),
-                or_(RegistrationCampaign.starts_at.is_(None), RegistrationCampaign.starts_at <= now),
-                or_(RegistrationCampaign.expires_at.is_(None), RegistrationCampaign.expires_at > now),
-                or_(
-                    RegistrationCampaign.max_registrations.is_(None),
-                    RegistrationCampaign.used_count < RegistrationCampaign.max_registrations,
-                ),
-            )
-            .values(used_count=RegistrationCampaign.used_count + 1, updated_at=now)
-            .execution_options(synchronize_session=False)
-        )
-        if (camp_res.rowcount or 0) != 1:
-            db.rollback()
-            return False
-    return True
-
-
-def _rollback_quota(campaign_id: str, code_id: int) -> None:
-    """Safely decrement reserved quota on creation or license-assignment failure."""
-    now = utcnow()
-    with db_session() as db:
-        db.execute(
-            update(RegistrationCode)
-            .where(RegistrationCode.id == code_id, RegistrationCode.used_count > 0)
-            .values(used_count=RegistrationCode.used_count - 1)
-        )
-        db.execute(
-            update(RegistrationCampaign)
-            .where(RegistrationCampaign.id == campaign_id, RegistrationCampaign.used_count > 0)
-            .values(used_count=RegistrationCampaign.used_count - 1, updated_at=now)
-        )
-
-
 def _write_record_and_audit(
     *,
     campaign_id: Optional[str],
@@ -1215,47 +1188,10 @@ def _write_record_and_audit(
             org_id=org_id,
             org_name=org_name,
             target=upn,
-            detail=f"入口: {campaign_name} | 注册码: {code_snapshot} | {message}"[:2000],
+            detail=f"入口: {campaign_name} | {message}"[:2000],
             ip_address=ip_address,
             db=db,
         )
-
-
-async def _cleanup_created_user(creds: GraphCredentials, user_id: str) -> Tuple[bool, str]:
-    """Soft-delete then permanently purge a newly created user after license failure."""
-    soft_deleted = False
-    last_err = ""
-    for delay in (0.0, 1.0, 2.0):
-        if delay > 0:
-            await asyncio.sleep(delay)
-        try:
-            await graph_client.request(creds, "DELETE", f"/users/{user_id}")
-            soft_deleted = True
-            break
-        except GraphAPIError as exc:
-            last_err = exc.message
-            if exc.status_code == 404:
-                # May already be soft-deleted or replication-lagged; try purge below
-                soft_deleted = True
-                break
-            if exc.status_code not in (409, 412, 423, 429, 500, 502, 503, 504):
-                break
-
-    if not soft_deleted:
-        return False, f"软删除失败: {last_err}"
-
-    for delay in _PURGE_RETRY_DELAYS:
-        if delay > 0:
-            await asyncio.sleep(delay)
-        try:
-            await graph_client.request(creds, "DELETE", f"/directory/deletedItems/{user_id}")
-            return True, "已彻底清理刚创建的账号"
-        except GraphAPIError as exc:
-            last_err = exc.message
-            if exc.status_code not in (404, 409, 423, 429, 500, 502, 503, 504):
-                break
-
-    return False, f"账号已软删除，但回收站彻底清除未完成: {last_err}"
 
 
 # ---------------------------------------------------------------------------
@@ -1343,6 +1279,7 @@ async def submit_public_registration(
     password_raw: Optional[str],
     turnstile_token: Optional[str],
     client_ip: str,
+    operation_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     public_submit_rate_limiter.check(client_ip)
     public_check_rate_limiter.check(client_ip)
@@ -1370,6 +1307,7 @@ async def submit_public_registration(
         if rule_err:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=rule_err)
 
+        expected_config = review.campaign_config(campaign)
         campaign_id = campaign.id
         campaign_name = campaign.name
         code_id = code_row.id
@@ -1491,177 +1429,58 @@ async def submit_public_registration(
     except GraphAPIError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"读取域名配置失败: {exc.message}") from exc
 
-    # Atomically reserve quota (short DB transaction, never held across Graph calls)
-    if not _reserve_quota_atomic(campaign_id, code_id):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="注册码或入口名额已满，请重试或联系管理员")
-
-    public_submit_rate_limiter.record_failure(client_ip)
-
-    new_user_id: Optional[str] = None
-    quota_settled = False
     try:
         loc = usage_loc_cfg or await get_tenant_country_code(creds)
-        payload: Dict[str, Any] = {
-            "accountEnabled": True,
-            "userType": "Member",
-            "displayName": display_name,
-            "mailNickname": _safe_mail_nickname(prefix),
-            "userPrincipalName": upn,
-            "usageLocation": loc,
-            "passwordProfile": {
-                "forceChangePasswordNextSignIn": force_change,
-                "password": initial_password,
-            },
-        }
+    except GraphAPIError as exc:
+        raise HTTPException(503, "暂时无法确认使用地区，请联系管理员。注册码未消耗。") from exc
+    payload = {
+        "accountEnabled": True, "userType": "Member", "displayName": display_name,
+        "mailNickname": _safe_mail_nickname(prefix), "userPrincipalName": upn,
+        "usageLocation": loc,
+        "passwordProfile": {"forceChangePasswordNextSignIn": force_change, "password": initial_password},
+    }
+    record_id = review.reserve(RegistrationRecord(
+        campaign_id=campaign_id, campaign_name_snapshot=campaign_name, code_id=code_id,
+        code_snapshot=code_snapshot, org_id=org_id, org_name_snapshot=org_name,
+        user_principal_name=upn, display_name=display_name, ip_address=client_ip,
+        assigned_sku_ids_json=json.dumps(sku_ids), status="pending", message="正在创建账号",
+    ), creds, expected_config, operation_id)
+    public_submit_rate_limiter.record_failure(client_ip)
 
-        try:
-            created = await graph_client.request(creds, "POST", "/users", json_body=payload)
-            new_user_id = created.get("id") if isinstance(created, dict) else None
-            if not new_user_id:
-                raise GraphAPIError("创建用户响应缺少用户 ID", error_code="WriteUncertain")
-        except GraphAPIError as exc:
-            is_uncertain = exc.error_code == "WriteUncertain" or (exc.status_code is not None and exc.status_code >= 500)
-            if not is_uncertain:
-                _rollback_quota(campaign_id, code_id)
-            quota_settled = True
-            _write_record_and_audit(
-                campaign_id=campaign_id,
-                campaign_name=campaign_name,
-                code_id=code_id,
-                code_snapshot=code_snapshot,
-                org_id=org_id,
-                org_name=org_name,
-                upn=upn,
-                display_name=display_name,
-                sku_ids=sku_ids,
-                status_val="failed",
-                message=(
-                    f"创建账号结果待核实（未退回注册码，请管理员复核）: {exc.message}"
-                    if is_uncertain
-                    else f"创建账号失败（已回滚注册码）: {exc.message}"
-                ),
-                ip_address=client_ip,
-            )
-            msg_lower = (exc.message or "").lower()
-            if "already exists" in msg_lower or exc.status_code == 409:
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该邮箱前缀已被占用，请更换后重试") from exc
-            if exc.status_code == 400 and ("password" in msg_lower or "complexity" in msg_lower):
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="密码不符合微软安全策略，请更换更复杂的密码重试") from exc
-            if is_uncertain:
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="账号创建请求超时或状态未确认，为防止重复开通已保留注册码，请联系管理员核查",
-                ) from exc
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"账号创建失败（未消耗注册码），请稍后重试: {exc.message}") from exc
-
-        # Assign licenses; on failure, delete created user (soft + permanent), rollback quota only if removed
-        if sku_ids:
-            try:
-                await assign_licenses_with_retry(
-                    creds,
-                    new_user_id,
-                    add_sku_ids=sku_ids,
-                    newly_created=True,
-                )
-            except GraphAPIError as exc:
-                cleanup_ok, cleanup_note = await _cleanup_created_user(creds, new_user_id)
-                soft_deleted = not cleanup_note.startswith("软删除失败")
-                if soft_deleted:
-                    _rollback_quota(campaign_id, code_id)
-                quota_settled = True
-                invalidate_org_user_cache(org_id)
-                org_cache.invalidate_prefix(f"{org_id}:skus")
-                org_cache.invalidate_prefix(f"{org_id}:summary")
-                fail_msg = (
-                    f"许可分配失败（已回滚注册码，{cleanup_note}）: {exc.message}"
-                    if soft_deleted
-                    else f"许可分配失败（账号清理未完成，未回滚注册码，{cleanup_note}）: {exc.message}"
-                )
-                if not cleanup_ok:
-                    fail_msg += " [需人工复核]"
-                _write_record_and_audit(
-                    campaign_id=campaign_id,
-                    campaign_name=campaign_name,
-                    code_id=code_id,
-                    code_snapshot=code_snapshot,
-                    org_id=org_id,
-                    org_name=org_name,
-                    upn=upn,
-                    display_name=display_name,
-                    sku_ids=sku_ids,
-                    status_val="failed",
-                    message=fail_msg,
-                    ip_address=client_ip,
-                )
-                if not soft_deleted:
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail="许可分配失败且未能自动撤销刚创建的账号，已保留注册码，请联系管理员处理",
-                    ) from exc
-                err_lower = (exc.message or "").lower()
-                if "proxyaddresses" in err_lower or "already exists" in err_lower:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="该邮箱前缀已被租户内其他账号、别名或邮件组占用，系统已自动撤销创建并退回注册码，请更换其他邮箱前缀重试",
-                    ) from exc
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="许可分配失败，系统已自动撤销刚创建的账号并退回您的注册码，请稍后重新尝试",
-                ) from exc
-
-        quota_settled = True
-    except HTTPException:
-        raise
+    try:
+        created = await graph_client.request(creds, "POST", "/users", json_body=payload)
+        uid = created.get("id") if isinstance(created, dict) else None
+        if not uid:
+            raise GraphAPIError("创建结果待核实", error_code="WriteUncertain")
     except BaseException as exc:
-        if not quota_settled:
-            if new_user_id:
-                try:
-                    cleanup_ok, cleanup_note = await asyncio.shield(_cleanup_created_user(creds, new_user_id))
-                    if not cleanup_note.startswith("软删除失败"):
-                        _rollback_quota(campaign_id, code_id)
-                except BaseException:
-                    pass
-            else:
-                try:
-                    _rollback_quota(campaign_id, code_id)
-                except BaseException:
-                    pass
-            try:
-                _write_record_and_audit(
-                    campaign_id=campaign_id,
-                    campaign_name=campaign_name,
-                    code_id=code_id,
-                    code_snapshot=code_snapshot,
-                    org_id=org_id,
-                    org_name=org_name,
-                    upn=upn,
-                    display_name=display_name,
-                    sku_ids=sku_ids,
-                    status_val="failed",
-                    message=f"注册流程异常中断: {type(exc).__name__}",
-                    ip_address=client_ip,
-                )
-            except BaseException:
-                pass
-        raise
+        if (isinstance(exc, GraphAPIError) and exc.error_code != "WriteUncertain"
+                and 400 <= (exc.status_code or 0) < 500 and exc.status_code != 408):
+            review.settle(record_id, "账号未创建，已退回名额。" + exc.message, refund=True)
+            if "already exists" in exc.message.lower() or exc.status_code == 409:
+                raise HTTPException(409, "该邮箱前缀已被占用，请更换后重试") from exc
+            if exc.status_code == 400 and any(x in exc.message.lower() for x in ("password", "complexity")):
+                raise HTTPException(400, "密码不符合微软安全策略，请更换更复杂的密码重试") from exc
+            raise HTTPException(502, "未能创建账号，注册码未消耗。请稍后再试或联系管理员。") from exc
+        review.checkpoint(record_id, "unknown", "账号创建结果待核实，名额已保留。")
+        if not isinstance(exc, Exception):
+            raise
+        raise HTTPException(409, "账号创建结果待核实，已保留注册码。请勿重复提交，请联系管理员。") from exc
 
-    invalidate_org_user_cache(org_id)
-    org_cache.invalidate_prefix(f"{org_id}:skus")
-    org_cache.invalidate_prefix(f"{org_id}:summary")
-    _write_record_and_audit(
-        campaign_id=campaign_id,
-        campaign_name=campaign_name,
-        code_id=code_id,
-        code_snapshot=code_snapshot,
-        org_id=org_id,
-        org_name=org_name,
-        upn=upn,
-        display_name=display_name,
-        sku_ids=sku_ids,
-        status_val="success",
-        message="注册成功并已分配默认许可" if sku_ids else "注册成功（未配置默认许可）",
-        ip_address=client_ip,
-    )
+    if sku_ids:
+        review.checkpoint(record_id, "licensing", "账号已创建，正在分配许可", object_id=uid)
+        try:
+            await assign_licenses_with_retry(creds, uid, add_sku_ids=sku_ids, newly_created=True)
+        except BaseException as exc:
+            confirmed = (isinstance(exc, GraphAPIError) and exc.error_code != "WriteUncertain"
+                         and 400 <= (exc.status_code or 0) < 500 and exc.status_code != 408)
+            msg = "账号已创建，许可分配失败。" + exc.message if confirmed else "账号已创建，许可结果待核实。"
+            review.checkpoint(record_id, "missing" if confirmed else "unknown", msg)
+            invalidate_org_user_cache(org_id)
+            if not isinstance(exc, Exception):
+                raise
+            raise HTTPException(409, "账号已创建，许可尚未确认。已保留注册码，请勿重复提交，请联系管理员。") from exc
+
+    review.settle(record_id, "注册成功并已分配默认许可" if sku_ids else "注册成功（未配置默认许可）")
 
     login_url = "https://portal.partner.microsoftonline.cn" if cloud_env == "china" else "https://portal.office.com"
     return {

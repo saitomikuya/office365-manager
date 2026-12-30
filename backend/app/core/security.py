@@ -228,6 +228,22 @@ public_submit_rate_limiter = LoginRateLimiter(
 )
 
 
+def claim_operation(db, scope: str, key: Optional[str]) -> None:
+    """Reject a duplicated submission even after a browser or service restart."""
+    if not key:
+        return  # Existing API clients can opt in by sending Idempotency-Key.
+    from datetime import timedelta
+    from sqlalchemy import delete
+    from sqlalchemy.dialects.sqlite import insert
+    from app.db.models import SubmittedOperation, utcnow
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{16,80}", key):
+        raise HTTPException(400, "操作标识无效，请刷新后重试")
+    result = db.execute(insert(SubmittedOperation).values(key=f"{scope}:{key}").on_conflict_do_nothing())
+    if not result.rowcount:
+        raise HTTPException(409, "此操作已提交，请先核实结果，勿重复操作")
+    db.execute(delete(SubmittedOperation).where(SubmittedOperation.created_at < utcnow() - timedelta(days=7)))
+
+
 def get_current_admin(request: Request) -> str:
     from app.db.models import AdminSession, AdminUser
     from app.db.database import db_session
@@ -240,5 +256,7 @@ def get_current_admin(request: Request) -> str:
                 .where(AdminSession.digest == session_digest(token), AdminSession.expires > int(time.time()))
             )
             if account:
+                if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+                    claim_operation(db, f"admin{account.id}", request.headers.get("idempotency-key"))
                 return account.username
     raise HTTPException(401, "登录已过期，请重新登录")
