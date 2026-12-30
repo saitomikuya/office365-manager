@@ -34,6 +34,7 @@ from app.services.user_service import (
     list_users,
     permanent_delete_user,
     read_changed_users,
+    removal_exclusions,
     restore_deleted_user,
     revoke_user_sessions,
     update_user,
@@ -264,9 +265,13 @@ async def quick_batch_users(
                 results.append({"id": uid, "success": False, "pending": status_code >= 500,
                                 "message": extract_batch_error_message(status_code, body)})
     else:
-        # Optimistic-first Graph /$batch for license assignment / removal
+        # Check the source of removals first. Never mix protected rows into a write batch.
         to_add = [s for s in payload.sku_ids if s] if payload.action == "assign_licenses" else []
         to_rem = [s for s in payload.sku_ids if s] if payload.action == "remove_licenses" else []
+        try:
+            by_idx = await removal_exclusions(creds, payload.user_ids, to_rem) if to_rem else {}
+        except GraphAPIError as exc:
+            raise HTTPException(409, "许可来源未核实，已停止回收。" + exc.message)
         body_payload = {
             "addLicenses": [{"skuId": sid, "disabledPlans": []} for sid in to_add],
             "removeLicenses": to_rem,
@@ -279,14 +284,15 @@ async def quick_batch_users(
                 "headers": {"Content-Type": "application/json"},
                 "body": body_payload,
             }
-            for idx, enc_uid in enumerate(encoded_ids)
+            for idx, enc_uid in enumerate(encoded_ids) if idx not in by_idx
         ]
-        batch_res = await graph_client.batch_request(creds, specs, chunk_size=20, max_concurrency=3)
-        by_idx: Dict[int, Dict[str, Any]] = {}
+        batch_res = await graph_client.batch_request(creds, specs, chunk_size=20, max_concurrency=3) if specs else {}
         need_loc: List[tuple[int, str]] = []
         retry_concurrency: List[tuple[int, str]] = []
 
         for idx, uid in enumerate(payload.user_ids):
+            if idx in by_idx:
+                continue
             status_code, body = batch_res.get(str(idx), (500, None))
             if 200 <= status_code < 300:
                 by_idx[idx] = {"id": uid, "success": True, "message": "成功"}

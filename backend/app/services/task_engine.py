@@ -35,6 +35,7 @@ from app.services.user_service import (
     assign_licenses_with_retry,
     get_tenant_country_code,
     list_normal_users_for_delete,
+    validate_removal,
 )
 
 TASK_TYPE_LABELS: Dict[str, str] = {
@@ -1086,9 +1087,11 @@ class TaskEngine:
                             rem_skus = [s for s in (cfg.get("remove_sku_ids") or []) if s]
                             encoded_upn = _encode_user_ref(upn)
                             loc_patched = False
-                            if add_skus:
-                                u_info = await graph_client.request(creds, "GET", f"/users/{encoded_upn}", params={"$select": "id,usageLocation"})
-                                if isinstance(u_info, dict) and not u_info.get("usageLocation"):
+                            if add_skus or rem_skus:
+                                fields = "id,usageLocation" + (",assignedLicenses,licenseAssignmentStates" if rem_skus else "")
+                                u_info = await graph_client.request(creds, "GET", f"/users/{encoded_upn}", params={"$select": fields})
+                                validate_removal(u_info, rem_skus)
+                                if add_skus and isinstance(u_info, dict) and not u_info.get("usageLocation"):
                                     await graph_client.request(
                                         creds, "PATCH", f"/users/{encoded_upn}", json_body={"usageLocation": default_loc or await get_tenant_country_code(creds)}
                                     )

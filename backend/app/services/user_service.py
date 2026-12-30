@@ -314,28 +314,34 @@ _USER_LIST_FIELDS = ("id,displayName,givenName,surname,userPrincipalName,mail,ac
                      "usageLocation,createdDateTime,assignedLicenses")
 
 
-async def read_changed_users(org_id: str, user_ids: List[str]) -> List[Dict[str, Any]]:
-    """Reconcile display state after *acknowledged* writes. Never authorize a write with these rows."""
-    creds, _ = get_org_credentials(org_id)
-    results = []
+async def _read_by_id(creds: GraphCredentials, user_ids: List[str], fields: str) -> Dict[str, Any]:
+    result = {}
     for start in range(0, len(user_ids), 15):
         chunk = user_ids[start:start + 15]
         values = ",".join(f"'{escape_odata_str(uid)}'" for uid in chunk)
         response = await graph_client.request(
             creds, "GET", "/users",
-            params={"$filter": f"id in ({values})", "$select": _USER_LIST_FIELDS, "$top": len(chunk)},
+            params={"$filter": f"id in ({values})", "$select": fields, "$top": len(chunk)},
         )
         rows = response.get("value") if isinstance(response, dict) else None
         if not isinstance(rows, list) or response.get("@odata.nextLink"):
             raise GraphAPIError("目录结果不完整，请稍后刷新")
         for row in rows:
-            if (not isinstance(row, dict) or row.get("id") not in chunk
-                    or type(row.get("accountEnabled")) is not bool or not row.get("userPrincipalName")
-                    or _read_licenses(row) is None):
-                raise GraphAPIError("账号状态或许可不完整，请稍后刷新")
-            results.append(_format_user_row(row, None, {}))
-    if len({r["id"] for r in results}) != len(results):
-        raise GraphAPIError("目录包含重复记录，请稍后刷新")
+            if not isinstance(row, dict) or row.get("id") not in chunk or row["id"] in result:
+                raise GraphAPIError("目录包含重复或未知记录，请稍后刷新")
+            result[row["id"]] = row
+    return result
+
+
+async def read_changed_users(org_id: str, user_ids: List[str]) -> List[Dict[str, Any]]:
+    """Reconcile display state after *acknowledged* writes. Never authorize a write with these rows."""
+    creds, _ = get_org_credentials(org_id)
+    rows = await _read_by_id(creds, user_ids, _USER_LIST_FIELDS)
+    results = []
+    for row in rows.values():
+        if _account_state(row) is None or not row.get("userPrincipalName") or _read_licenses(row) is None:
+            raise GraphAPIError("账号状态或许可不完整，请稍后刷新")
+        results.append(_format_user_row(row, None, {}))
     return results
 
 
@@ -740,8 +746,9 @@ async def get_user_detail(org_id: str, user_id: str) -> Dict[str, Any]:
         sid = lic.get("skuId")
         if not sid:
             continue
-        licenses.append({"sku_id": sid, "sku_part_number": sid,
-                         "product_name": names.get(sid, sid), "inherited": sid in inherited_only(user)})
+        source = _license_source(user, sid)
+        licenses.append({"sku_id": sid, "sku_part_number": sid, "product_name": names.get(sid, sid),
+                         "inherited": source == "group", "source_unknown": source == "unknown"})
 
     return {
         "roles_unknown": roles_unknown,
@@ -940,10 +947,50 @@ async def update_user(
     return {"updated": True, "fields": list(patch.keys())}
 
 
-def inherited_only(user: Dict[str, Any]) -> Set[str]:
-    states = user.get("licenseAssignmentStates") or []
-    return ({s["skuId"] for s in states if s.get("assignedByGroup") and s.get("skuId")}
-            - {s["skuId"] for s in states if not s.get("assignedByGroup") and s.get("skuId")})
+def _license_source(user, sku_id):
+    states = user.get("licenseAssignmentStates")
+    if not isinstance(states, list):
+        return "unknown"
+    by_group = False
+    for state in states:
+        if not isinstance(state, dict) or state.get("skuId") != sku_id:
+            continue
+        if "assignedByGroup" in state and state["assignedByGroup"] is None:
+            return "direct"
+        if state.get("assignedByGroup"):
+            by_group = True
+    return "group" if by_group else "unknown"
+
+
+def validate_removal(user, sku_ids):
+    if not sku_ids:
+        return
+    if not isinstance(user, dict) or _read_licenses(user) is None:
+        raise GraphAPIError("许可来源未核实，已停止回收")
+    current = {lic["skuId"] for lic in user["assignedLicenses"]}
+    for sid in sku_ids:
+        source = _license_source(user, sid)
+        if source == "group":
+            raise GraphAPIError("组继承的许可请在所属组内调整")
+        if source != "direct" or sid not in current:
+            raise GraphAPIError("未核实到直接分配的许可，已停止回收")
+
+
+async def removal_exclusions(creds, user_ids, sku_ids):
+    """Read live assignment origins in small groups. Never reuse display snapshots."""
+    fields = "id,assignedLicenses,licenseAssignmentStates"
+    rows = await _read_by_id(creds, [uid for uid in user_ids if "@" not in uid], fields)
+    errors = {}
+    for idx, uid in enumerate(user_ids):
+        try:
+            row = rows.get(uid)
+            if "@" in uid:
+                row = await graph_client.request(creds, "GET", f"/users/{encode_graph_ref(uid)}",
+                                                 params={"$select": fields})
+            validate_removal(row, sku_ids)
+        except GraphAPIError as exc:
+            errors[idx] = {"id": uid, "success": False, "message": exc.message}
+    return errors
 
 
 async def update_user_licenses(
@@ -974,8 +1021,7 @@ async def update_user_licenses(
         to_remove = [s for s in (remove_sku_ids or []) if s]
     if user is not None:
         _check_baseline("许可", original_sku_ids, current_ids, target_sku_ids is not None and to_remove)
-        if inherited_only(user).intersection(to_remove):
-            raise ValueError("组继承的许可请在所属组内调整")
+        validate_removal(user, to_remove)
 
     if set(to_add) & set(to_remove):
         raise ValueError("同一许可不能同时分配和回收")

@@ -186,14 +186,14 @@ export interface UserRow {
   usage_location: string
   created_at: string | null
   roles: { id: string; display_name: string }[]
-  licenses: { inherited?: boolean; sku_id: string; product_name: string }[]
+  licenses: { inherited?: boolean; source_unknown?: boolean; sku_id: string; product_name: string }[]
 }
 
 export interface UserDetail extends UserRow {
   user_type: string
   last_password_change_at: string | null
   roles: { assignment_id?: string; id: string; display_name: string }[]
-  licenses: { inherited?: boolean; sku_id: string; sku_part_number: string; product_name: string }[]
+  licenses: { inherited?: boolean; source_unknown?: boolean; sku_id: string; sku_part_number: string; product_name: string }[]
 }
 
 export interface PaginatedResponse<T> {

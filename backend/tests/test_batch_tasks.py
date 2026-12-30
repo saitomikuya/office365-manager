@@ -53,7 +53,8 @@ def test_all_six_batch_task_types_and_exports(auth_client, create_sample_org, mo
             revoked.append(endpoint)
             return {"value": True}
         if method == "GET" and endpoint.startswith("/users/"):
-            return {"id": "x", "usageLocation": ""}
+            return {"id": "x", "usageLocation": "", "assignedLicenses": [{"skuId": "sku-old"}],
+                    "licenseAssignmentStates": [{"skuId": "sku-old", "assignedByGroup": None}]}
         return {}
 
     async def fake_get_all_pages(creds, endpoint, params=None, extra_headers=None, max_pages=200):
@@ -575,3 +576,26 @@ def test_task_edit_create_uncertain_request_id_and_preview_delete_bad_upn(auth_c
     assert "+Strong!Pass1" in exp_csv.text
 
 
+
+
+def test_batch_removal_checks_group_assignment_before_location_patch(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()
+    writes = []
+
+    async def request(creds, method, endpoint, **kwargs):
+        if method == "GET":
+            if endpoint == "/organization":
+                return {"value": [{"countryLetterCode": "HK"}]}
+            return {"id": "u", "usageLocation": "", "assignedLicenses": [{"skuId": "old"}],
+                    "licenseAssignmentStates": [{"skuId": "old", "assignedByGroup": "group-id"}]}
+        writes.append(method)
+        return {}
+
+    monkeypatch.setattr(graph_client, "request", request)
+    task = auth_client.post("/api/tasks", json={
+        "name": "check assignment", "org_id": org["id"], "task_type": "batch_license",
+        "config": {"add_sku_ids": ["new"], "remove_sku_ids": ["old"]}, "upn_text": "u@contoso.com",
+    }).json()
+    assert auth_client.post(f"/api/tasks/{task['id']}/start").status_code == 200
+    result = _wait_task_done(auth_client, task["id"])
+    assert not writes and result["success_count"] == 0 and result["fail_count"] == 1

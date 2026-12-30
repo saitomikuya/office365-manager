@@ -554,8 +554,8 @@ export function UserDrawer({
                     : sortedSkus.filter((s) => !selectedSkuIds.includes(s.sku_id) && isFreeOrViralSku(s))
                   const renderItem = (s: SkuInfo) => {
                     const checked = selectedSkuIds.includes(s.sku_id)
-                    const inherited = detail.licenses.some((l) => l.sku_id === s.sku_id && l.inherited)
-                    const disabled = detail.licenses_unknown || inherited || (!checked && s.available === 0)
+                    const source = detail.licenses.find(l => l.sku_id === s.sku_id)
+                    const disabled = detail.licenses_unknown || source?.inherited || source?.source_unknown || (!checked && s.available === 0)
                     return (
                       <label
                         key={s.sku_id}
@@ -580,7 +580,8 @@ export function UserDrawer({
                           <div className="min-w-0">
                             <div className="text-sm font-medium text-slate-800 truncate">
                               {s.product_name}
-                              {inherited && <span className="text-xs text-slate-500 ml-1.5">· 组继承</span>}
+                              {source?.inherited && <span className="text-xs text-slate-500 ml-1.5">· 组继承</span>}
+                              {source?.source_unknown && <span className="text-xs text-slate-500 ml-1.5">· 来源未核实</span>}
                             </div>
                             <div className="text-[12.5px] font-mono text-slate-400 truncate">{s.sku_part_number}</div>
                           </div>

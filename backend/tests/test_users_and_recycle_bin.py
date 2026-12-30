@@ -36,6 +36,7 @@ def test_users_crud_roles_sessions_and_recycle_bin(auth_client, create_sample_or
                 "accountEnabled": True,
                 "usageLocation": "",
                 "assignedLicenses": [{"skuId":"sku-e3"}],
+                "licenseAssignmentStates": [{"skuId": "sku-e3", "assignedByGroup": None}],
             }
         if method == "POST" and endpoint == "/users":
             return {"id": "u-new", "userPrincipalName": json_body["userPrincipalName"]}
@@ -313,6 +314,11 @@ def test_quick_batch_licenses_use_graph_batch_and_handle_missing_location(auth_c
         req_calls.append((method, endpoint))
         if method == "GET" and endpoint == "/organization":
             return {"value": [{"countryLetterCode": "CN"}]}
+        if method == "GET" and endpoint == "/users":
+            assert "licenseAssignmentStates" in params["$select"]
+            return {"value": [{"id": uid, "assignedLicenses": [{"skuId": "sku-e3"}],
+                               "licenseAssignmentStates": [{"skuId": "sku-e3", "assignedByGroup": None}]}
+                              for uid in ("u1", "u2")]}
         if method == "POST" and endpoint == "/users/u-noloc/assignLicense":
             return {}
         return {}

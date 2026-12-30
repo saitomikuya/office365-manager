@@ -94,3 +94,39 @@ def test_unconfirmed_user_state_is_not_reported_as_enabled_or_unlicensed(raw):
     known = _format_user_row({"id": "u", "accountEnabled": False, "assignedLicenses": []}, {}, {})
     assert known["account_enabled"] is False and not known["licenses_unknown"]
     assert "禁用" in _render_user_export([known], "csv", 1).body.decode("utf-8-sig")
+
+
+def test_mixed_removals_stop_unverified_and_group_licenses_before_writing(auth_client, create_sample_org, monkeypatch):
+    oid = create_sample_org()["id"]
+    written = []
+    rows = [
+        {"id": "by-group", "licenseAssignmentStates": [{"skuId": "sku", "assignedByGroup": "group"}]},
+        {"id": "direct", "licenseAssignmentStates": [{"skuId": "sku", "assignedByGroup": None}]},
+        {"id": "unknown"},
+    ]
+    for row in rows:
+        row["assignedLicenses"] = [{"skuId": "sku"}]
+
+    async def request(creds, method, path, **kwargs):
+        if method == "GET":
+            return {"value": rows} if path == "/users" else rows[2]
+        written.append(path)
+        return {}
+
+    async def batch(creds, specs, **kwargs):
+        written.extend(s["url"] for s in specs)
+        return {s["id"]: (200, {}) for s in specs}
+
+    monkeypatch.setattr(graph_client, "request", request)
+    monkeypatch.setattr(graph_client, "batch_request", batch)
+    result = auth_client.post(f"/api/orgs/{oid}/users/quick-batch", json={
+        "action": "remove_licenses", "sku_ids": ["sku"], "user_ids": [r["id"] for r in rows],
+    }).json()
+    assert written == ["/users/direct/assignLicense"]
+    assert [r["success"] for r in result["results"]] == [False, True, False]
+    assert "组" in result["results"][0]["message"]
+    assert "核实" in result["results"][2]["message"]
+    result = auth_client.put(f"/api/orgs/{oid}/users/unknown/licenses", json={
+        "original_sku_ids": ["sku"], "target_sku_ids": [],
+    })
+    assert result.status_code in (400, 409) and len(written) == 1
