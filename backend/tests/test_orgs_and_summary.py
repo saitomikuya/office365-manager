@@ -408,3 +408,49 @@ def test_duplicate_api_and_tenant_checks(auth_client, create_sample_org):
     assert any("相同租户" in e for e in body["errors"])
 
 
+def test_developerpack_classified_as_core_subscription(auth_client, create_sample_org, monkeypatch):
+    import base64
+    from app.services.org_service import is_free_or_viral_sku
+
+    assert is_free_or_viral_sku("DEVELOPERPACK", "Office 365 E3 开发人员版") is False
+    assert is_free_or_viral_sku("DEVELOPERPACK_E5", "Microsoft 365 E5 开发人员版（不带 Windows 和音频会议）") is False
+    assert is_free_or_viral_sku("POWERAPPS_DEV", "Microsoft PowerApps 开发人员版") is True
+
+    org = create_sample_org(name="Dev E3 Org")
+    hdr = base64.urlsafe_b64encode(b'{"alg":"none"}').decode().rstrip("=")
+    pay = base64.urlsafe_b64encode(json.dumps({"roles": ["User.ReadWrite.All"], "oid": "sp-dev"}).encode()).decode().rstrip("=")
+
+    async def fake_token(creds, force_refresh=False):
+        return f"{hdr}.{pay}.sig"
+
+    async def fake_req(creds, method, endpoint, **kwargs):
+        if endpoint == "/subscribedSkus":
+            return {
+                "value": [
+                    {
+                        "skuId": "sku-dev-e3",
+                        "skuPartNumber": "DEVELOPERPACK",
+                        "capabilityStatus": "Enabled",
+                        "consumedUnits": 0,
+                        "prepaidUnits": {"enabled": 25, "warning": 0, "suspended": 0},
+                    }
+                ]
+            }
+        return {"value": []}
+
+    async def fake_pages(creds, endpoint, params=None, **kwargs):
+        return []
+
+    monkeypatch.setattr(graph_client, "get_access_token", fake_token)
+    monkeypatch.setattr(graph_client, "request", fake_req)
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_pages)
+
+    res = auth_client.post(f"/api/orgs/{org['id']}/check-permissions")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["has_active_core_licenses"] is True
+    assert len(data["active_core_licenses"]) == 1
+    assert data["active_core_licenses"][0]["sku_part_number"] == "DEVELOPERPACK"
+    assert data["active_core_licenses"][0]["available"] == 25
+
+
