@@ -45,7 +45,7 @@ def _compute(totals, cfg, now):
             "renewal_days": min(renewals) if renewals else None, "products": count}
 
 
-def save_snapshot(db, org, summary):
+def _load_row(db, org):
     row = db.get(OrganizationSnapshot, org.id)
     version = config_version(org)
     previous = {}
@@ -59,6 +59,22 @@ def save_snapshot(db, org, summary):
                 previous = {}
         except (ValueError, TypeError):
             pass
+    else:
+        row.default_domain = None
+        row.config_version = version
+    return row, previous
+
+
+def mark_unavailable(db, org, retry_at):
+    """Retain the previous observation, never attribute its time to a failed read."""
+    row, totals = _load_row(db, org)
+    row.stale = True
+    totals["retry_at"] = to_utc_iso(retry_at)
+    row.totals_json = json.dumps(totals, ensure_ascii=False, separators=(",", ":"))
+
+
+def save_snapshot(db, org, summary):
+    row, previous = _load_row(db, org)
     old_time = to_utc_iso(row.checked_at) if row.checked_at else None
     domains = summary["verified_domains"]
     old_domain = row.default_domain if previous else None
@@ -66,7 +82,6 @@ def save_snapshot(db, org, summary):
                           or (domains[0]["id"] if domains else old_domain))
     row.checked_at = utcnow()
     row.stale = False
-    row.config_version = version
     totals = {k: summary[k] for k in ("total_users", "global_admin_count", "roles_unknown", "incomplete")}
     # Never let the last good value count towards a current total when a field is missing.
     last_known = {}
@@ -88,8 +103,12 @@ def save_snapshot(db, org, summary):
 
 
 def _project(org_id, row, totals, cfg, now):
+    retry_at = totals.get("retry_at")
+    if retry_at and "inventory" not in totals:
+        return {"id": org_id, "checked_at": None, "stale": True, "incomplete": [], "retry_at": retry_at}
     stale = row.stale or (now - row.checked_at.replace(tzinfo=timezone.utc)).total_seconds() >= FRESH_SECONDS
     return {
+        "retry_at": retry_at,
         "id": org_id, "checked_at": to_utc_iso(row.checked_at), "stale": stale,
         "default_domain": row.default_domain, "total_users": totals["total_users"],
         "global_admin_count": totals["global_admin_count"], "roles_unknown": totals["roles_unknown"],
@@ -115,7 +134,7 @@ def list_overview(db, ids=None):
             try:
                 totals = json.loads(row.totals_json)
                 item = _project(org_id, row, totals, cfg, now)
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, AttributeError, TypeError):
                 pass  # A discarded cache entry must not make the organization unreachable.
         item["pending"] = holds.get(org_id, 0)
         result.append(item)

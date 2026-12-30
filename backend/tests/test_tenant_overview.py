@@ -107,3 +107,46 @@ def test_scans_are_shared_cancellable_and_bounded(auth_client, create_sample_org
     assert len(calls) <= 2
     assert progress["result"]["total"] == len(calls)
     assert progress["result"]["cancelled"] is True
+
+
+def test_failed_refresh_retires_fresh_inventory_and_recovers_without_replacing_connection(
+    auth_client, create_sample_org, monkeypatch
+):
+    oid = create_sample_org()["id"]
+    summary = f"/api/orgs/{oid}/summary"
+    local = "/api/orgs/overview?ids=" + oid
+    reads = Counter()
+    blocked = True
+
+    async def pages(creds, path, **kwargs):
+        reads[path] += 1
+        if path == "/subscribedSkus" and blocked:
+            raise GraphAPIError("example-private-upstream-error", 403)
+        return []
+
+    async def read(creds, method, path, **kwargs):
+        return "34" if path == "/users/$count" else {}
+
+    monkeypatch.setattr(graph_client, "get_all_pages", pages)
+    monkeypatch.setattr(graph_client, "request", read)
+    assert auth_client.get(summary + "?background=true").status_code == 502
+    first = auth_client.get(local).json()["items"][0]
+    assert first["checked_at"] is None and first["retry_at"] and first["stale"]
+    assert "example-private" not in str(first)
+    assert auth_client.get(summary + "?background=true").status_code == 502
+    assert reads["/subscribedSkus"] == 1
+    blocked = False
+    good = auth_client.get(summary + "?refresh=true").json()["overview"]
+    assert not good["stale"] and good["total_users"] == 34
+    blocked = True
+    assert auth_client.get(summary + "?refresh=true").status_code == 502
+    assert org_cache.get(oid + ":summary") is None
+    org_cache.clear()
+    item = auth_client.get("/api/dashboard").json()["overview"][0]
+    assert item["stale"] and item["retry_at"] and item["total_users"] == 34
+    assert item["checked_at"] == good["checked_at"]
+    assert auth_client.get("/api/orgs").json()[0]["api_status"] == "ok"
+    blocked = False
+    assert auth_client.get(summary + "?refresh=true").status_code == 200
+    recovered = auth_client.get(local).json()["items"][0]
+    assert not recovered.get("retry_at") and not recovered["stale"]

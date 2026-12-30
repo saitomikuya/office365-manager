@@ -185,8 +185,8 @@ class GraphClient:
             if remaining:
                 await asyncio.sleep(remaining)
                 continue
-            async with self.gate.slot(creds.tenant_key, kind):
-                if self.cooldown(creds):
+            async with self.gate.slot(creds.tenant_key, kind, lambda: not self.cooldown(creds)) as admitted:
+                if not admitted:
                     continue
                 try:
                     response = await self._client().request(method, url, **kwargs)
@@ -492,10 +492,21 @@ class GraphClient:
                     # Never replay a mutation just because its outcome was unreadable.
                     grouped: Dict[str, List[Dict[str, Any]]] = {}
                     entries = resp.get("responses") if isinstance(resp, dict) else None
+                    delays = {}
                     if isinstance(entries, list):
                         for sub in entries:
-                            if isinstance(sub, dict):
-                                grouped.setdefault(str(sub.get("id")), []).append(sub)
+                            if not isinstance(sub, dict):
+                                continue
+                            sid = str(sub.get("id"))
+                            grouped.setdefault(sid, []).append(sub)
+                            # Acknowledge even ambiguous backoff signals. Only a unique,
+                            # explicit 429 is safe to replay, never an uncertain 503.
+                            headers = sub.get("headers")
+                            delay = next((v for k, v in headers.items()
+                                          if str(k).lower() == "retry-after"), None) if isinstance(headers, dict) else None
+                            if sub.get("status") == 429 or (sub.get("status") == 503 and delay is not None):
+                                delays[sid] = self._retry_seconds(delay, attempt)
+                                self._note_tenant_cooldown(creds.tenant_key, delays[sid])
                     throttled = []
                     max_wait = 0.0
                     for spec in pending:
@@ -508,11 +519,7 @@ class GraphClient:
                             uncertain(sid)
                             continue
                         if status == 429:
-                            headers = sub.get("headers")
-                            delay = next((v for k, v in headers.items()
-                                          if str(k).lower() == "retry-after"), None) if isinstance(headers, dict) else None
-                            wait_s = self._retry_seconds(delay, attempt)
-                            self._note_tenant_cooldown(creds.tenant_key, wait_s)
+                            wait_s = delays[sid]
                         elif status == 404 and attempt < retry_404_attempts:
                             wait_s = (2.0 if attempt == 0 else 3.0) + random.uniform(0.1, 0.4)
                         else:

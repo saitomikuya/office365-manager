@@ -5,7 +5,7 @@ import io
 import json
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import delete, func, select
@@ -17,7 +17,7 @@ from app.db.models import BatchTask, Organization, OrganizationSnapshot, Registr
 from app.services.cache import get_or_load_async, invalidate_org_cache, org_cache
 from app.services.graph_client import GraphAPIError, GraphCredentials, graph_client
 from app.services.sku_service import get_product_name, get_sku_map
-from app.services.overview import config_version, save_snapshot
+from app.services.overview import config_version, mark_unavailable, save_snapshot
 from app.services.fleet import start_scan
 
 CAPABILITY_STATUS_LABELS: Dict[str, str] = {
@@ -1036,9 +1036,27 @@ async def get_org_skus(org_id: str, force_refresh: bool = False) -> List[Dict[st
 _SUMMARY_COUNTED_ROLES = {"Global Administrator", "Privileged Role Administrator"}
 
 
-async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[str, Any]:
+async def get_tenant_summary(org_id: str, force_refresh: bool = False, *, background=False) -> Dict[str, Any]:
     cache_key = f"{org_id}:summary"
+    retry_key = f"{org_id}:inventory_backoff"
+    if background and not force_refresh and org_cache.get(retry_key):
+        raise GraphAPIError("上次更新未成功，请稍后刷新概况")
     pending = {}
+
+    def failed(exc):
+        creds = pending.get("creds")
+        if not creds or not isinstance(exc, GraphAPIError):
+            return
+        # Back off repeated automatic reads, but let a manual check recover immediately
+        # when credentials or permissions have been corrected. Graph keeps its own gate.
+        delay = max(60, graph_client.cooldown(creds))
+        with db_session() as db:
+            org = db.get(Organization, org_id)
+            if not org or config_version(org) != creds.config_version:
+                return
+            mark_unavailable(db, org, utcnow() + timedelta(seconds=min(delay, 86400)))
+        org_cache.delete(cache_key)
+        org_cache.set(retry_key, True, ttl_seconds=delay)
 
     def publish():
         result = pending["result"]
@@ -1052,6 +1070,7 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[s
             org.api_checked_at = utcnow()
             result["organization"] = serialize_org(org)
             result["overview"] = save_snapshot(db, org, result)
+        org_cache.delete(retry_key)
         if "activated" in pending:
             org_cache.set(f"{org_id}:activated_roles", pending["activated"], ttl_seconds=300.0)
         if result["country_code"]:
@@ -1059,6 +1078,7 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[s
 
     async def _load() -> Dict[str, Any]:
         creds, org_name = get_org_credentials(org_id)
+        pending["creds"] = creds
         start = time.monotonic()
 
         async def _safe(coro, default):
@@ -1073,7 +1093,10 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[s
             _safe(graph_client.request(creds, "GET", "/organization", params={"$select": "displayName,countryLetterCode,verifiedDomains"}), {}),
             _safe(graph_client.request(creds, "GET", "/users/$count", extra_headers={"ConsistencyLevel": "eventual"}), None),
             _safe(graph_client.get_all_pages(creds, "/directoryRoles"), None),
+            return_exceptions=True,
         )
+        if isinstance(licenses, BaseException):
+            raise licenses
 
         # Warm activated_roles cache so switching to /users?meta skips extra Graph call
         if isinstance(roles_raw, list):
@@ -1209,7 +1232,7 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[s
         return result
 
     response = await get_or_load_async(org_cache, cache_key, 300.0, _load,
-                                       force_refresh=force_refresh, on_store=publish)
+                                       force_refresh=force_refresh, on_store=publish, on_failure=failed)
     if "organization" not in response:
         raise ValueError("组织数据已变化，请刷新查看最新概况")
     return response

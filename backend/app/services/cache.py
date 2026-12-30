@@ -80,6 +80,7 @@ async def get_or_load_async(
     loader: Callable[[], Awaitable[Any]],
     force_refresh: bool = False,
     on_store: Optional[Callable[[], None]] = None,
+    on_failure: Optional[Callable[[Exception], None]] = None,
 ) -> Any:
     """Return cached value or coalesce concurrent async loads for the same key (singleflight)."""
     loop = asyncio.get_running_loop()
@@ -101,7 +102,13 @@ async def get_or_load_async(
     if fut is existing:
         return await asyncio.shield(fut)
     try:
-        result = await loader()
+        try:
+            result = await loader()
+        except Exception as exc:
+            with cache._lock:
+                if on_failure is not None and cache._inflight.get(flight_key) is fut:
+                    on_failure(exc)
+            raise
         # A write or explicit refresh may have superseded this load while awaiting Graph.
         with cache._lock:
             if cache._inflight.get(flight_key) is fut:

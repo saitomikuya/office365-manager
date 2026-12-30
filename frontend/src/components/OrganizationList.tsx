@@ -13,10 +13,11 @@ import '../styles/inventory.css'
 export const reviewUrl = '/self-register?tab=records&status=review'
 
 export function needsAttention(org: Organization, item?: Overview) {
-  return org.api_status === 'error' || org.permission_status === 'partial' || org.permission_status === 'error' || !!(item?.alerts || item?.pending || item?.incomplete.length)
+  return org.api_status === 'error' || org.permission_status === 'partial' || org.permission_status === 'error' || !!(item?.retry_at || item?.alerts || item?.pending || item?.incomplete.length)
 }
 
 function Reading({ org, item, status }: { org: Organization; item?: Overview; status?: string }) {
+  status ||= item?.retry_at ? '请稍后刷新概况' : ''
   const failed = status && status !== '更新中'
   const unknown = item?.incomplete.join('、')
   const permissions = org.permission_status === 'partial' ? '权限不完整' : org.permission_status === 'error' ? '权限待复核' : ''
@@ -55,7 +56,7 @@ function LastCount({ item, field, label }: {
     上次 {previous.value.toLocaleString()} {label} · {formatRelativeTime(previous.at)}
   </div>
   const count = value?.toLocaleString() ?? '—'
-  return <div>{field === 'total_users' ? <strong className="font-semibold text-sm text-slate-800">{count}</strong> : count} {label}</div>
+  return <div>{value != null && item?.stale && <span className="text-slate-500">上次 </span>}{field === 'total_users' ? <strong className="font-semibold text-sm text-slate-800">{count}</strong> : count} {label}</div>
 }
 
 export function OrganizationList({ orgs, byId, tools, onDelete, onTask }: {

@@ -473,7 +473,7 @@ async def org_summary(
             async with background_org():
                 if await request.is_disconnected():
                     raise HTTPException(499, "请求已取消")
-                return await get_tenant_summary(org_id, force_refresh=refresh)
+                return await get_tenant_summary(org_id, force_refresh=refresh, background=True)
         return await get_tenant_summary(org_id, force_refresh=refresh)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

@@ -33,7 +33,7 @@ function RuntimeStats({ m }: { m: Record<string, number> }) {
   return <details className="text-xs text-slate-500">
     <summary className="cursor-pointer w-fit py-2">运行指标</summary>
     <dl className="flex flex-wrap gap-x-5 gap-y-2 py-2">
-      {[['目录读取', m.read], ['写入', m.write], ['限流', m.throttled], ['超时', m.timeouts], ['结果不明', m.uncertain],
+      {[['目录读取', m.read], ['写入', m.write], ['限流', m.throttled], ['延后发送', m.deferred], ['超时', m.timeouts], ['结果不明', m.uncertain],
         ['排队中', m.queued], ['等待 P95', m.queue_p95_ms + ' ms'], ['请求 P95', m.request_p95_ms + ' ms'],
         ['缓存命中', lookups ? Math.round(m.cache_hits * 100 / lookups) + '%' : '—']].map(([label, value]) =>
         <div key={label} className="flex gap-1"><dt>{label}</dt><dd className="text-slate-800 tabular-nums">{value || 0}</dd></div>)}

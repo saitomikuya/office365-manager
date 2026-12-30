@@ -142,3 +142,44 @@ async def test_force_refreshes_coalesce_with_other_force_refreshes():
 
     await asyncio.gather(*(get_or_load_async(cache, "org:summary", 60, load, True) for _ in range(5)))
     assert calls == [True]
+
+
+@pytest.mark.asyncio
+async def test_waiting_requests_recheck_before_counting_transport_attempts():
+    client = GraphClient()
+    client._http = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"access_token": "tok"})))
+    await client.get_access_token(creds())
+    tenant = creds().tenant_key
+    async with client.gate.slot(tenant, "write"):
+        waiting = [asyncio.create_task(client.request(creds(), "DELETE", "/users/1")) for _ in range(5)]
+        await asyncio.sleep(0)
+        assert client.gate.metrics()["queued"] == 5
+        client._note_tenant_cooldown(tenant, 90)
+    blocked = await asyncio.gather(*waiting, return_exceptions=True)
+    assert all(isinstance(e, GraphAPIError) and e.status_code == 429 for e in blocked)
+    assert client.gate.metrics()["write"] == 1
+    assert client.gate.metrics()["running"] == 0
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_batch_respects_backoff_even_for_a_service_error_or_duplicate_response():
+    def handler(req):
+        if req.url.path.endswith("token"):
+            return httpx.Response(200, json={"access_token": "tok"})
+        return httpx.Response(200, json={"responses": [
+            {"id": "1", "status": 503, "headers": {"Retry-After": "90"}},
+            {"id": "2", "status": 429, "headers": {"retry-after": "120"}},
+            {"id": "2", "status": 200},
+        ]})
+
+    client = GraphClient()
+    client._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    results = await client.batch_request(creds(), [
+        {"id": str(i), "method": "DELETE", "url": f"/users/{i}"} for i in (1, 2)
+    ])
+    assert all(row[1]["error"]["code"] == "WriteUncertain" for row in results.values())
+    assert client.cooldown(creds()) > 119
+    assert client.gate.metrics()["write"] == 1
+    await client.close()

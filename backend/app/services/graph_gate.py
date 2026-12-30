@@ -64,7 +64,7 @@ class GraphGate:
             future.set_result(True)
 
     @asynccontextmanager
-    async def slot(self, key, kind):
+    async def slot(self, key, kind, can_send=None):
         start = time.monotonic()
         background = _background.get()
         budgets = {"all": 8, key: 3}
@@ -80,16 +80,20 @@ class GraphGate:
             await future
             ready = time.monotonic()
             self._wait_ms.append((ready - start) * 1000)
+            if can_send is not None and not can_send():
+                self.note("deferred")
+                yield False
+                return
             self._totals[kind] += 1
             try:
-                yield
+                yield True
             finally:
                 elapsed = time.monotonic() - ready
                 self._duration_ms.append(elapsed * 1000)
                 if elapsed > 5:
                     self._reduced[key] = min(2, self._reduced.get(key, 3))
                     self._stable[key] = 0
-                elif key in self._reduced:
+                elif key in self._reduced and (can_send is None or can_send()):
                     self._stable[key] += 1
                     if self._stable[key] >= 8:
                         self._reduced[key] += 1

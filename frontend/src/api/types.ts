@@ -9,6 +9,7 @@ export interface Overview {
   id: string
   checked_at: string | null
   stale: boolean
+  retry_at?: string | null
   last_known?: {
     total_users?: { value: number; at: string }
     global_admin_count?: { value: number; at: string }

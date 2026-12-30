@@ -17,6 +17,7 @@ import { api, downloadFile } from '../api/client'
 import type { Organization, OrgPermissionCheckResult, TenantSummary, TestCredentialsResult } from '../api/types'
 import { useUnsaved } from '../context/LeaveGuard'
 import { useOrg } from '../context/OrgContext'
+import { markSummaryFailure } from '../lib/inventory'
 import { getQueryData, invalidate, prefetchQuery, setQueryData, useQuery } from '../lib/query'
 import {
   Badge,
@@ -37,6 +38,7 @@ import {
 import {
   classifyLicenseAlerts,
   formatDateOnly,
+  formatDateTime,
   formatSeatSummary,
   isFreeOrViralSku,
   isUpcomingRenewalAlert,
@@ -635,6 +637,7 @@ export function OrgSummaryModal({
 
   const [loading, setLoading] = useState(false)
   const [data, setData] = useState<TenantSummary | null>(null)
+  const [outdated, setOutdated] = useState(false)
   const seqRef = useRef(0)
 
   const load = async (target: Organization, forceRefresh = false) => {
@@ -642,6 +645,7 @@ export function OrgSummaryModal({
     setLoading(true)
     const cacheKey = `summary:${target.id}`
     if (!forceRefresh) {
+      setOutdated(false)
       setData(initialData ?? getQueryData<TenantSummary>(cacheKey) ?? null)
     }
     try {
@@ -650,6 +654,7 @@ export function OrgSummaryModal({
         : await prefetchQuery(cacheKey, () => api.getOrgSummary(target.id), 120_000)
       if (!res) throw new Error('概况读取失败，请检查组织连接后重试。')
       if (seq !== seqRef.current) return
+      setOutdated(false)
       setData(res)
       if (res.organization) mergeOrgStatus({ ...res.organization, default_domain: res.overview.default_domain })
       onRefreshed?.(target, res)
@@ -661,9 +666,10 @@ export function OrgSummaryModal({
     } catch (err: any) {
       if (seq === seqRef.current) {
         showToast(err.message || '获取概况失败', 'error')
-        if (!forceRefresh && !initialData && !getQueryData<TenantSummary>(cacheKey)) {
-          onClose()
-        }
+        const canKeep = forceRefresh ? !!data : !!(initialData ?? getQueryData<TenantSummary>(cacheKey))
+        setOutdated(true)
+        markSummaryFailure(target.id)
+        if (!canKeep) onClose()
       }
     } finally {
       if (seq === seqRef.current) setLoading(false)
@@ -749,6 +755,7 @@ export function OrgSummaryModal({
           <DetailSkeleton />
         ) : data ? (
           <div className="space-y-3.5">
+            {outdated && <Notice tone="warning">更新失败，以下为 {formatDateTime(data.overview.checked_at)} 的概况。</Notice>}
             {!!data.incomplete.length && <Notice tone="warning">{data.incomplete.join('、')}未核实。可检测权限或稍后刷新。</Notice>}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div className="bg-slate-50 rounded-xl p-3 border border-slate-200">

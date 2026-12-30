@@ -2,17 +2,29 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import type { DashboardData, Overview, TenantSummary } from '../api/types'
 import { useOrg } from '../context/OrgContext'
-import { patchQueries, setQueryData } from './query'
+import { invalidate, patchQueries, setQueryData } from './query'
 
 export function storeSummary(summary: TenantSummary) {
   const item = summary.overview
   if (!item) return
   setQueryData('summary:' + item.id, summary)
+  updateOverview(item.id, old => (old.checked_at || '') > (item.checked_at || '') ? old : { ...item, pending: old.pending })
+}
+
+export function markSummaryFailure(id: string) {
+  invalidate('summary:' + id, true, true)
+  const retry = new Date(Date.now() + 60_000).toISOString()
+  updateOverview(id, old => ({ ...old, stale: true, retry_at: retry }))
+}
+
+function updateOverview(id: string, update: (old: Overview) => Overview) {
   const replace = (rows: Overview[]) => {
-    const i = rows.findIndex(row => row.id === item.id)
-    if (i === -1 || (rows[i].checked_at || '') > (item.checked_at || '')) return rows
+    const i = rows.findIndex(row => row.id === id)
+    if (i === -1) return rows
+    const next = update(rows[i])
+    if (rows[i] === next) return rows
     const result = rows.slice()
-    result[i] = { ...item, pending: rows[i].pending }
+    result[i] = next
     return result
   }
   patchQueries<DashboardData>('dashboard:data', data => ({ ...data, overview: replace(data.overview) }))
@@ -43,8 +55,9 @@ export function useVisibleSummaries(rows: Overview[], enabled: boolean) {
     setStatus({})
     const next = () => {
       if (!ready || document.hidden || controller.signal.aborted) return
-      for (const { id, stale } of latest.current) {
+      for (const { id, stale, retry_at } of latest.current) {
         if (running >= 2) break
+        if (retry_at && Date.parse(retry_at) > Date.now()) continue
         if (!stale || attempted.has(id) || !visible.has(id)) continue
         attempted.add(id)
         running++
@@ -54,7 +67,9 @@ export function useVisibleSummaries(rows: Overview[], enabled: boolean) {
           accept(res)
           setStatus(old => ({ ...old, [id]: '' }))
         }).catch(err => {
-          if (!controller.signal.aborted) setStatus(old => ({ ...old, [id]: err.message || '更新失败' }))
+          if (controller.signal.aborted) return
+          markSummaryFailure(id)
+          setStatus(old => ({ ...old, [id]: err.message || '请稍后重试' }))
         }).finally(() => {
           running--
           next()
