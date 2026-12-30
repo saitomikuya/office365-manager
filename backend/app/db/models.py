@@ -266,3 +266,14 @@ class SubmittedOperation(Base):
     __tablename__ = "submitted_operations"
     key: Mapped[str] = mapped_column(String(160), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class OrganizationSnapshot(Base):
+    """Last confirmed inventory totals only. Never used to authorize a mutation."""
+    __tablename__ = "organization_snapshots"
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True)
+    config_version: Mapped[str] = mapped_column(String(64))
+    default_domain: Mapped[Optional[str]] = mapped_column(String(255))
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    stale: Mapped[bool] = mapped_column(Boolean, default=False)
+    totals_json: Mapped[str] = mapped_column(Text)

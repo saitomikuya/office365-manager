@@ -16,7 +16,8 @@ from app.core.security import (
     sanitize_spreadsheet_cell,
 )
 from app.services.audit_service import record_audit
-from app.services.cache import invalidate_org_user_cache
+from app.services.cache import TTLCache, invalidate_org_user_cache
+from app.services.graph_gate import background_reads
 from app.services.graph_client import GraphAPIError, extract_batch_error_message, graph_client
 from app.services.org_service import get_org_credentials
 from app.services.user_service import (
@@ -99,6 +100,7 @@ async def get_users(
     role_id: str = "",
     domain: str = "",
     account_enabled: Optional[bool] = None,
+    expanded: bool = True,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=10, le=200),
     refresh: bool = False,
@@ -108,6 +110,7 @@ async def get_users(
         return await list_users(
             org_id,
             search=search,
+            expanded=expanded,
             role_id=role_id,
             domain=domain,
             account_enabled=account_enabled,
@@ -385,6 +388,7 @@ async def export_users(
     role_id: str = "",
     domain: str = "",
     account_enabled: Optional[bool] = None,
+    expanded: bool = True,
     page: int = Query(1, ge=1),
     page_size: int = Query(200, ge=10, le=200),
     scope: str = "page",
@@ -393,9 +397,13 @@ async def export_users(
 ) -> Response:
     try:
         _, org_name = get_org_credentials(org_id)
-        data = await list_users(
-            org_id, search=search, role_id=role_id, domain=domain, account_enabled=account_enabled, page=page, page_size=page_size
-        )
+        # Exports own their cursors. They never extend or invalidate an interactive list.
+        options = dict(search=search, role_id=role_id, domain=domain, account_enabled=account_enabled,
+                       page_size=200 if scope == "all" else page_size, expanded=expanded)
+        if scope == "all":
+            options["page_cache"] = TTLCache(32)
+        with background_reads():
+            data = await list_users(org_id, page=page, **options)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
@@ -416,10 +424,14 @@ async def export_users(
         if page != 1:
             raise HTTPException(400,"导出全部请从第一页开始")
         try:
-            for page_num in range(2, data["total_pages"]+1):
-                part = await list_users(org_id, search=search, role_id=role_id, domain=domain, account_enabled=account_enabled,
-                                        page=page_num, page_size=page_size)
-                items.extend(part["items"])
+            with background_reads():
+                page_num = 1
+                while len(items) < data["total"]:
+                    page_num += 1
+                    part = await list_users(org_id, page=page_num, **options)
+                    if not part["items"] or part["total"] != data["total"]:
+                        raise HTTPException(409, "名单已变化，请刷新后重新导出")
+                    items.extend(part["items"])
         except GraphAPIError as exc:
             raise HTTPException(502, exc.message)
         if len(items) != data["total"] or len({r["id"] for r in items}) != data["total"]:

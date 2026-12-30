@@ -7,6 +7,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.services.cache import org_cache
 from app.db.models import SkuMapping, utcnow
 
 _SEED_CACHE: Optional[Dict[str, str]] = None
@@ -37,8 +38,14 @@ def fallback_product_name(sku_part_number: str) -> str:
 
 
 def get_sku_map(db: Session) -> Dict[str, str]:
-    rows = db.execute(select(SkuMapping.sku_part_number, SkuMapping.product_name)).all()
-    return {row[0]: row[1] for row in rows}
+    key = "local:sku_mapping"
+    with org_cache._lock:
+        value = org_cache.get(key)
+        if value is None:
+            rows = db.execute(select(SkuMapping.sku_part_number, SkuMapping.product_name)).all()
+            value = {row[0]: row[1] for row in rows}
+            org_cache.set(key, value, 3600)
+        return value
 
 
 def get_product_name(db: Session, sku_part_number: Optional[str], sku_map: Optional[Dict[str, str]] = None) -> str:

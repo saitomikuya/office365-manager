@@ -1,0 +1,101 @@
+"""Small local projections for list views. Never issue a Graph request here."""
+import hashlib
+import json
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
+
+from app.db.models import Organization, OrganizationSnapshot, RegistrationHold, to_utc_iso, utcnow
+
+FRESH_SECONDS = 600
+
+
+def config_version(org):
+    # The encrypted column is replaced on credential rotation. Its value is not copied.
+    token = json.dumps([org.cloud_env, org.tenant_id, org.client_id, org.client_secret_enc])
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _compute(totals, cfg, now):
+    issues = []
+    renewals = []
+    count = 0
+    for lic in totals["inventory"]:
+        name = lic["sku_part_number"]
+        status = lic["capability_status"]
+        available, total = lic["available"], lic["total"]
+        if status in ("Warning", "Suspended", "LockedOut", "Expired"):
+            issues.append(f"{name} 订阅异常")
+        elif status == "Enabled" and total > 0:
+            if available <= cfg["low_threshold"] or available * 100 <= cfg["low_percent"] * total:
+                issues.append(f"{name} 剩 {available} 席")
+        if status in ("Enabled", "Warning"):
+            count += 1
+        if lic["renewal_date"]:
+            try:
+                dt = datetime.fromisoformat(lic["renewal_date"].replace("Z", "+00:00"))
+                days = (dt.replace(tzinfo=dt.tzinfo or timezone.utc) - now).days
+                if days < 0:
+                    issues.append(f"{name} 续订日期已过")
+                elif days <= cfg["expiry_days"]:
+                    renewals.append(days)
+            except (TypeError, ValueError, AttributeError):
+                pass
+    return {"alerts": len(issues), "first_alert": issues[0] if issues else None,
+            "renewal_days": min(renewals) if renewals else None, "products": count}
+
+
+def save_snapshot(db, org, summary):
+    row = db.get(OrganizationSnapshot, org.id)
+    version = config_version(org)
+    if not row:
+        row = OrganizationSnapshot(org_id=org.id, config_version=version)
+        db.add(row)
+    domains = summary["verified_domains"]
+    row.default_domain = (next((d["id"] for d in domains if d["is_default"]), None)
+                          or (domains[0]["id"] if domains else None))
+    row.checked_at = utcnow()
+    row.stale = False
+    row.config_version = version
+    totals = {k: summary[k] for k in ("total_users", "global_admin_count", "roles_unknown", "incomplete")}
+    totals["inventory"] = [
+        {k: item.get(k) for k in ("sku_part_number", "capability_status", "total", "available", "renewal_date")}
+        for item in summary["licenses"] if not item.get("is_free_or_viral")
+    ]
+    row.totals_json = json.dumps(totals, ensure_ascii=False, separators=(",", ":"))
+    return _project(org.id, row, totals, summary["alert_settings"], utcnow())
+
+
+def _project(org_id, row, totals, cfg, now):
+    stale = row.stale or (now - row.checked_at.replace(tzinfo=timezone.utc)).total_seconds() >= FRESH_SECONDS
+    return {
+        "id": org_id, "checked_at": to_utc_iso(row.checked_at), "stale": stale,
+        "default_domain": row.default_domain, "total_users": totals["total_users"],
+        "global_admin_count": totals["global_admin_count"], "roles_unknown": totals["roles_unknown"],
+        "incomplete": totals["incomplete"], **_compute(totals, cfg, now),
+    }
+
+
+def list_overview(db, ids=None):
+    from app.services.org_service import get_alert_settings
+
+    stmt = select(Organization.id, OrganizationSnapshot).outerjoin(OrganizationSnapshot)
+    pending = select(RegistrationHold.org_id, func.count()).group_by(RegistrationHold.org_id)
+    if ids is not None:
+        stmt = stmt.where(Organization.id.in_(ids))
+        pending = pending.where(RegistrationHold.org_id.in_(ids))
+    holds = dict(db.execute(pending).all())
+    cfg = get_alert_settings(db)
+    now = utcnow()
+    result = []
+    for org_id, row in db.execute(stmt):
+        item = {"id": org_id, "checked_at": None, "stale": True, "incomplete": []}
+        if row:
+            try:
+                totals = json.loads(row.totals_json)
+                item = _project(org_id, row, totals, cfg, now)
+            except (ValueError, KeyError, TypeError):
+                pass  # A discarded cache entry must not make the organization unreachable.
+        item["pending"] = holds.get(org_id, 0)
+        result.append(item)
+    return result

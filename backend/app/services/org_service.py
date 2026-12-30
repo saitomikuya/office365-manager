@@ -8,15 +8,17 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.core.security import cipher, sanitize_spreadsheet_cell
 from app.db.database import db_session
-from app.db.models import BatchTask, Organization, RegistrationHold, SystemSetting, to_utc_iso, utcnow
+from app.db.models import BatchTask, Organization, OrganizationSnapshot, RegistrationHold, SystemSetting, to_utc_iso, utcnow
 from app.services.cache import get_or_load_async, invalidate_org_cache, org_cache
 from app.services.graph_client import GraphAPIError, GraphCredentials, graph_client
 from app.services.sku_service import get_product_name, get_sku_map
+from app.services.overview import config_version, save_snapshot
+from app.services.fleet import start_scan
 
 CAPABILITY_STATUS_LABELS: Dict[str, str] = {
     "Enabled": "活动",
@@ -61,6 +63,7 @@ def get_org_credentials(org_id: str) -> Tuple[GraphCredentials, str]:
             tenant_id=org.tenant_id,
             client_id=org.client_id,
             client_secret=secret,
+            config_version=config_version(org),
         )
         return creds, org.name
 
@@ -240,11 +243,15 @@ def update_organization(
         org.api_last_error = None
         org.api_latency_ms = None
         org.api_checked_at = None
-        graph_client.invalidate_org_token(org.id)
-        invalidate_org_cache(org.id)
+        db.execute(delete(OrganizationSnapshot).where(OrganizationSnapshot.org_id == org_id))
 
     org.updated_at = utcnow()
     db.commit()
+    if creds_changed:
+        graph_client.invalidate_org_token(org.id)
+        invalidate_org_cache(org.id)
+    else:
+        org_cache.delete(f"{org.id}:summary")
     db.refresh(org)
     return org
 
@@ -302,7 +309,7 @@ async def test_organization(org_id: str) -> Dict[str, Any]:
 
     with db_session() as db:
         org = db.get(Organization, org_id)
-        if org:
+        if org and config_version(org) == creds.config_version:
             org.api_status = api_status
             org.api_last_error = err_msg
             org.api_latency_ms = latency_ms
@@ -359,31 +366,7 @@ async def test_credentials(
 
 
 async def test_all_organizations() -> Dict[str, Any]:
-    with db_session() as db:
-        org_ids = list(db.scalars(select(Organization.id)).all())
-
-    if not org_ids:
-        return {"total": 0, "ok": 0, "error": 0, "results": []}
-
-    sem = asyncio.Semaphore(10)
-
-    async def _run_one(oid: str) -> Dict[str, Any]:
-        async with sem:
-            try:
-                return await test_organization(oid)
-            except Exception as exc:
-                return {
-                    "id": oid,
-                    "name": oid,
-                    "api_status": "error",
-                    "api_last_error": str(exc),
-                    "api_latency_ms": None,
-                }
-
-    results = await asyncio.gather(*[_run_one(oid) for oid in org_ids], return_exceptions=False)
-    ok_count = sum(1 for r in results if r["api_status"] == "ok")
-    err_count = sum(1 for r in results if r["api_status"] != "ok")
-    return {"total": len(results), "ok": ok_count, "error": err_count, "results": results}
+    return await asyncio.shield(start_scan("connection").task)
 
 
 REQUIRED_GRAPH_APP_PERMISSIONS: List[Dict[str, Any]] = [
@@ -590,7 +573,7 @@ async def check_organization_permissions(org_id: str) -> Dict[str, Any]:
 
     with db_session() as db:
         org = db.get(Organization, org_id)
-        if org:
+        if org and config_version(org) == creds.config_version:
             org.api_status = api_status
             org.api_last_error = err_msg
             org.api_latency_ms = latency_ms
@@ -624,55 +607,7 @@ async def check_organization_permissions(org_id: str) -> Dict[str, Any]:
 
 
 async def check_all_organizations_permissions() -> Dict[str, Any]:
-    with db_session() as db:
-        org_ids = list(db.scalars(select(Organization.id).order_by(Organization.name.asc())).all())
-    if not org_ids:
-        return {"total": 0, "ok": 0, "full": 0, "partial": 0, "error": 0, "results": []}
-
-    sem = asyncio.Semaphore(8)
-
-    async def _run(oid: str) -> Dict[str, Any]:
-        async with sem:
-            try:
-                return await check_organization_permissions(oid)
-            except Exception as exc:
-                return {
-                    "org_id": oid,
-                    "org_name": oid,
-                    "organization": None,
-                    "ok": False,
-                    "status": "error",
-                    "fully_authorized": False,
-                    "latency_ms": None,
-                    "error": str(exc),
-                    "app_permissions": [],
-                    "directory_roles": [],
-                    "granted_app_permissions": [],
-                    "granted_directory_roles": [],
-                    "directory_roles_unknown": True,
-                    "directory_roles_error": str(exc),
-                    "missing_required": [],
-                    "missing_recommended": [],
-                    "has_active_core_licenses": False,
-                    "active_core_licenses": [],
-                    "checked_at": to_utc_iso(utcnow()),
-                }
-
-    results = await asyncio.gather(*[_run(oid) for oid in org_ids], return_exceptions=False)
-    ok_count = sum(1 for r in results if r["ok"])
-    full_count = sum(1 for r in results if r["status"] == "full")
-    partial_count = sum(1 for r in results if r["status"] == "partial")
-    err_count = sum(1 for r in results if r["status"] == "error")
-    with_active_licenses = sum(1 for r in results if r.get("has_active_core_licenses"))
-    return {
-        "total": len(results),
-        "ok": ok_count,
-        "full": full_count,
-        "partial": partial_count,
-        "error": err_count,
-        "with_active_licenses": with_active_licenses,
-        "results": results,
-    }
+    return await asyncio.shield(start_scan("permissions").task)
 
 
 def org_csv_template() -> str:
@@ -1053,13 +988,23 @@ async def get_org_domains(org_id: str, force_refresh: bool = False) -> Dict[str,
     return await get_or_load_async(org_cache, cache_key, 600.0, _load, force_refresh=force_refresh)
 
 
+async def get_subscribed(creds, force_refresh=False):
+    return await get_or_load_async(
+        org_cache, f"{creds.org_id}:subscribed", 300,
+        lambda: graph_client.get_all_pages(creds, "/subscribedSkus"), force_refresh=force_refresh,
+    )
+
+
 async def get_org_skus(org_id: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
     cache_key = f"{org_id}:skus"
 
     async def _load() -> List[Dict[str, Any]]:
         creds, _ = get_org_credentials(org_id)
-        skus_task = graph_client.get_all_pages(creds, "/subscribedSkus")
-        subs_task = graph_client.get_all_pages(creds, "/directory/subscriptions")
+        skus_task = get_subscribed(creds, force_refresh)
+        subs_task = get_or_load_async(
+            org_cache, f"{org_id}:subscriptions", 600,
+            lambda: graph_client.get_all_pages(creds, "/directory/subscriptions"), force_refresh=force_refresh,
+        )
         skus_raw, subs_raw = await asyncio.gather(skus_task, subs_task, return_exceptions=True)
 
         if isinstance(skus_raw, Exception):
@@ -1070,11 +1015,9 @@ async def get_org_skus(org_id: str, force_refresh: bool = False) -> List[Dict[st
             sku_map = get_sku_map(db)
             alert_cfg = get_alert_settings(db)
         enriched = enrich_skus_with_alerts(skus_raw, subs_list, sku_map, alert_cfg)
-        org_cache.set(
-            f"{org_id}:sku_names",
-            {s["sku_id"]: s.get("product_name") or s["sku_id"] for s in enriched if s.get("sku_id")},
-            ttl_seconds=600.0,
-        )
+        if not isinstance(subs_raw, list):
+            for item in enriched:
+                item["renewal_unknown"] = True
         return enriched
 
     return await get_or_load_async(org_cache, cache_key, 300.0, _load, force_refresh=force_refresh)
@@ -1085,6 +1028,24 @@ _SUMMARY_COUNTED_ROLES = {"Global Administrator", "Privileged Role Administrator
 
 async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[str, Any]:
     cache_key = f"{org_id}:summary"
+    pending = {}
+
+    def publish():
+        result = pending["result"]
+        with db_session() as db:
+            org = db.get(Organization, org_id)
+            if not org or config_version(org) != pending["version"]:
+                raise ValueError("组织配置已变化，请刷新")
+            org.api_status = "ok"
+            org.api_last_error = None
+            org.api_latency_ms = pending["latency"]
+            org.api_checked_at = utcnow()
+            result["organization"] = serialize_org(org)
+            result["overview"] = save_snapshot(db, org, result)
+        if "activated" in pending:
+            org_cache.set(f"{org_id}:activated_roles", pending["activated"], ttl_seconds=300.0)
+        if result["country_code"]:
+            org_cache.set(f"{org_id}:country_code", result["country_code"], ttl_seconds=3600.0)
 
     async def _load() -> Dict[str, Any]:
         creds, org_name = get_org_credentials(org_id)
@@ -1104,8 +1065,6 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[s
             _safe(graph_client.get_all_pages(creds, "/directoryRoles"), None),
         )
 
-        latency_ms = int((time.monotonic() - start) * 1000)
-
         # Warm activated_roles cache so switching to /users?meta skips extra Graph call
         if isinstance(roles_raw, list):
             activated_cached = [
@@ -1122,7 +1081,7 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[s
                 0 if r["display_name"] == "Global Administrator" else (1 if r["display_name"] == "Privileged Role Administrator" else 2),
                 r["display_name"],
             ))
-            org_cache.set(f"{org_id}:activated_roles", activated_cached, ttl_seconds=300.0)
+            pending["activated"] = activated_cached
 
         # Fetch member counts only for key admin roles to avoid N+1 Graph calls on large tenants
         role_summary: List[Dict[str, Any]] = []
@@ -1138,7 +1097,7 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[s
                     "id": rid,
                     "display_name": rname,
                     "role_template_id": role.get("roleTemplateId"),
-                    "member_count": 0,
+                    "member_count": None,
                 }
             async with sem:
                 members = await _safe(
@@ -1191,16 +1150,13 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[s
                 except (ValueError, TypeError):
                     total_users = None
 
-        country_code = "US"
+        country_code = ""
         tenant_display_name = org_name
         if isinstance(org_info, dict) and org_info.get("value"):
             org_rec = org_info["value"][0]
             raw_cc = org_rec.get("countryLetterCode")
             if raw_cc and isinstance(raw_cc, str) and len(raw_cc.strip()) == 2:
                 country_code = raw_cc.strip().upper()
-                org_cache.set(f"{org_id}:country_code", country_code, ttl_seconds=3600.0)
-            else:
-                country_code = "US"
             tenant_display_name = org_rec.get("displayName") or org_name
 
         verified_domains = [
@@ -1211,18 +1167,21 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[s
 
         with db_session() as db:
             alert_cfg = get_alert_settings(db)
-            org = db.get(Organization, org_id)
-            if org:
-                org.api_status = "error" if roles_unknown else "ok"
-                org.api_last_error = "角色权限未核实，请检查授权" if roles_unknown else None
-                org.api_latency_ms = latency_ms
-                org.api_checked_at = utcnow()
-            org_serialized = serialize_org(org) if org else None
-
+        incomplete = []
+        if roles_unknown:
+            incomplete.append("角色")
+        if total_users is None:
+            incomplete.append("用户数")
+        if not verified_domains:
+            incomplete.append("域名")
+        if not country_code:
+            incomplete.append("地区")
+        if any(s.get("renewal_unknown") for s in licenses):
+            incomplete.append("续期")
         alerts_count = sum(len(l["alerts"]) for l in licenses)
 
-        return {
-            "organization": org_serialized,
+        result = {
+            "incomplete": incomplete,
             "tenant_display_name": tenant_display_name,
             "country_code": country_code,
             "total_users": total_users,
@@ -1236,5 +1195,11 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False) -> Dict[s
             "alerts_count": alerts_count,
             "alert_settings": alert_cfg,
         }
+        pending.update(result=result, version=creds.config_version, latency=int((time.monotonic() - start) * 1000))
+        return result
 
-    return await get_or_load_async(org_cache, cache_key, 300.0, _load, force_refresh=force_refresh)
+    response = await get_or_load_async(org_cache, cache_key, 300.0, _load,
+                                       force_refresh=force_refresh, on_store=publish)
+    if "organization" not in response:
+        raise ValueError("组织数据已变化，请刷新查看最新概况")
+    return response

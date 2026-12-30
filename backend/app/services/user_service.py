@@ -7,9 +7,9 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.core.security import encode_graph_ref, escape_odata_str, generate_strong_password
 from app.db.database import db_session
-from app.services.cache import get_or_load_async, invalidate_org_cache, invalidate_org_user_cache, org_cache
+from app.services.cache import get_or_load_async, invalidate_org_cache, invalidate_org_user_cache, org_cache, user_cache
 from app.services.graph_client import GraphAPIError, GraphCredentials, extract_batch_error_message, graph_client
-from app.services.org_service import get_org_credentials, get_org_domains
+from app.services.org_service import get_org_credentials, get_org_domains, get_subscribed
 from app.services.sku_service import get_sku_map
 
 _ROLE_CACHE_TTL = 1800.0
@@ -282,7 +282,7 @@ async def _get_sku_id_to_product_name(creds: GraphCredentials, force_refresh: bo
     async def _load():
         with db_session() as db:
             sku_map = get_sku_map(db)
-        skus = await graph_client.get_all_pages(creds, "/subscribedSkus", params={"$select": "skuId,skuPartNumber"})
+        skus = await get_subscribed(creds, force_refresh)
         out: Dict[str, str] = {}
         for s in skus:
             sid = s.get("skuId")
@@ -306,6 +306,8 @@ async def list_users(
     page: int = 1,
     page_size: int = 50,
     force_refresh: bool = False,
+    expanded: bool = True,
+    page_cache=None,
 ) -> Dict[str, Any]:
     page = max(1, page)
     page_size = max(10, min(page_size, 200))
@@ -314,15 +316,16 @@ async def list_users(
     if domain_clean and not re.fullmatch(r"[a-z0-9.-]+", domain_clean):
         domain_clean = ""
 
+    pages = page_cache if page_cache is not None else user_cache
     page_cache_key = (
-        f"{org_id}:users_page:{search_clean.lower()}:{role_id}:{domain_clean}:{account_enabled}:{page}:{page_size}"
+        f"{org_id}:users_page:{expanded}:{search_clean.lower()}:{role_id}:{domain_clean}:{account_enabled}:{page}:{page_size}"
     )
-    cursor_key = f"{org_id}:users_cursor:{search_clean.lower()}:{domain_clean}:{account_enabled}:{page_size}"
+    cursor_key = f"{org_id}:users_cursor:{expanded}:{search_clean.lower()}:{domain_clean}:{account_enabled}:{page_size}"
     updated_cursor: Dict[str, Any] = {}
 
     def store_cursor() -> None:
         if updated_cursor:
-            org_cache.set(cursor_key, updated_cursor, ttl_seconds=60.0)
+            pages.set(cursor_key, updated_cursor, ttl_seconds=60.0)
 
     async def _load() -> Dict[str, Any]:
         creds, _ = get_org_credentials(org_id)
@@ -473,7 +476,7 @@ async def list_users(
             params["$filter"] = " and ".join(filters)
 
         # Walk nextLink to reach the requested page using cached cursors to avoid re-crawling from page 1
-        cursor_state = None if force_refresh else org_cache.get(cursor_key)
+        cursor_state = None if force_refresh else pages.get(cursor_key)
         if not isinstance(cursor_state, dict):
             cursor_state = {"links": {}, "total": None}
         cursor_state = dict(cursor_state)
@@ -534,7 +537,7 @@ async def list_users(
 
         # No prefix matches. A direct page request must also use the fallback.
         if (
-            start_page == 1 and not links
+            expanded and start_page == 1 and not links
             and not raw_items
             and search_clean
             and not search_clean.startswith("@")
@@ -598,7 +601,7 @@ async def list_users(
                         if approx_total <= 1000:
                             all_users_key = f"{org_id}:all_users_scan"
                             all_users = await get_or_load_async(
-                                org_cache,
+                                pages,
                                 all_users_key,
                                 60.0,
                                 lambda: graph_client.get_all_pages(creds, "/users", params={"$select": select_fields}, max_pages=12),
@@ -647,7 +650,7 @@ async def list_users(
         }
 
     return await get_or_load_async(
-        org_cache, page_cache_key, 25.0, _load, force_refresh=force_refresh, on_store=store_cursor
+        pages, page_cache_key, 25.0, _load, force_refresh=force_refresh, on_store=store_cursor
     )
 
 

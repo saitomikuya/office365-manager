@@ -76,6 +76,7 @@ class GraphCredentials:
     tenant_id: str
     client_id: str
     client_secret: str
+    config_version: str = ""
 
     @property
     def tenant_key(self) -> str:

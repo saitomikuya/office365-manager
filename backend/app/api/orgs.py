@@ -5,13 +5,15 @@ from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.core.security import get_client_ip, get_current_admin, login_rate_limiter, verify_password
 from app.db.database import get_db
-from app.db.models import AdminUser, Organization
+from app.db.models import AdminUser, BatchTask, Organization, OrganizationSnapshot, RegistrationCampaign, RegistrationHold
+from app.services.fleet import background_org, get_scan, running_scans, start_scan
+from app.services.overview import list_overview
 from app.services.audit_service import record_audit
-from app.services.graph_client import GraphAPIError
+from app.services.graph_client import GraphAPIError, graph_client
 from app.services.org_service import (
     DuplicateTenantWarningError,
     check_all_organizations_permissions,
@@ -68,8 +70,58 @@ class TestCredentialsRequest(BaseModel):
 
 @router.get("")
 def list_orgs(admin: str = Depends(get_current_admin), db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
-    orgs = db.scalars(select(Organization).order_by(Organization.name.asc())).all()
-    return [serialize_org(o) for o in orgs]
+    # The switcher and search index never read encrypted credentials or large summary payloads.
+    rows = db.execute(select(Organization, OrganizationSnapshot.default_domain)
+                      .options(defer(Organization.client_secret_enc))
+                      .outerjoin(OrganizationSnapshot).order_by(Organization.name))
+    return [{**serialize_org(org), "default_domain": domain} for org, domain in rows]
+
+
+@router.get("/overview")
+def overview(ids: str, admin: str = Depends(get_current_admin), db: Session = Depends(get_db)):
+    selected = list(dict.fromkeys(i for i in ids.split(",") if i))
+    if not 1 <= len(selected) <= 25:
+        raise HTTPException(400, "每页最多 25 个组织")
+    return {"items": list_overview(db, selected), "scans": running_scans()}
+
+
+@router.get("/{org_id}/impact")
+def org_impact(org_id: str, admin: str = Depends(get_current_admin), db: Session = Depends(get_db)):
+    if not db.scalar(select(Organization.id).where(Organization.id == org_id)):
+        raise HTTPException(404, "组织不存在")
+    return {
+        "campaigns": db.scalar(select(func.count()).select_from(RegistrationCampaign)
+                               .where(RegistrationCampaign.org_id == org_id)),
+        "pending": db.scalar(select(func.count()).select_from(RegistrationHold).where(RegistrationHold.org_id == org_id)),
+        "tasks": db.scalar(select(func.count()).select_from(BatchTask).where(
+            BatchTask.org_id == org_id, BatchTask.status.in_(["pending", "running", "paused"]))),
+    }
+
+
+@router.post("/scans/{kind}")
+async def scan_start(kind: str, admin: str = Depends(get_current_admin)):
+    try:
+        return start_scan(kind, admin).progress()
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/scans/{kind}")
+async def scan_status(kind: str, admin: str = Depends(get_current_admin)):
+    scan = get_scan(kind)
+    if not scan:
+        raise HTTPException(404, "检测记录已过期，请刷新组织列表")
+    return scan.progress()
+
+
+@router.delete("/scans/{kind}")
+async def scan_stop(kind: str, run_id: str, admin: str = Depends(get_current_admin)):
+    scan = get_scan(kind)
+    if not scan or scan.id != run_id:
+        raise HTTPException(409, "检测任务已变化，请刷新")
+    if not scan.task.done():
+        scan.cancelled = True
+    return scan.progress()
 
 
 @router.post("")
@@ -411,14 +463,24 @@ async def org_meta(
 @router.get("/{org_id}/summary")
 async def org_summary(
     org_id: str,
+    request: Request,
     refresh: bool = False,
+    background: bool = False,
     admin: str = Depends(get_current_admin),
 ) -> Dict[str, Any]:
     try:
+        if background:
+            async with background_org():
+                if await request.is_disconnected():
+                    raise HTTPException(499, "请求已取消")
+                return await get_tenant_summary(org_id, force_refresh=refresh)
         return await get_tenant_summary(org_id, force_refresh=refresh)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
+        if exc.status_code == 429:
+            creds, _ = get_org_credentials(org_id)
+            raise HTTPException(429, exc.message, headers={"Retry-After": str(int(graph_client.cooldown(creds)) + 1)})
         raise HTTPException(status_code=502, detail=exc.message)
 
 

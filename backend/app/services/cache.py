@@ -122,19 +122,40 @@ async def get_or_load_async(
                 cache._inflight.pop(flight_key, None)
 
 
-org_cache = TTLCache()
+org_cache = TTLCache(max_entries=6000)
+user_cache = TTLCache(max_entries=800)
+
+
+def expire_inventory():
+    """Only derived labels, thresholds and display rows depend on these settings."""
+    user_cache.clear()
+    with org_cache._lock:
+        keys = list(org_cache._data) + [flight[1] for flight in org_cache._inflight]
+        for key in keys:
+            if key.endswith((":skus", ":sku_names", ":summary")):
+                org_cache.delete(key)
 
 
 def invalidate_org_cache(org_id: Optional[str]) -> None:
     if not org_id:
         return
     org_cache.invalidate_prefix(f"{org_id}:")
+    user_cache.invalidate_prefix(f"{org_id}:")
 
 
 def invalidate_org_user_cache(org_id: Optional[str], include_roles: bool = False) -> None:
     """Invalidate volatile user/license/recycle/summary caches while preserving static org metadata."""
     if not org_id:
         return
+    from sqlalchemy import update
+    from app.db import database
+    from app.db.models import OrganizationSnapshot
+
+    user_cache.invalidate_prefix(f"{org_id}:")
+    if database.engine is not None:
+        with database.db_session() as db:
+            db.execute(update(OrganizationSnapshot).where(OrganizationSnapshot.org_id == org_id)
+                       .values(stale=True))
     prefixes = [
         f"{org_id}:users_page:",
         f"{org_id}:users_cursor:",
@@ -142,6 +163,7 @@ def invalidate_org_user_cache(org_id: Optional[str], include_roles: bool = False
         f"{org_id}:deleted_users",
         f"{org_id}:summary",
         f"{org_id}:skus",
+        f"{org_id}:subscribed",
     ]
     if include_roles:
         prefixes.extend([

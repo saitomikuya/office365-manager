@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.security import build_content_disposition, cipher, get_client_ip, get_current_admin, sanitize_spreadsheet_cell
 from app.db.database import get_db
 from app.db.models import SystemSetting, to_utc_iso, utcnow
-from app.services.cache import org_cache
+from app.services.cache import expire_inventory, org_cache
 from app.services.audit_service import list_audit_logs, masked_detail, masked_target, record_audit
 from app.services.sku_service import (
     delete_sku_mapping,
@@ -195,7 +195,8 @@ def put_settings(
             db.add(SystemSetting(key=key, value=clean_val, updated_at=now))
     db.commit()
 
-    org_cache.clear()
+    if any(k.startswith("license_") for k in validated):
+        expire_inventory()
     record_audit(
         "settings",
         "更新系统与预警配置",
@@ -252,7 +253,8 @@ def save_sku(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     seed_map = get_builtin_sku_seed()
-    org_cache.clear()
+    org_cache.delete("local:sku_mapping")
+    expire_inventory()
     record_audit(
         "sku",
         "保存 SKU 中文映射",
@@ -284,7 +286,8 @@ def remove_sku(
         raise HTTPException(status_code=400, detail=str(exc))
     if not action:
         raise HTTPException(status_code=404, detail="SKU 映射不存在")
-    org_cache.clear()
+    org_cache.delete("local:sku_mapping")
+    expire_inventory()
     record_audit(
         "sku",
         "恢复 SKU 默认映射" if action == "reset" else "删除 SKU 映射",
@@ -325,7 +328,8 @@ async def import_skus(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    org_cache.clear()
+    org_cache.delete("local:sku_mapping")
+    expire_inventory()
     record_audit(
         "sku",
         "导入 SKU 映射表",

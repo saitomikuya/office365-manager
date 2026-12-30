@@ -14,6 +14,7 @@ from app.db.init_db import init_db
 from app.services.graph_client import graph_client
 from app.services.task_engine import task_engine
 from app.services.registration_review import monitor_holds, recover_holds
+from app.services.fleet import stop_scans
 
 
 @asynccontextmanager
@@ -28,6 +29,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         monitor.cancel()
         with suppress(asyncio.CancelledError):
             await monitor
+        await stop_scans()
         await task_engine.shutdown()
         await graph_client.close()
 

@@ -2,12 +2,16 @@ from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import desc, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.core.security import get_current_admin
 from app.db.database import get_db
 from app.db.models import AdminUser, AuditLog, BatchTask, Organization, to_utc_iso
 from app.services.audit_service import masked_target
+from app.services.cache import org_cache, user_cache
+from app.services.graph_client import graph_client
+from app.services.overview import list_overview
+from app.services.fleet import running_scans
 from app.services.org_service import serialize_org
 from app.services.task_engine import serialize_task
 
@@ -16,7 +20,7 @@ router = APIRouter(prefix="/api/dashboard", tags=["仪表盘"])
 
 @router.get("")
 def get_dashboard(admin: str = Depends(get_current_admin), db: Session = Depends(get_db)) -> Dict[str, Any]:
-    orgs = list(db.scalars(select(Organization).order_by(Organization.name.asc())).all())
+    orgs = list(db.scalars(select(Organization).options(defer(Organization.client_secret_enc)).order_by(Organization.name.asc())).all())
     org_stats = {
         "total": len(orgs),
         "ok": sum(1 for o in orgs if o.api_status == "ok"),
@@ -39,6 +43,10 @@ def get_dashboard(admin: str = Depends(get_current_admin), db: Session = Depends
     return {
         "is_default_password": bool(admin_user.is_default_password) if admin_user else False,
         "org_stats": org_stats,
+        "overview": list_overview(db),
+        "scans": running_scans(),
+        "metrics": {**graph_client.gate.metrics(), "cache_hits": org_cache.hits + user_cache.hits,
+                    "cache_misses": org_cache.misses + user_cache.misses},
         "task_stats": {
             "total": total_tasks_count,
             "running": running_tasks_count,
