@@ -18,7 +18,7 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.core.security import check_password_complexity, cipher, generate_strong_password
+from app.core.security import check_password_complexity, cipher, generate_strong_password, sanitize_spreadsheet_cell
 from app.db.database import db_session
 from app.db.models import BatchTask, BatchTaskItem, Organization, to_utc_iso, utcnow
 from app.services.cache import invalidate_org_user_cache
@@ -391,7 +391,7 @@ def create_batch_task(
             raise ValueError("请选择域名")
         pw_rule = stored_config.get("password_rule", "random")
         if pw_rule == "same":
-            pw = str(stored_config.get("custom_password") or "")
+            pw = str(stored_config.get("custom_password") or "").strip()
             ok, msg = check_password_complexity(pw)
             if not ok:
                 raise ValueError(msg or "统一密码不符合复杂度要求")
@@ -420,7 +420,7 @@ def create_batch_task(
             raise ValueError("请提供要重置密码的账号列表")
         pw_rule = stored_config.get("password_rule", "random")
         if pw_rule == "same":
-            pw = str(stored_config.get("custom_password") or "")
+            pw = str(stored_config.get("custom_password") or "").strip()
             ok, msg = check_password_complexity(pw)
             if not ok:
                 raise ValueError(msg or "统一密码不符合复杂度要求")
@@ -520,11 +520,25 @@ def export_task_results(db: Session, task_id: int, fmt: str = "txt", separator: 
         except Exception:
             return ""
 
+    def _should_export_pw(item: BatchTaskItem) -> bool:
+        if item.status == "success":
+            return True
+        extra = json.loads(item.extra_json or "{}")
+        if extra.get("created_id"):
+            return True
+        if extra.get("uncertain") and item.password_enc and task.task_type in (
+            "batch_create_rule",
+            "batch_create_csv",
+            "batch_reset_password",
+        ):
+            return True
+        return False
+
     if fmt == "txt":
         lines: List[str] = []
         for item in items:
             if sensitive and task.task_type in ("batch_create_rule", "batch_create_csv", "batch_reset_password"):
-                if item.status != "success" and not json.loads(item.extra_json or "{}").get("created_id"):
+                if not _should_export_pw(item):
                     continue
                 pw = _dec_pw(item)
                 lines.append(f"{item.target_upn}{separator}{pw}")
@@ -540,13 +554,13 @@ def export_task_results(db: Session, task_id: int, fmt: str = "txt", separator: 
         for item in items:
             writer.writerow([
                 item.seq,
-                item.target_upn,
-                item.display_name or "",
-                item.surname or "",
-                item.given_name or "",
-                _dec_pw(item) if item.status == "success" or json.loads(item.extra_json or "{}").get("created_id") else "",
-                item.status,
-                item.message or "",
+                sanitize_spreadsheet_cell(item.target_upn),
+                sanitize_spreadsheet_cell(item.display_name or ""),
+                sanitize_spreadsheet_cell(item.surname or ""),
+                sanitize_spreadsheet_cell(item.given_name or ""),
+                _dec_pw(item) if _should_export_pw(item) else "",
+                sanitize_spreadsheet_cell(item.status),
+                sanitize_spreadsheet_cell(item.message or ""),
                 to_utc_iso(item.processed_at) or "",
             ])
         return ("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"{base_name}.csv"
@@ -559,13 +573,13 @@ def export_task_results(db: Session, task_id: int, fmt: str = "txt", separator: 
         for item in items:
             ws.append([
                 item.seq,
-                item.target_upn,
-                item.display_name or "",
-                item.surname or "",
-                item.given_name or "",
-                _dec_pw(item) if item.status == "success" or json.loads(item.extra_json or "{}").get("created_id") else "",
-                item.status,
-                item.message or "",
+                sanitize_spreadsheet_cell(item.target_upn),
+                sanitize_spreadsheet_cell(item.display_name or ""),
+                sanitize_spreadsheet_cell(item.surname or ""),
+                sanitize_spreadsheet_cell(item.given_name or ""),
+                _dec_pw(item) if _should_export_pw(item) else "",
+                sanitize_spreadsheet_cell(item.status),
+                sanitize_spreadsheet_cell(item.message or ""),
                 to_utc_iso(item.processed_at) or "",
             ])
         out = io.BytesIO()
@@ -633,8 +647,9 @@ class TaskEngine:
                 or any(current.get(upn) != uid for upn,uid in snapshot.items())):
             raise ValueError("名单或角色已变化，未执行删除。请重新预览")
 
-    async def start_or_resume(self, task_id: int) -> None:
-        await self._validate_delete(task_id)
+    async def start_or_resume(self, task_id: int, *, _skip_delete_validation: bool = False) -> None:
+        if not _skip_delete_validation:
+            await self._validate_delete(task_id)
         async with self._lock:
             existing = self._runs.get(task_id)
             if existing and existing.async_task and not existing.async_task.done():
@@ -754,7 +769,7 @@ class TaskEngine:
                 task.updated_at = utcnow()
                 reset_count = len(failed_items)
 
-        await self.start_or_resume(task_id)
+        await self.start_or_resume(task_id, _skip_delete_validation=True)
         return reset_count
 
     async def delete_task_artifacts(self, task_id: int) -> None:

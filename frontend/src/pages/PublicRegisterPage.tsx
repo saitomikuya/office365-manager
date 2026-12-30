@@ -54,7 +54,10 @@ function loadTurnstileScript(): Promise<void> {
     script.defer = true
     script.dataset.turnstile = 'true'
     script.onload = () => resolve()
-    script.onerror = () => reject(new Error('无法加载人机验证组件'))
+    script.onerror = () => {
+      script.remove()
+      reject(new Error('无法加载人机验证组件'))
+    }
     document.head.appendChild(script)
   })
 }
@@ -85,15 +88,29 @@ export function PublicRegisterPage() {
 
   const turnstileRef = useRef<HTMLDivElement>(null)
   const turnstileWidgetId = useRef<string | null>(null)
+  const checkSeqRef = useRef(0)
   const [turnstileToken, setTurnstileToken] = useState('')
   const [turnstileLoadError, setTurnstileLoadError] = useState('')
 
   useEffect(() => {
     const controller = new AbortController()
+    checkSeqRef.current += 1
     setLoading(true)
     setLoadError('')
     setConfig(null)
     setSuccessData(null)
+    setCode('')
+    setPrefix('')
+    setDisplayName('')
+    setPassword('')
+    setConfirmPassword('')
+    setShowPassword(false)
+    setCheckResult(null)
+    setCheckError('')
+    setSubmitError('')
+    setRetryableRollback(false)
+    setTurnstileToken('')
+    setTurnstileLoadError('')
     api.publicRegister
       .getConfig(slug, controller.signal)
       .then((data) => {
@@ -139,6 +156,7 @@ export function PublicRegisterPage() {
 
     return () => {
       cancelled = true
+      setTurnstileToken('')
       if (turnstileWidgetId.current && window.turnstile) {
         try {
           window.turnstile.remove(turnstileWidgetId.current)
@@ -161,11 +179,13 @@ export function PublicRegisterPage() {
     }
   }, [])
 
-  // Reset availability result when key fields change
+  // Reset availability result and invalidate any in-flight check when key fields change
   useEffect(() => {
+    checkSeqRef.current += 1
     setCheckResult(null)
     setCheckError('')
-  }, [prefix, domain, code])
+    setChecking(false)
+  }, [prefix, domain, code, slug])
 
   const handleCopy = async (key: string, text: string) => {
     const ok = await copyToClipboard(text)
@@ -187,6 +207,7 @@ export function PublicRegisterPage() {
       setCheckError('请输入想要的邮箱前缀')
       return
     }
+    const seq = ++checkSeqRef.current
     setChecking(true)
     setCheckError('')
     setCheckResult(null)
@@ -196,11 +217,13 @@ export function PublicRegisterPage() {
         prefix: cleanPrefix,
         domain: domain || config.default_domain || config.allowed_domains[0] || '',
       })
+      if (seq !== checkSeqRef.current) return
       setCheckResult(res)
     } catch (err: any) {
+      if (seq !== checkSeqRef.current) return
       setCheckError(err?.message || '查重失败，请稍后重试')
     } finally {
-      setChecking(false)
+      if (seq === checkSeqRef.current) setChecking(false)
     }
   }
 

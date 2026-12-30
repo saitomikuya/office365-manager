@@ -27,6 +27,7 @@ export function UserDrawer({
   onClose,
   onChanged,
   onResetPassword,
+  refreshNonce,
 }: {
   open: boolean
   orgId: string
@@ -38,6 +39,7 @@ export function UserDrawer({
   onClose: () => void
   onChanged: () => void
   onResetPassword: (user: UserDetail) => void
+  refreshNonce?: number
 }) {
   const { showToast } = useToast()
   const seqRef = useRef(0)
@@ -125,6 +127,10 @@ export function UserDrawer({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, userId, loadDetail])
+
+  useEffect(() => {
+    if (refreshNonce && open && userId) void loadDetail(userId, true)
+  }, [refreshNonce, open, userId, loadDetail])
 
   const initialSkuIds = useMemo(() => detail?.licenses.map((l) => l.sku_id) || [], [detail])
   const initialRoleIds = useMemo(() => detail?.roles.map((r) => r.id) || [], [detail])

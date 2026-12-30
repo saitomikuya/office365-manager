@@ -105,7 +105,10 @@ export function CreateUserModal({
       ...makeInitial(),
       domain: prev.domain,
       usage_location: prev.usage_location,
-      sku_ids: prev.sku_ids,
+      sku_ids: prev.sku_ids.filter((id) => {
+        const s = skus.find((x) => x.sku_id === id)
+        return Boolean(s && s.available > 0)
+      }),
       force_change_password: prev.force_change_password,
     }))
   }
@@ -319,7 +322,7 @@ export function CreateUserModal({
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     <Checkbox
-                      disabled={s.available === 0}
+                      disabled={!form.sku_ids.includes(s.sku_id) && s.available === 0}
                       checked={form.sku_ids.includes(s.sku_id)}
                       onChange={(e) =>
                         setForm((prev) => ({

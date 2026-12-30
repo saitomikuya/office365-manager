@@ -1,8 +1,26 @@
 # Office365 Manager
 
-现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.7.5`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
+现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.7.6`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
 
 > 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
+
+## 2.7.6 更新
+
+- **重置密码细节修复**：
+  - 单人重置密码前后端统一去首尾空格后再做复杂度校验、写入微软、展示与复制，避免账密不一致；补充复杂度提示与防双击提交。
+  - 从用户详情抽屉重置密码后自动刷新详情（更新「上次改密时间」）；审计日志明确记录「重置用户密码」及目标 UPN。
+  - 批量重置密码编辑未启动任务切换为「统一密码」时强制校验密码必填；敏感凭据导出支持「待核实（`uncertain`）」条目（含批量建号与重置密码）已落盘的新密码。
+- **全盘安全与一致性加固（后端）**：
+  - **管理员删除保护补齐**：扫描角色可分配组（PAG）与目录角色分配时同步拉取 `userPrincipalName`，防止按 UPN 绕过禁删保护。
+  - **Graph URL 编码与 OData 转义**：统一校验并编码所有用户/对象 ID（兼容 B2B `#EXT#` 访客 UPN，拦截 `../` 路径注入），转义 OData `$filter` 单引号。
+  - **自助注册稳定性与防刷**：修复部分更新 `starts_at`/`expires_at` 的时区对比 `500`；原子预扣补齐入口时间窗口校验；软删除未完成或建号 `WriteUncertain` 时保留注册码避免重复开通；断连/异常触发 `asyncio.shield` 清理与回滚；`/submit` 入口前置 IP 限流；自设密码禁止首尾空格；回收站查重识别 32 位十六进制软删除 UPN 前缀与 `mailNickname`。
+  - **导出防公式注入**：所有 CSV/XLSX 导出（用户列表、注册码、注册记录、审计日志、任务结果非密码列）统一中和 `=`, `+`, `-`, `@` 等公式触发符。
+  - **其他修复**：支持 `Warning` 宽限期订阅计算可用席位并优先取活跃订阅续订日期；清空 `given_name`/`surname` 发送 `null` 避免 Graph 400；`update_user_roles` 使用 `finally` 保证清缓存；批量组织检测隔离单组织错误；`create_task` 校验失败释放 `request_id`；`preview_delete` 坏 UPN 返 `400`；`edit_task` 补齐规则建号与许可编辑校验。
+- **全盘交互与竞态修复（前端）**：
+  - 公开注册页查重引入序号防竞态、修复 Turnstile 脚本加载失败死锁与清理旧 token、切换 `:slug` 重置全部表单状态。
+  - 自助注册后台修复 `CampaignModal` 忽略 `meta.errors` 误清空已保存域名、三弹窗改为 `type="submit"` 严格校验与防重提交、切换筛选清空 `selectedCodeIds`、分页钳制与查询错误提示。
+  - 系统设置 Turnstile 加载失败锁定保存防清空线上密钥、切回常用时区同步值、SKU 末页删除自动回退页码。
+  - `CreateUserModal` / `TaskWizard` 允许取消勾选已归零的 SKU、补齐 CSV 许可错误提示与 `request_id` 失败重置；`TaskDetailPage` 复制账密改用统一 `requestText`。
 
 ## 2.7.5 更新
 
@@ -114,7 +132,7 @@ docker compose up -d
 ```
 
 默认镜像地址：
-- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.7.5`、`:2.7` 标签）
+- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.7.6`、`:2.7` 标签）
 - Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
 
 默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：

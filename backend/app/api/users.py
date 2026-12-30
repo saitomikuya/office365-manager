@@ -8,7 +8,13 @@ from fastapi.responses import Response
 from openpyxl import Workbook
 from pydantic import BaseModel
 
-from app.core.security import check_password_complexity, get_client_ip, get_current_admin
+from app.core.security import (
+    check_password_complexity,
+    encode_graph_ref,
+    get_client_ip,
+    get_current_admin,
+    sanitize_spreadsheet_cell,
+)
 from app.services.audit_service import record_audit
 from app.services.cache import invalidate_org_user_cache
 from app.services.graph_client import GraphAPIError, extract_batch_error_message, graph_client
@@ -56,6 +62,7 @@ class UpdateUserRequest(BaseModel):
     account_enabled: Optional[bool] = None
     new_password: Optional[str] = None
     force_change_password: bool = False
+    target_upn: Optional[str] = None
 
 
 class UpdateLicensesRequest(BaseModel):
@@ -117,10 +124,15 @@ async def add_user(
     request: Request,
     admin: str = Depends(get_current_admin),
 ) -> Dict[str, Any]:
-    if payload.password:
-        ok, msg = check_password_complexity(payload.password)
-        if not ok:
-            raise HTTPException(status_code=400, detail=msg or "密码不符合复杂度要求")
+    clean_pw: Optional[str] = None
+    if payload.password is not None:
+        clean_pw = payload.password.strip()
+        if clean_pw:
+            ok, msg = check_password_complexity(clean_pw)
+            if not ok:
+                raise HTTPException(status_code=400, detail=msg or "密码不符合复杂度要求")
+        else:
+            clean_pw = None
     try:
         _, org_name = get_org_credentials(org_id)
         result = await create_user(
@@ -130,7 +142,7 @@ async def add_user(
             domain=payload.domain,
             given_name=payload.given_name,
             surname=payload.surname,
-            password=payload.password,
+            password=clean_pw,
             force_change_password=payload.force_change_password,
             usage_location=payload.usage_location,
             account_enabled=payload.account_enabled,
@@ -174,7 +186,11 @@ async def quick_batch_users(
         creds, org_name = get_org_credentials(org_id)
     except ValueError as exc:
         raise HTTPException(404, str(exc))
-    if len(set(payload.user_ids)) != len(payload.user_ids):
+    try:
+        encoded_ids = [encode_graph_ref(uid) for uid in payload.user_ids]
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if len(set(uid.strip().lower() for uid in payload.user_ids)) != len(payload.user_ids):
         raise HTTPException(400, "请勿重复选择同一账号")
     checked = None
     if payload.action == "delete":
@@ -182,19 +198,19 @@ async def quick_batch_users(
             checked = await list_protected_admin_principals(creds)
         except GraphAPIError as exc:
             raise HTTPException(409, "角色未核实，已停止删除。" + exc.message)
-        if any(uid.lower() in checked[0] | checked[1] for uid in payload.user_ids):
+        if any(uid.strip().lower() in checked[0] | checked[1] for uid in payload.user_ids):
             raise HTTPException(409, "所选用户包含管理员，请取消勾选后重试")
     results: List[Dict[str, Any]] = []
     if payload.action in ("delete", "enable", "disable", "revoke_sessions"):
         specs: List[Dict[str, Any]] = []
-        for idx, uid in enumerate(payload.user_ids):
+        for idx, enc_uid in enumerate(encoded_ids):
             if payload.action == "delete":
-                specs.append({"id": str(idx), "method": "DELETE", "url": f"/users/{uid}"})
+                specs.append({"id": str(idx), "method": "DELETE", "url": f"/users/{enc_uid}"})
             elif payload.action == "enable":
                 specs.append({
                     "id": str(idx),
                     "method": "PATCH",
-                    "url": f"/users/{uid}",
+                    "url": f"/users/{enc_uid}",
                     "headers": {"Content-Type": "application/json"},
                     "body": {"accountEnabled": True},
                 })
@@ -202,19 +218,19 @@ async def quick_batch_users(
                 specs.append({
                     "id": str(idx),
                     "method": "PATCH",
-                    "url": f"/users/{uid}",
+                    "url": f"/users/{enc_uid}",
                     "headers": {"Content-Type": "application/json"},
                     "body": {"accountEnabled": False},
                 })
             elif payload.action == "revoke_sessions":
-                specs.append({"id": str(idx), "method": "POST", "url": f"/users/{uid}/revokeSignInSessions"})
+                specs.append({"id": str(idx), "method": "POST", "url": f"/users/{enc_uid}/revokeSignInSessions"})
 
         batch_res = await graph_client.batch_request(creds, specs, chunk_size=20, max_concurrency=3)
         revoke_res: Dict[str, Any] = {}
         if payload.action == "disable" and payload.revoke_sessions:
             revoke_specs = [
-                {"id": str(idx), "method": "POST", "url": f"/users/{uid}/revokeSignInSessions"}
-                for idx, uid in enumerate(payload.user_ids)
+                {"id": str(idx), "method": "POST", "url": f"/users/{enc_uid}/revokeSignInSessions"}
+                for idx, enc_uid in enumerate(encoded_ids)
                 if 200 <= batch_res.get(str(idx), (500, None))[0] < 300
             ]
             if revoke_specs:
@@ -247,11 +263,11 @@ async def quick_batch_users(
             {
                 "id": str(idx),
                 "method": "POST",
-                "url": f"/users/{uid}/assignLicense",
+                "url": f"/users/{enc_uid}/assignLicense",
                 "headers": {"Content-Type": "application/json"},
                 "body": body_payload,
             }
-            for idx, uid in enumerate(payload.user_ids)
+            for idx, enc_uid in enumerate(encoded_ids)
         ]
         batch_res = await graph_client.batch_request(creds, specs, chunk_size=20, max_concurrency=3)
         by_idx: Dict[int, Dict[str, Any]] = {}
@@ -402,16 +418,16 @@ def _render_user_export(items: List[Dict[str, Any]], fmt: str, page: int) -> Res
     headers = ["显示名称", "姓", "名", "登录名 (UPN)", "邮箱", "状态", "地区", "目录角色", "许可证", "创建时间"]
     rows = (
         [
-            u["display_name"],
-            u["surname"],
-            u["given_name"],
-            u["user_principal_name"],
-            u["mail"],
+            sanitize_spreadsheet_cell(u["display_name"]),
+            sanitize_spreadsheet_cell(u["surname"]),
+            sanitize_spreadsheet_cell(u["given_name"]),
+            sanitize_spreadsheet_cell(u["user_principal_name"]),
+            sanitize_spreadsheet_cell(u["mail"]),
             "启用" if u["account_enabled"] else "禁用",
-            u["usage_location"],
-            "; ".join(r["display_name"] for r in u["roles"]),
-            "; ".join(l["product_name"] for l in u["licenses"]),
-            u.get("created_at") or "",
+            sanitize_spreadsheet_cell(u["usage_location"]),
+            sanitize_spreadsheet_cell("; ".join(r["display_name"] for r in u["roles"])),
+            sanitize_spreadsheet_cell("; ".join(l["product_name"] for l in u["licenses"])),
+            sanitize_spreadsheet_cell(u.get("created_at") or ""),
         ]
         for u in items
     )
@@ -468,8 +484,12 @@ async def patch_user(
     request: Request,
     admin: str = Depends(get_current_admin),
 ) -> Dict[str, Any]:
-    if payload.new_password:
-        ok, msg = check_password_complexity(payload.new_password)
+    clean_pw: Optional[str] = None
+    if payload.new_password is not None:
+        clean_pw = payload.new_password.strip()
+        if not clean_pw:
+            raise HTTPException(status_code=400, detail="新密码不能为空")
+        ok, msg = check_password_complexity(clean_pw)
         if not ok:
             raise HTTPException(status_code=400, detail=msg or "密码不符合复杂度要求")
     try:
@@ -482,7 +502,7 @@ async def patch_user(
             surname=payload.surname,
             usage_location=payload.usage_location,
             account_enabled=payload.account_enabled,
-            new_password=payload.new_password,
+            new_password=clean_pw,
             force_change_password=payload.force_change_password,
         )
     except ValueError as exc:
@@ -490,14 +510,17 @@ async def patch_user(
     except GraphAPIError as exc:
         raise HTTPException(status_code=400, detail=exc.message)
 
+    fields = res.get("fields", [])
+    audit_action = "重置用户密码" if fields == ["passwordProfile"] else "更新用户信息"
+    audit_target = (payload.target_upn or "").strip() or user_id
     record_audit(
         "user",
-        "更新用户信息",
+        audit_action,
         actor=admin,
         org_id=org_id,
         org_name=org_name,
-        target=user_id,
-        detail=f"fields={','.join(res.get('fields', []))}",
+        target=audit_target,
+        detail=f"fields={','.join(fields)}" + (f" | user_id={user_id}" if audit_target != user_id else ""),
         ip_address=get_client_ip(request),
     )
     return res

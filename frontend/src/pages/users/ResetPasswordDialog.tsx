@@ -45,8 +45,9 @@ export function ResetPasswordDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!user) return
-    if (!password.trim()) {
+    if (!user || saving) return
+    const cleanPassword = password.trim()
+    if (!cleanPassword) {
       setError('请输入新密码')
       return
     }
@@ -54,10 +55,11 @@ export function ResetPasswordDialog({
     setSaving(true)
     try {
       await api.updateUser(orgId, user.id, {
-        new_password: password,
+        new_password: cleanPassword,
         force_change_password: forceChange,
+        target_upn: user.user_principal_name,
       })
-      setResult({ upn: user.user_principal_name, password })
+      setResult({ upn: user.user_principal_name, password: cleanPassword })
       showToast('密码已重置', 'success')
       onDone?.()
     } catch (err: any) {
@@ -123,22 +125,27 @@ export function ResetPasswordDialog({
           </Button>
         </div>
       ) : (
-        <form id="reset-pw-form" onSubmit={handleSubmit} className="space-y-4">
-          <PasswordGeneratorInput
-            label="新密码"
-            required
-            value={password}
-            error={error}
-            onChange={(val) => {
-              setPassword(val)
-              if (error) setError('')
-            }}
-          />
-          <Checkbox
-            checked={forceChange}
-            onChange={(e) => setForceChange(e.target.checked)}
-            label="下次登录须修改密码"
-          />
+        <form id="reset-pw-form" onSubmit={handleSubmit}>
+          <fieldset disabled={saving} className="space-y-4">
+            <div className="space-y-1">
+              <PasswordGeneratorInput
+                label="新密码"
+                required
+                value={password}
+                error={error}
+                onChange={(val) => {
+                  setPassword(val)
+                  if (error) setError('')
+                }}
+              />
+              <p className="text-xs text-slate-500">至少 8 位，需同时包含大小写字母、数字和特殊符号</p>
+            </div>
+            <Checkbox
+              checked={forceChange}
+              onChange={(e) => setForceChange(e.target.checked)}
+              label="下次登录须修改密码"
+            />
+          </fieldset>
         </form>
       )}
     </Modal>

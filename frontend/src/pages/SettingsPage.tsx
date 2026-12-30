@@ -133,7 +133,24 @@ export function SettingsPage() {
   const [turnstileSecretConfigured, setTurnstileSecretConfigured] = useState(false)
   const [showTurnstileSecret, setShowTurnstileSecret] = useState(false)
   const [turnstileLoaded, setTurnstileLoaded] = useState(false)
+  const [turnstileError, setTurnstileError] = useState('')
   const [savingTurnstile, setSavingTurnstile] = useState(false)
+  const loadTurnstileSettings = React.useCallback(() => {
+    setTurnstileLoaded(false)
+    setTurnstileError('')
+    return api
+      .getTurnstileSettings()
+      .then((res) => {
+        setTurnstileSiteKey(res.site_key || '')
+        setTurnstileSecretConfigured(Boolean(res.secret_configured))
+        setTurnstileError('')
+        setTurnstileLoaded(true)
+      })
+      .catch((err: any) => {
+        setTurnstileError(err?.message || '读取 Turnstile 配置失败')
+        setTurnstileLoaded(false)
+      })
+  }, [])
   useEffect(() => {
     if (tab !== 'security') {
       setShowPw(false)
@@ -142,22 +159,8 @@ export function SettingsPage() {
       setPwForm({ current_password: '', new_password: '', confirm_password: '' })
       return
     }
-    let active = true
-    api
-      .getTurnstileSettings()
-      .then((res) => {
-        if (!active) return
-        setTurnstileSiteKey(res.site_key || '')
-        setTurnstileSecretConfigured(Boolean(res.secret_configured))
-        setTurnstileLoaded(true)
-      })
-      .catch(() => {
-        if (active) setTurnstileLoaded(true)
-      })
-    return () => {
-      active = false
-    }
-  }, [tab])
+    void loadTurnstileSettings()
+  }, [tab, loadTurnstileSettings])
 
   const handleSaveTurnstile = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -270,6 +273,12 @@ export function SettingsPage() {
     { staleTime: 30_000, keepPrevious: true },
   )
 
+  useEffect(() => {
+    if (!skuData) return
+    const maxPage = Math.max(1, Math.ceil(skuData.total / 50))
+    if (skuPage > maxPage) setSkuPage(maxPage)
+  }, [skuData, skuPage])
+
   const refreshMappings = () => {
     for (const prefix of ['skus:', 'meta:', 'users:', 'summary:']) invalidate(prefix)
   }
@@ -337,7 +346,7 @@ export function SettingsPage() {
 
   return (
     <div className="space-y-3.5 animate-fade-in">
-      <PageHeader title="系统设置" meta={`已托管 ${orgs.length} 个租户 · v${user?.version || '2.7.5'}`} />
+      <PageHeader title="系统设置" meta={`已托管 ${orgs.length} 个租户 · v${user?.version || '2.7.6'}`} />
       <div className="border-b border-slate-200">
         <Tabs
           value={tab}
@@ -412,7 +421,16 @@ export function SettingsPage() {
                     <label className="text-sm font-medium text-slate-700">显示时区</label>
                     <button
                       type="button"
-                      onClick={() => setCustomTzMode((v) => !v)}
+                      onClick={() => {
+                        if (customTzMode) {
+                          if (!COMMON_TIMEZONES.includes(sysSettings.timezone ?? '')) {
+                            setSysSettings({ ...sysSettings, timezone: COMMON_TIMEZONES[0] })
+                          }
+                          setCustomTzMode(false)
+                        } else {
+                          setCustomTzMode(true)
+                        }
+                      }}
                       className="text-xs text-blue-600 hover:underline cursor-pointer"
                     >
                       {customTzMode ? '选择常用时区' : '自定义'}
@@ -545,6 +563,19 @@ export function SettingsPage() {
                 </Badge>
               </div>
 
+              {turnstileError && (
+                <Notice
+                  tone="danger"
+                  action={
+                    <Button size="xs" variant="secondary" onClick={loadTurnstileSettings}>
+                      重试
+                    </Button>
+                  }
+                >
+                  {turnstileError}
+                </Notice>
+              )}
+
               <Field label="Site Key（站点公钥）">
                 <Input
                   value={turnstileSiteKey}
@@ -589,7 +620,7 @@ export function SettingsPage() {
                     type="button"
                     variant="secondary"
                     size="sm"
-                    disabled={savingTurnstile}
+                    disabled={savingTurnstile || !turnstileLoaded}
                     onClick={handleClearTurnstileSecret}
                   >
                     清除密钥

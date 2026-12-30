@@ -105,6 +105,49 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return resp.json() as Promise<T>
 }
 
+export async function requestText(path: string, options: RequestInit = {}): Promise<string> {
+  const headers: Record<string, string> = {
+    ...(options.headers as Record<string, string> | undefined),
+  }
+  if (options.body && !(options.body instanceof FormData) && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json'
+  }
+  let resp: Response
+  trackInflight(1)
+  try {
+    resp = await fetch(path, {
+      credentials: 'include',
+      ...options,
+      headers,
+    })
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw err
+    throw new ApiError(0, friendlyError(err?.message || 'NetworkError'))
+  } finally {
+    trackInflight(-1)
+  }
+
+  if (resp.status === 401 && !path.includes('/api/auth/login') && !path.startsWith('/api/public/')) {
+    onUnauthorized?.()
+    throw new ApiError(401, '未登录或会话已过期，请重新登录')
+  }
+
+  if (!resp.ok) {
+    let msg = resp.status >= 500 ? '服务暂时无法响应，请稍后重试' : '请求未完成，请检查输入'
+    const raw = await resp.text()
+    try {
+      const data = JSON.parse(raw)
+      const detail = data.detail ?? data.message
+      if (typeof detail === 'string') msg = detail
+      if (Array.isArray(detail)) msg = '部分字段格式不正确，请检查后重新提交'
+    } catch {
+      if (raw && !raw.includes('<') && raw.length < 100 && resp.status < 500) msg = raw
+    }
+    throw new ApiError(resp.status, friendlyError(msg))
+  }
+  return resp.text()
+}
+
 export async function downloadFile(path: string, fallbackName: string, extra: RequestInit = {}) {
   trackInflight(1)
   let resp: Response
@@ -293,7 +336,20 @@ export const api = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
   getUserDetail: (orgId: string, userId: string) => request<UserDetail>(`/api/orgs/${orgId}/users/${userId}`),
-  updateUser: (orgId: string, userId: string, body: Record<string, any>) =>
+  updateUser: (
+    orgId: string,
+    userId: string,
+    body: {
+      display_name?: string
+      given_name?: string
+      surname?: string
+      usage_location?: string
+      account_enabled?: boolean
+      new_password?: string
+      force_change_password?: boolean
+      target_upn?: string
+    },
+  ) =>
     request<{ updated: boolean }>(`/api/orgs/${orgId}/users/${userId}`, {
       method: 'PATCH',
       body: JSON.stringify(body),

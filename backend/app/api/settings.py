@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.security import build_content_disposition, cipher, get_client_ip, get_current_admin
+from app.core.security import build_content_disposition, cipher, get_client_ip, get_current_admin, sanitize_spreadsheet_cell
 from app.db.database import get_db
 from app.db.models import SystemSetting, to_utc_iso, utcnow
 from app.services.cache import org_cache
@@ -365,15 +365,18 @@ def export_audit_logs(
     writer.writerow(["时间 (UTC)", "操作人", "分类", "操作", "组织", "目标", "详情", "状态", "来源 IP"])
     for it in items:
         writer.writerow([
-            to_utc_iso(it.timestamp) or "",
-            it.actor,
-            it.category,
-            it.action,
-            it.org_name or "",
-            it.target or "",
-            it.detail or "",
-            it.status,
-            it.ip_address or "",
+            sanitize_spreadsheet_cell(v)
+            for v in (
+                to_utc_iso(it.timestamp) or "",
+                it.actor,
+                it.category,
+                it.action,
+                it.org_name or "",
+                it.target or "",
+                it.detail or "",
+                it.status,
+                it.ip_address or "",
+            )
         ])
     return Response(
         content=("\ufeff" + buf.getvalue()).encode("utf-8"),

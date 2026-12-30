@@ -307,7 +307,16 @@ async def test_all_organizations() -> Dict[str, Any]:
 
     async def _run_one(oid: str) -> Dict[str, Any]:
         async with sem:
-            return await test_organization(oid)
+            try:
+                return await test_organization(oid)
+            except Exception as exc:
+                return {
+                    "id": oid,
+                    "name": oid,
+                    "api_status": "error",
+                    "api_last_error": str(exc),
+                    "api_latency_ms": None,
+                }
 
     results = await asyncio.gather(*[_run_one(oid) for oid in org_ids], return_exceptions=False)
     ok_count = sum(1 for r in results if r["api_status"] == "ok")
@@ -515,7 +524,28 @@ async def check_all_organizations_permissions() -> Dict[str, Any]:
 
     async def _run(oid: str) -> Dict[str, Any]:
         async with sem:
-            return await check_organization_permissions(oid)
+            try:
+                return await check_organization_permissions(oid)
+            except Exception as exc:
+                return {
+                    "org_id": oid,
+                    "org_name": oid,
+                    "organization": None,
+                    "ok": False,
+                    "status": "error",
+                    "fully_authorized": False,
+                    "latency_ms": None,
+                    "error": str(exc),
+                    "app_permissions": [],
+                    "directory_roles": [],
+                    "granted_app_permissions": [],
+                    "granted_directory_roles": [],
+                    "directory_roles_unknown": True,
+                    "directory_roles_error": str(exc),
+                    "missing_required": [],
+                    "missing_recommended": [],
+                    "checked_at": to_utc_iso(utcnow()),
+                }
 
     results = await asyncio.gather(*[_run(oid) for oid in org_ids], return_exceptions=False)
     ok_count = sum(1 for r in results if r["ok"])
@@ -739,11 +769,24 @@ def enrich_skus_with_alerts(
     renewal_info: Dict[str, Dict[str, Any]] = {}
     for sub in subscriptions:
         sid = sub.get("skuId")
-        if sid:
-            renewal_info[sid] = {
-                "status": sub.get("status"),
-                "renewal_date": sub.get("nextLifecycleDateTime"),
-            }
+        if not sid:
+            continue
+        sub_status = str(sub.get("status") or "")
+        sub_active = sub_status in ("Enabled", "Warning")
+        sub_date = sub.get("nextLifecycleDateTime")
+        sub_dt = _parse_iso_dt(sub_date)
+        existing = renewal_info.get(sid)
+        if existing is None:
+            renewal_info[sid] = {"status": sub_status, "renewal_date": sub_date, "_active": sub_active, "_dt": sub_dt}
+        else:
+            replace = False
+            if sub_active and not existing["_active"]:
+                replace = True
+            elif sub_active == existing["_active"]:
+                if sub_dt is not None and (existing["_dt"] is None or sub_dt < existing["_dt"]):
+                    replace = True
+            if replace:
+                renewal_info[sid] = {"status": sub_status, "renewal_date": sub_date, "_active": sub_active, "_dt": sub_dt}
 
     now = datetime.now(timezone.utc)
     result: List[Dict[str, Any]] = []
@@ -756,8 +799,13 @@ def enrich_skus_with_alerts(
         suspended = int(prepaid.get("suspended") or 0)
         total = enabled + warning + suspended
         used = int(sku.get("consumedUnits") or 0)
-        available = max(enabled - used, 0) if sku.get("capabilityStatus") == "Enabled" else 0
         capability = sku.get("capabilityStatus") or "Unknown"
+        if capability == "Enabled":
+            available = max(enabled - used, 0)
+        elif capability == "Warning":
+            available = max(enabled + warning - used, 0)
+        else:
+            available = 0
         status_label = CAPABILITY_STATUS_LABELS.get(capability, capability)
         sub_meta = renewal_info.get(sku_id or "", {})
         renewal_raw = sub_meta.get("renewal_date")

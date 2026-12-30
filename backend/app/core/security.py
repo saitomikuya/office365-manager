@@ -5,7 +5,7 @@ import secrets
 import string
 import time
 from collections import defaultdict, deque
-from typing import Deque, Dict, Optional, Tuple
+from typing import Any, Deque, Dict, Optional, Tuple
 from urllib.parse import quote
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -173,6 +173,28 @@ class LoginRateLimiter:
 
     def reset(self, key: str) -> None:
         self._failures.pop(key, None)
+
+
+def encode_graph_ref(ref: str) -> str:
+    """Validate and URL-encode a Graph user/object ID or UPN for path interpolation."""
+    clean = (ref or "").strip()
+    if not clean or "/" in clean or "\\" in clean or ".." in clean or "?" in clean or "\r" in clean or "\n" in clean:
+        raise ValueError("无效的对象标识")
+    return quote(clean, safe="@.-_")
+
+
+def escape_odata_str(value: str) -> str:
+    """Escape single quotes for OData string literals."""
+    return str(value).replace("'", "''")
+
+
+def sanitize_spreadsheet_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula injection (CWE-1236) in exported CSV/XLSX string cells."""
+    if not isinstance(value, str) or not value:
+        return value
+    if value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
 
 
 def build_content_disposition(filename: str) -> str:

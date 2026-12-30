@@ -44,6 +44,13 @@ class TTLCache:
                         self._data.pop(k, None)
             self._data[key] = (now + ttl_seconds, value)
 
+    def delete(self, key: str) -> None:
+        with self._lock:
+            self._data.pop(key, None)
+            for flight in list(self._inflight):
+                if flight[1] == key:
+                    del self._inflight[flight]
+
     def invalidate_prefix(self, prefix: str) -> int:
         with self._lock:
             keys = [k for k in self._data.keys() if k.startswith(prefix)]

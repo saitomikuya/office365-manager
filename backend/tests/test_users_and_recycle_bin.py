@@ -346,4 +346,103 @@ def test_quick_batch_licenses_use_graph_batch_and_handle_missing_location(auth_c
     assert ("GET", "/users/u1") not in req_calls
 
 
+def test_single_user_reset_password_strips_and_audits(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()
+    sent_bodies = []
+
+    async def fake_request(creds, method, endpoint, params=None, json_body=None, extra_headers=None):
+        if method == "PATCH" and endpoint == "/users/u-pw":
+            sent_bodies.append(json_body)
+            return {}
+        return {}
+
+    monkeypatch.setattr(graph_client, "request", fake_request)
+
+    # 7 non-space chars + surrounding spaces must fail complexity after strip
+    too_short = auth_client.patch(
+        f"/api/orgs/{org['id']}/users/u-pw",
+        json={"new_password": "  Aa1!bcd  ", "force_change_password": True, "target_upn": "alice@contoso.com"},
+    )
+    assert too_short.status_code == 400
+    assert not sent_bodies
+
+    # Valid password with surrounding spaces is stripped consistently and audited clearly
+    ok = auth_client.patch(
+        f"/api/orgs/{org['id']}/users/u-pw",
+        json={"new_password": "  Valid!Pass123  ", "force_change_password": True, "target_upn": "alice@contoso.com"},
+    )
+    assert ok.status_code == 200
+    assert sent_bodies == [
+        {"passwordProfile": {"forceChangePasswordNextSignIn": True, "password": "Valid!Pass123"}}
+    ]
+
+    logs = auth_client.get("/api/audit-logs?category=user").json()["items"]
+    assert logs[0]["action"] == "重置用户密码"
+    assert logs[0]["target"] == "alice@contoso.com"
+
+
+def test_admin_group_upn_protection_encoding_and_clear_names(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()
+    seen_urls = []
+    seen_patches = []
+
+    async def fake_pages(creds, endpoint, *args, **kwargs):
+        if endpoint == "/directoryRoles":
+            return []
+        if endpoint == "/roleManagement/directory/roleAssignments":
+            return [
+                {
+                    "principalId": "grp-1",
+                    "principal": {"@odata.type": "#microsoft.graph.group"},
+                }
+            ]
+        if endpoint.startswith("/groups/grp-1/transitiveMembers"):
+            return [{"id": "adm-uid", "userPrincipalName": "pagadmin@contoso.com"}]
+        return []
+
+    async def fake_request(creds, method, endpoint, params=None, json_body=None, extra_headers=None):
+        seen_urls.append((method, endpoint))
+        if method == "PATCH":
+            seen_patches.append(json_body)
+        return {}
+
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_pages)
+    monkeypatch.setattr(graph_client, "request", fake_request)
+
+    # Deleting PAG-assigned admin by UPN must be blocked
+    blocked = auth_client.post(
+        f"/api/orgs/{org['id']}/users/quick-batch",
+        json={"action": "delete", "user_ids": ["pagadmin@contoso.com"]},
+    )
+    assert blocked.status_code == 409
+
+    # Path traversal in quick-batch user_ids must be rejected
+    trav = auth_client.post(
+        f"/api/orgs/{org['id']}/users/quick-batch",
+        json={"action": "enable", "user_ids": ["../organization"]},
+    )
+    assert trav.status_code == 400
+
+    # #EXT# guest UPN must be URL-encoded
+    async def fake_batch(creds, specs, chunk_size=20, max_concurrency=3, retry_404_attempts=0):
+        seen_urls.extend((s["method"], s["url"]) for s in specs)
+        return {str(s["id"]): (204, {}) for s in specs}
+
+    monkeypatch.setattr(graph_client, "batch_request", fake_batch)
+    guest = auth_client.post(
+        f"/api/orgs/{org['id']}/users/quick-batch",
+        json={"action": "enable", "user_ids": ["a_b.com#EXT#@contoso.onmicrosoft.com"]},
+    )
+    assert guest.status_code == 200
+    assert ("PATCH", "/users/a_b.com%23EXT%23@contoso.onmicrosoft.com") in seen_urls
+
+    # Clearing given_name/surname sends None instead of ""
+    clr = auth_client.patch(
+        f"/api/orgs/{org['id']}/users/u-1",
+        json={"given_name": "", "surname": "  "},
+    )
+    assert clr.status_code == 200
+    assert seen_patches[-1] == {"givenName": None, "surname": None}
+
+
 

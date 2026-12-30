@@ -478,6 +478,9 @@ export function TaskWizard({
       resetInputs()
       onCreated(created)
     } catch (err: any) {
+      if (err?.status !== 409) {
+        requestId.current = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
+      }
       showToast(err.message || '创建任务失败', 'error')
     } finally {
       submittingRef.current = false
@@ -839,7 +842,7 @@ export function TaskWizard({
                             <label key={s.sku_id} className="flex items-center justify-between px-3 py-2 text-xs hover:bg-slate-50 cursor-pointer gap-2">
                               <span className="flex items-center gap-2 min-w-0">
                                 <Checkbox
-                                  disabled={s.available === 0}
+                                  disabled={!selectedSkus.includes(s.sku_id) && s.available === 0}
                                   checked={selectedSkus.includes(s.sku_id)}
                                   onChange={(e) =>
                                     setSelectedSkus((prev) =>
@@ -898,9 +901,9 @@ export function TaskWizard({
                   <input ref={csvInputRef} type="file" accept=".csv" className="hidden" onChange={handleCsvFile} />
                   <span className="text-xs text-slate-500">默认域名：{domain || '—'}</span>
                 </div>
-                {errors.csv && <p className="text-xs text-rose-600">{errors.csv}</p>}
+                {errors.csv && <p role="alert" className="text-xs text-rose-600">{errors.csv}</p>}
 
-                {skus.length > 0 && (
+                {skus.length > 0 ? (
                   <Field label="默认许可（CSV 行内未指定时使用）" error={errors.licenses}>
                     {(() => {
                       const coreList = skus.filter((s) => !isFreeOrViralSku(s) || selectedSkus.includes(s.sku_id))
@@ -913,7 +916,7 @@ export function TaskWizard({
                               <label key={s.sku_id} className="flex items-center justify-between px-3 py-2 text-xs hover:bg-slate-50 cursor-pointer gap-2">
                                 <span className="flex items-center gap-2 min-w-0">
                                   <Checkbox
-                                    disabled={s.available === 0}
+                                    disabled={!selectedSkus.includes(s.sku_id) && s.available === 0}
                                     checked={selectedSkus.includes(s.sku_id)}
                                     onChange={(e) =>
                                       setSelectedSkus((prev) =>
@@ -942,7 +945,9 @@ export function TaskWizard({
                       )
                     })()}
                   </Field>
-                )}
+                ) : errors.licenses ? (
+                  <p role="alert" className="text-xs text-rose-600">{errors.licenses}</p>
+                ) : null}
 
                 {csvPreview && (
                   <div className="space-y-2">
@@ -1155,7 +1160,7 @@ export function TaskWizard({
                     </div>
                   )
                 })()}
-                {errors.licenses && <p className="text-xs text-rose-600">{errors.licenses}</p>}
+                {errors.licenses && <p role="alert" className="text-xs text-rose-600">{errors.licenses}</p>}
               </div>
             )}
 

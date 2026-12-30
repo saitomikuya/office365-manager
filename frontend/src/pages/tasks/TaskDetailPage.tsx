@@ -13,7 +13,7 @@ import {
   Square,
   Trash2,
 } from 'lucide-react'
-import { api, downloadFile } from '../../api/client'
+import { api, downloadFile, requestText } from '../../api/client'
 import type { BatchTaskDetail } from '../../api/types'
 import { ReviewDeletion } from '../../components/ReviewDeletion'
 import { useToast } from '../../components/Toast'
@@ -150,9 +150,7 @@ export function TaskDetailPage() {
     setAdminPassword('')
     try {
       if (claimFmt === 'copy') {
-        const resp = await fetch(path, init)
-        if (!resp.ok) throw new Error((await resp.json()).detail || '验证失败')
-        const text = await resp.text()
+        const text = await requestText(path, init)
         if (!text.trim()) throw new Error('没有可领取的账号')
         if (!(await copyToClipboard(text))) throw new Error('复制失败，请下载 TXT')
         showToast('已复制全部账密，请及时清空剪贴板', 'success')

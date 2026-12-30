@@ -1,4 +1,5 @@
 import io
+import json
 import time
 
 from openpyxl import load_workbook
@@ -433,5 +434,144 @@ def test_serialize_task_hides_stale_rate_when_live_run_has_zero_processed(monkey
     data = te.serialize_task(fake_task)
     assert data["rate_per_min"] is None
     assert data["eta_seconds"] is None
+
+
+def test_batch_reset_password_edit_validation_and_uncertain_export(auth_client):
+    from app.core.security import cipher
+    from app.db.models import Organization
+
+    with db_session() as db:
+        if not db.get(Organization, "org-rst-1"):
+            db.add(
+                Organization(
+                    id="org-rst-1",
+                    name="Reset Org",
+                    cloud_env="global",
+                    tenant_id="11111111-1111-1111-1111-111111111111",
+                    client_id="22222222-2222-2222-2222-222222222222",
+                    client_secret_enc=cipher.encrypt("sec"),
+                )
+            )
+
+    t = auth_client.post(
+        "/api/tasks",
+        json={
+            "name": "Edit Reset Task",
+            "org_id": "org-rst-1",
+            "task_type": "batch_reset_password",
+            "config": {"password_rule": "random", "force_change_password": True},
+            "upn_text": "u1@contoso.com",
+        },
+    ).json()
+
+    # Switching to 'same' without a password must be rejected
+    bad_edit = auth_client.put(
+        f"/api/tasks/{t['id']}",
+        json={"config": {"password_rule": "same"}},
+    )
+    assert bad_edit.status_code == 400
+
+    # Simulate an interrupted uncertain reset item with already-checkpointed password
+    with db_session() as db:
+        task = db.get(BatchTask, t["id"])
+        task.status = "failed"
+        item = db.query(BatchTaskItem).filter_by(task_id=t["id"]).first()
+        item.status = "failed"
+        item.password_enc = cipher.encrypt("Saved!Pass99")
+        item.extra_json = json.dumps({"uncertain": True})
+
+    # Sensitive export must include the checkpointed password for uncertain reset items
+    exp = auth_client.post(
+        f"/api/tasks/{t['id']}/credentials",
+        json={"password": "Test-Workspace#18", "fmt": "txt"},
+    )
+    assert exp.status_code == 200
+    assert "u1@contoso.com ---- Saved!Pass99" in exp.text
+
+
+def test_task_edit_create_uncertain_request_id_and_preview_delete_bad_upn(auth_client, create_sample_org, monkeypatch):
+    org = create_sample_org()["id"]
+
+    async def fake_pages(creds, path, **kw):
+        if path == "/domains":
+            return [{"id": "contoso.com", "isVerified": True}]
+        if path == "/users":
+            return [{"id": "n1", "userPrincipalName": "n1@contoso.com", "displayName": "N1"}]
+        return []
+
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_pages)
+
+    # preview-delete invalid UPN must return 400 (not 404)
+    bad_preview = auth_client.post(
+        "/api/tasks/preview-delete",
+        json={"org_id": org, "upn_text": "not-an-email"},
+    )
+    assert bad_preview.status_code == 400
+
+    # request_id must be released after validation failure so retry works
+    bad_create = auth_client.post(
+        "/api/tasks",
+        json={
+            "name": "Retryable Req ID",
+            "org_id": org,
+            "task_type": "batch_create_rule",
+            "request_id": "req-retry-1",
+            "config": {"total_count": 2, "domain": "invalid.example", "prefix_type": "name"},
+        },
+    )
+    assert bad_create.status_code == 400
+
+    ok_create = auth_client.post(
+        "/api/tasks",
+        json={
+            "name": "Retryable Req ID",
+            "org_id": org,
+            "task_type": "batch_create_rule",
+            "request_id": "req-retry-1",
+            "config": {"total_count": 2, "domain": "contoso.com", "prefix_type": "custom", "prefix_value": "a", "suffix_type": "digits"},
+        },
+    )
+    assert ok_create.status_code == 200, ok_create.text
+    tid = ok_create.json()["id"]
+
+    # edit_task rejects custom prefix with no suffix for >1 accounts
+    bad_edit_rule = auth_client.put(
+        f"/api/tasks/{tid}",
+        json={"config": {"suffix_type": "none"}},
+    )
+    assert bad_edit_rule.status_code == 400
+
+    # batch_license edit rejects empty add & remove SKUs
+    t_lic = auth_client.post(
+        "/api/tasks",
+        json={
+            "name": "Lic Edit",
+            "org_id": org,
+            "task_type": "batch_license",
+            "config": {"add_sku_ids": ["sku-1"]},
+            "upn_text": "n1@contoso.com",
+        },
+    ).json()
+    assert auth_client.put(f"/api/tasks/{t_lic['id']}", json={"config": {"add_sku_ids": [], "remove_sku_ids": []}}).status_code == 400
+
+    # WriteUncertain batch_create item still exports checkpointed password
+    with db_session() as db:
+        it = BatchTaskItem(
+            task_id=tid,
+            seq=1,
+            target_upn="uncertain@contoso.com",
+            display_name="=SUM(1,2)",
+            password_enc=cipher.encrypt("+Strong!Pass1"),
+            extra_json=json.dumps({"uncertain": True}),
+            status="failed",
+        )
+        db.add(it)
+    exp_csv = auth_client.post(
+        f"/api/tasks/{tid}/credentials",
+        json={"password": "Test-Workspace#18", "fmt": "csv"},
+    )
+    assert exp_csv.status_code == 200
+    assert "'=SUM(1,2)" in exp_csv.text
+    assert "+Strong!Pass1" in exp_csv.text
 
 

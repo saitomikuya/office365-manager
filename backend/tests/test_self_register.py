@@ -545,3 +545,91 @@ def test_proxy_address_group_and_assign_conflict_handling(auth_client, create_sa
     assert "更换其他邮箱前缀" in r_sub.json()["detail"]
     codes = auth_client.get(f"/api/self-register/campaigns/{camp['id']}/codes").json()["items"]
     assert codes[0]["used_count"] == 0
+
+
+def test_partial_time_update_warning_sku_deleted_hex_and_csv_sanitize(auth_client, create_sample_org, monkeypatch):
+    from app.services.org_service import enrich_skus_with_alerts
+
+    org = create_sample_org()
+    camp = _make_campaign(
+        auth_client,
+        org["id"],
+        slug="edge-reg",
+        starts_at="2026-01-01T00:00:00Z",
+        password_mode="user_defined",
+    )
+
+    # Partial update setting only expires_at must not crash with naive vs aware TypeError
+    upd = auth_client.put(
+        f"/api/self-register/campaigns/{camp['id']}",
+        json={"expires_at": "2030-01-01T00:00:00Z"},
+    )
+    assert upd.status_code == 200, upd.text
+
+    # Warning SKU with seats in warning bucket must show available > 0 and active sub beats deleted sub
+    enriched = enrich_skus_with_alerts(
+        raw_skus=[
+            {
+                "skuId": "sku-w",
+                "skuPartNumber": "ENTERPRISEPACK",
+                "capabilityStatus": "Warning",
+                "prepaidUnits": {"enabled": 0, "warning": 10, "suspended": 0},
+                "consumedUnits": 3,
+            }
+        ],
+        subscriptions=[
+            {"skuId": "sku-w", "status": "Deleted", "nextLifecycleDateTime": "2020-01-01T00:00:00Z"},
+            {"skuId": "sku-w", "status": "Warning", "nextLifecycleDateTime": "2027-06-01T00:00:00Z"},
+        ],
+        sku_map={},
+        alert_cfg={"low_threshold": 2, "low_percent": 10, "expiry_days": 30},
+    )
+    assert enriched[0]["available"] == 7
+    assert enriched[0]["renewal_date"] == "2027-06-01T00:00:00Z"
+
+    # 32-hex soft-deleted UPN fallback detection
+    auth_client.post(
+        f"/api/self-register/campaigns/{camp['id']}/codes/shared",
+        json={"code": "EDGECODE", "max_uses": 5},
+    )
+    _mock_graph_env(
+        monkeypatch,
+        deleted_upns=["0123456789abcdef0123456789abcdefhexuser@demo.example.com"],
+        deleted_filter_400=True,
+        sku_available=5,
+    )
+    chk = auth_client.post(
+        "/api/public/register/edge-reg/check-availability",
+        json={"code": "EDGECODE", "prefix": "hexuser", "domain": "demo.example.com"},
+    )
+    assert chk.status_code == 200
+    assert chk.json()["available"] is False
+
+    # Leading/trailing spaces in user_defined password must be rejected instead of silently stripped
+    bad_pw = auth_client.post(
+        "/api/public/register/edge-reg/submit",
+        json={
+            "code": "EDGECODE",
+            "prefix": "cleanuser",
+            "domain": "demo.example.com",
+            "password": "  Strong!Pass99  ",
+        },
+    )
+    assert bad_pw.status_code == 400
+    assert "空格" in bad_pw.json()["detail"]
+
+    # CSV formula injection in display_name is neutralized on export
+    ok = auth_client.post(
+        "/api/public/register/edge-reg/submit",
+        json={
+            "code": "EDGECODE",
+            "prefix": "cleanuser",
+            "domain": "demo.example.com",
+            "display_name": "=HYPERLINK(\"http://evil\")",
+            "password": "Strong!Pass99",
+        },
+    )
+    assert ok.status_code == 200, ok.text
+    csv_exp = auth_client.get("/api/self-register/records/export")
+    assert csv_exp.status_code == 200
+    assert "'=HYPERLINK" in csv_exp.text

@@ -250,6 +250,17 @@ function CampaignModal({
       .then((meta) => {
         if (!alive) return
         setOrgMeta(meta)
+        const partialErrs = [
+          meta.errors?.domains ? `域名读取失败：${meta.errors.domains}` : '',
+          meta.errors?.skus ? `许可读取失败：${meta.errors.skus}` : '',
+        ].filter(Boolean)
+        if (partialErrs.length > 0) {
+          setMetaError(partialErrs.join('；'))
+        }
+        if (meta.errors?.domains) {
+          // Do not wipe saved domain selections when domain loading fails transiently
+          return
+        }
         const verified = meta.domains.filter((d) => d.is_verified !== false).map((d) => d.id.toLowerCase())
         setForm((prev) => {
           const validSelected = prev.allowed_domains.filter((d) => verified.includes(d.toLowerCase()))
@@ -309,6 +320,7 @@ function CampaignModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (saving) return
     if (!form.name.trim()) {
       showToast('请填写入口名称', 'error')
       return
@@ -320,6 +332,27 @@ function CampaignModal({
     if (form.allowed_domains.length === 0) {
       showToast('请至少选择一个允许注册的域名', 'error')
       return
+    }
+
+    const minLen = Number(form.prefix_min_len.trim())
+    const maxLen = Number(form.prefix_max_len.trim())
+    if (!Number.isInteger(minLen) || minLen < 1 || minLen > 64) {
+      showToast('邮箱前缀最小长度需为 1–64 的整数', 'error')
+      return
+    }
+    if (!Number.isInteger(maxLen) || maxLen < minLen || maxLen > 64) {
+      showToast('邮箱前缀最大长度需大于等于最小长度且不超过 64', 'error')
+      return
+    }
+    const maxRegRaw = form.max_registrations.trim()
+    let maxReg: number | null = null
+    if (maxRegRaw) {
+      const parsed = Number(maxRegRaw)
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        showToast('总注册人数上限需为大于 0 的整数', 'error')
+        return
+      }
+      maxReg = parsed
     }
 
     const reserved = form.reserved_text
@@ -340,10 +373,10 @@ function CampaignModal({
       password_mode: form.password_mode,
       force_change_password: form.force_change_password,
       display_name_mode: form.display_name_mode,
-      prefix_min_len: Number(form.prefix_min_len) || 3,
-      prefix_max_len: Number(form.prefix_max_len) || 32,
+      prefix_min_len: minLen,
+      prefix_max_len: maxLen,
       reserved_prefixes: reserved,
-      max_registrations: form.max_registrations.trim() ? Number(form.max_registrations.trim()) : null,
+      max_registrations: maxReg,
       starts_at: localInputToIso(form.starts_at),
       expires_at: localInputToIso(form.expires_at),
       turnstile_enabled: form.turnstile_enabled,
@@ -383,13 +416,14 @@ function CampaignModal({
           <Button variant="secondary" onClick={onClose} disabled={saving}>
             取消
           </Button>
-          <Button variant="primary" loading={saving} onClick={handleSubmit}>
+          <Button variant="primary" loading={saving} type="submit" form="campaign-modal-form">
             {editing ? '保存修改' : '创建入口'}
           </Button>
         </div>
       }
     >
-      <form onSubmit={handleSubmit} className="space-y-6">
+      <form id="campaign-modal-form" onSubmit={handleSubmit}>
+        <fieldset disabled={saving} className="space-y-6">
         {/* Base */}
         <section className="space-y-3">
           <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">基础配置</h3>
@@ -680,6 +714,7 @@ function CampaignModal({
             />
           </Field>
         </section>
+        </fieldset>
       </form>
     </Modal>
   )
@@ -694,6 +729,7 @@ export function SelfRegisterPage() {
 
   const {
     data: campaigns = [],
+    error: campaignsError,
     loading: campaignsLoading,
     fetching: campaignsFetching,
     refetch: refetchCampaigns,
@@ -749,6 +785,7 @@ export function SelfRegisterPage() {
       : null
   const {
     data: codesData,
+    error: codesError,
     loading: codesLoading,
     fetching: codesFetching,
     refetch: refetchCodes,
@@ -769,6 +806,12 @@ export function SelfRegisterPage() {
     { staleTime: 10_000, keepPrevious: true },
   )
 
+  useEffect(() => {
+    if (codesData && codePage > Math.max(1, codesData.total_pages)) {
+      setCodePage(Math.max(1, codesData.total_pages))
+    }
+  }, [codesData, codePage])
+
   // Records tab state
   const [recCampaignId, setRecCampaignId] = useState('')
   const [recStatus, setRecStatus] = useState('')
@@ -780,6 +823,7 @@ export function SelfRegisterPage() {
     tab === 'records' ? `sr:records:${recCampaignId}:${recStatus}:${recSearch}:${recPage}` : null
   const {
     data: recData,
+    error: recError,
     loading: recLoading,
     fetching: recFetching,
     refetch: refetchRecords,
@@ -799,12 +843,26 @@ export function SelfRegisterPage() {
     { staleTime: 10_000, keepPrevious: true },
   )
 
+  useEffect(() => {
+    if (recData && recPage > Math.max(1, recData.total_pages)) {
+      setRecPage(Math.max(1, recData.total_pages))
+    }
+  }, [recData, recPage])
+
+  useEffect(() => {
+    if (recCampaignId && campaigns.length > 0 && !campaigns.some((c) => c.id === recCampaignId)) {
+      setRecCampaignId('')
+      setRecPage(1)
+    }
+  }, [campaigns, recCampaignId])
+
   const switchTab = (next: TabKey, extraCampaignId?: string) => {
     const params: Record<string, string> = { tab: next }
     const cid = extraCampaignId || (next === 'codes' ? activeCampaignId : '')
     if (cid) params.campaign = cid
     setSearchParams(params)
     setSelectedCodeIds([])
+    setCodePage(1)
   }
 
   const refreshAll = () => {
@@ -841,10 +899,15 @@ export function SelfRegisterPage() {
 
   const handleDeleteCampaign = async () => {
     if (!deleteTarget) return
+    const deletedId = deleteTarget.id
     setDeletingCampaign(true)
     try {
-      await api.selfRegister.deleteCampaign(deleteTarget.id)
+      await api.selfRegister.deleteCampaign(deletedId)
       showToast('入口已删除（历史记录已保留快照）', 'success')
+      if (recCampaignId === deletedId) {
+        setRecCampaignId('')
+        setRecPage(1)
+      }
       setDeleteTarget(null)
       refreshAll()
     } catch (err: any) {
@@ -856,12 +919,27 @@ export function SelfRegisterPage() {
 
   const handleCreateSharedCode = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!activeCampaignId) return
+    if (!activeCampaignId || savingShared) return
+    const cleanCode = sharedForm.code.trim()
+    if (cleanCode.length < 3) {
+      showToast('通用口令长度至少为 3 位', 'error')
+      return
+    }
+    const maxUsesRaw = sharedForm.max_uses.trim()
+    let maxUses: number | null = null
+    if (maxUsesRaw) {
+      const parsed = Number(maxUsesRaw)
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        showToast('可用总次数上限需为大于 0 的整数', 'error')
+        return
+      }
+      maxUses = parsed
+    }
     setSavingShared(true)
     try {
       await api.selfRegister.createSharedCode(activeCampaignId, {
-        code: sharedForm.code.trim(),
-        max_uses: sharedForm.max_uses.trim() ? Number(sharedForm.max_uses.trim()) : null,
+        code: cleanCode,
+        max_uses: maxUses,
         expires_at: localInputToIso(sharedForm.expires_at),
         batch_note: sharedForm.batch_note.trim(),
       })
@@ -878,14 +956,29 @@ export function SelfRegisterPage() {
 
   const handleBatchGenerate = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!activeCampaignId) return
+    if (!activeCampaignId || generatingBatch) return
+    const count = Number(batchForm.count.trim())
+    const codeLen = Number(batchForm.code_length.trim())
+    const maxUses = Number(batchForm.max_uses.trim())
+    if (!Number.isInteger(count) || count < 1 || count > 500) {
+      showToast('生成数量需为 1–500 的整数', 'error')
+      return
+    }
+    if (!Number.isInteger(codeLen) || codeLen < 6 || codeLen > 24) {
+      showToast('随机部分长度需为 6–24 的整数', 'error')
+      return
+    }
+    if (!Number.isInteger(maxUses) || maxUses < 1) {
+      showToast('单码可用次数需为大于 0 的整数', 'error')
+      return
+    }
     setGeneratingBatch(true)
     try {
       const res = await api.selfRegister.batchGenerateCodes(activeCampaignId, {
-        count: Number(batchForm.count) || 10,
+        count,
         prefix: batchForm.prefix.trim(),
-        code_length: Number(batchForm.code_length) || 10,
-        max_uses: Number(batchForm.max_uses) || 1,
+        code_length: codeLen,
+        max_uses: maxUses,
         expires_at: localInputToIso(batchForm.expires_at),
         batch_note: batchForm.batch_note.trim(),
       })
@@ -994,7 +1087,20 @@ export function SelfRegisterPage() {
       {tab === 'campaigns' && (
         <Card padding={false} className="relative overflow-hidden">
           <InlineProgress active={campaignsFetching} />
-          {campaignsLoading && campaigns.length === 0 ? (
+          {campaignsError && campaigns.length === 0 ? (
+            <div className="p-4">
+              <Notice
+                tone="danger"
+                action={
+                  <Button size="xs" variant="secondary" onClick={() => refetchCampaigns(true)}>
+                    重试
+                  </Button>
+                }
+              >
+                {campaignsError}
+              </Notice>
+            </div>
+          ) : campaignsLoading && campaigns.length === 0 ? (
             <TableSkeleton rows={4} cols={5} />
           ) : campaigns.length === 0 ? (
             <EmptyState
@@ -1139,6 +1245,7 @@ export function SelfRegisterPage() {
                       value={codeType}
                       onChange={(e) => {
                         setCodePage(1)
+                        setSelectedCodeIds([])
                         setCodeType(e.target.value)
                       }}
                       className="text-xs w-auto"
@@ -1151,6 +1258,7 @@ export function SelfRegisterPage() {
                       value={codeStatus}
                       onChange={(e) => {
                         setCodePage(1)
+                        setSelectedCodeIds([])
                         setCodeStatus(e.target.value)
                       }}
                       className="text-xs w-auto"
@@ -1168,6 +1276,7 @@ export function SelfRegisterPage() {
                         value={codeSearchInput}
                         onChange={(e) => {
                           setCodePage(1)
+                          setSelectedCodeIds([])
                           setCodeSearchInput(e.target.value)
                         }}
                         placeholder="搜索注册码或备注…"
@@ -1229,7 +1338,20 @@ export function SelfRegisterPage() {
                 )}
               </div>
 
-              {codesLoading && codeItems.length === 0 ? (
+              {codesError && codeItems.length === 0 ? (
+                <div className="p-4">
+                  <Notice
+                    tone="danger"
+                    action={
+                      <Button size="xs" variant="secondary" onClick={() => refetchCodes(true)}>
+                        重试
+                      </Button>
+                    }
+                  >
+                    {codesError}
+                  </Notice>
+                </div>
+              ) : codesLoading && codeItems.length === 0 ? (
                 <TableSkeleton rows={5} cols={6} />
               ) : codeItems.length === 0 ? (
                 <EmptyState
@@ -1424,7 +1546,20 @@ export function SelfRegisterPage() {
             </div>
           </div>
 
-          {recLoading && !recData?.items?.length ? (
+          {recError && !recData?.items?.length ? (
+            <div className="p-4">
+              <Notice
+                tone="danger"
+                action={
+                  <Button size="xs" variant="secondary" onClick={() => refetchRecords(true)}>
+                    重试
+                  </Button>
+                }
+              >
+                {recError}
+              </Notice>
+            </div>
+          ) : recLoading && !recData?.items?.length ? (
             <TableSkeleton rows={5} cols={6} />
           ) : !recData?.items?.length ? (
             <EmptyState
@@ -1541,19 +1676,21 @@ export function SelfRegisterPage() {
             <Button variant="secondary" onClick={() => setSharedModalOpen(false)} disabled={savingShared}>
               取消
             </Button>
-            <Button variant="primary" loading={savingShared} onClick={handleCreateSharedCode}>
+            <Button variant="primary" loading={savingShared} type="submit" form="shared-code-form">
               创建口令
             </Button>
           </div>
         }
       >
-        <form onSubmit={handleCreateSharedCode} className="space-y-4">
+        <form id="shared-code-form" onSubmit={handleCreateSharedCode}>
+          <fieldset disabled={savingShared} className="space-y-4">
           <Field label="通用口令" required hint="至少 3 位，不区分大小写匹配">
             <Input
               value={sharedForm.code}
               onChange={(e) => setSharedForm({ ...sharedForm, code: e.target.value })}
               placeholder="例如：TEAM2026"
               className="font-mono"
+              minLength={3}
               required
             />
           </Field>
@@ -1580,6 +1717,7 @@ export function SelfRegisterPage() {
               placeholder="例如：内部群口令"
             />
           </Field>
+          </fieldset>
         </form>
       </Modal>
 
@@ -1611,7 +1749,7 @@ export function SelfRegisterPage() {
               <Button variant="secondary" onClick={() => setBatchModalOpen(false)} disabled={generatingBatch}>
                 取消
               </Button>
-              <Button variant="primary" loading={generatingBatch} onClick={handleBatchGenerate}>
+              <Button variant="primary" loading={generatingBatch} type="submit" form="batch-generate-form">
                 立即生成
               </Button>
             </div>
@@ -1629,7 +1767,8 @@ export function SelfRegisterPage() {
             />
           </div>
         ) : (
-          <form onSubmit={handleBatchGenerate} className="space-y-4">
+          <form id="batch-generate-form" onSubmit={handleBatchGenerate}>
+            <fieldset disabled={generatingBatch} className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <Field label="生成数量 (1–500)" required>
                 <Input
@@ -1658,13 +1797,14 @@ export function SelfRegisterPage() {
                   className="font-mono"
                 />
               </Field>
-              <Field label="随机部分长度 (6–24)">
+              <Field label="随机部分长度 (6–24)" required>
                 <Input
                   type="number"
                   min={6}
                   max={24}
                   value={batchForm.code_length}
                   onChange={(e) => setBatchForm({ ...batchForm, code_length: e.target.value })}
+                  required
                 />
               </Field>
             </div>
@@ -1682,6 +1822,7 @@ export function SelfRegisterPage() {
                 placeholder="例如：2026-12 首批发放"
               />
             </Field>
+            </fieldset>
           </form>
         )}
       </Modal>

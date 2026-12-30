@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from app.core.security import generate_strong_password
+from app.core.security import encode_graph_ref, escape_odata_str, generate_strong_password
 from app.db.database import db_session
 from app.services.cache import get_or_load_async, invalidate_org_cache, invalidate_org_user_cache, org_cache
 from app.services.graph_client import GraphAPIError, GraphCredentials, extract_batch_error_message, graph_client
@@ -96,7 +96,7 @@ async def assign_licenses_with_retry(
             return await graph_client.request(
                 creds,
                 "POST",
-                f"/users/{user_ref}/assignLicense",
+                f"/users/{encode_graph_ref(user_ref)}/assignLicense",
                 json_body=body,
             )
         except GraphAPIError as exc:
@@ -327,10 +327,11 @@ async def list_users(
 
         # Mode 1: Filtering by a specific directory role ID
         if role_id:
+            safe_role_id = escape_odata_str(role_id)
             role_assignments = await graph_client.get_all_pages(
                 creds,
                 "/roleManagement/directory/roleAssignments",
-                params={"$filter": f"roleDefinitionId eq '{role_id}'", "$expand": "principal($select=id)"},
+                params={"$filter": f"roleDefinitionId eq '{safe_role_id}'", "$expand": "principal($select=id)"},
             )
             principal_ids_set: Set[str] = set()
             group_ids: Set[str] = set()
@@ -637,15 +638,17 @@ async def list_users(
 
 async def get_user_detail(org_id: str, user_id: str) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
+    enc_user_id = encode_graph_ref(user_id)
+    safe_user_id = escape_odata_str(user_id)
     select_fields = (
         "id,displayName,givenName,surname,userPrincipalName,mail,"
         "accountEnabled,usageLocation,createdDateTime,lastPasswordChangeDateTime,userType,assignedLicenses,licenseAssignmentStates"
     )
-    user_task = graph_client.request(creds, "GET", f"/users/{user_id}", params={"$select": select_fields})
+    user_task = graph_client.request(creds, "GET", f"/users/{enc_user_id}", params={"$select": select_fields})
     roles_task = graph_client.get_all_pages(
         creds,
         "/roleManagement/directory/roleAssignments",
-        params={"$filter": f"principalId eq '{user_id}'", "$expand": "roleDefinition($select=id,displayName)"},
+        params={"$filter": f"principalId eq '{safe_user_id}'", "$expand": "roleDefinition($select=id,displayName)"},
     )
     user, roles_raw, names = await asyncio.gather(
         user_task, roles_task, _get_sku_id_to_product_name(creds), return_exceptions=True
@@ -752,7 +755,8 @@ async def create_user(
     if domain.lower() not in {d["id"].lower() for d in (await get_org_domains(org_id))["domains"] if d["is_verified"]}:
         raise ValueError("域名未通过本组织验证，请重新选择")
     upn = f"{local_part}@{domain}"
-    initial_password = password.strip() if password else generate_strong_password()
+    clean_pw = (password or "").strip()
+    initial_password = clean_pw if clean_pw else generate_strong_password()
     loc = (usage_location or "").strip().upper() or await get_tenant_country_code(creds)
 
     payload: Dict[str, Any] = {
@@ -818,13 +822,14 @@ async def update_user(
     force_change_password: bool = False,
 ) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
+    enc_user_id = encode_graph_ref(user_id)
     patch: Dict[str, Any] = {}
     if display_name is not None:
         patch["displayName"] = display_name.strip()
     if given_name is not None:
-        patch["givenName"] = given_name.strip()
+        patch["givenName"] = given_name.strip() or None
     if surname is not None:
-        patch["surname"] = surname.strip()
+        patch["surname"] = surname.strip() or None
     if usage_location is not None and usage_location.strip():
         patch["usageLocation"] = usage_location.strip().upper()
     if account_enabled is not None:
@@ -837,7 +842,7 @@ async def update_user(
 
     if not patch:
         return {"updated": False}
-    await graph_client.request(creds, "PATCH", f"/users/{user_id}", json_body=patch)
+    await graph_client.request(creds, "PATCH", f"/users/{enc_user_id}", json_body=patch)
     invalidate_org_user_cache(org_id)
     return {"updated": True, "fields": list(patch.keys())}
 
@@ -857,8 +862,9 @@ async def update_user_licenses(
     ensure_usage_location: Optional[str] = None,
 ) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
+    enc_user_id = encode_graph_ref(user_id)
     if target_sku_ids is not None:
-        user = await graph_client.request(creds, "GET", f"/users/{user_id}",
+        user = await graph_client.request(creds, "GET", f"/users/{enc_user_id}",
                                           params={"$select": "assignedLicenses,licenseAssignmentStates"})
         current_lics = user.get("assignedLicenses")
         if not isinstance(current_lics, list):
@@ -881,10 +887,10 @@ async def update_user_licenses(
     # Ensure usageLocation exists when adding licenses
     loc_patched = False
     if to_add:
-        user_info = await graph_client.request(creds, "GET", f"/users/{user_id}", params={"$select": "usageLocation"})
+        user_info = await graph_client.request(creds, "GET", f"/users/{enc_user_id}", params={"$select": "usageLocation"})
         if isinstance(user_info, dict) and not user_info.get("usageLocation"):
             loc = (ensure_usage_location or "").strip().upper() or await get_tenant_country_code(creds)
-            await graph_client.request(creds, "PATCH", f"/users/{user_id}", json_body={"usageLocation": loc})
+            await graph_client.request(creds, "PATCH", f"/users/{enc_user_id}", json_body={"usageLocation": loc})
             loc_patched = True
 
     await assign_licenses_with_retry(
@@ -900,10 +906,11 @@ async def update_user_licenses(
 
 async def update_user_roles(org_id: str, user_id: str, target_role_ids: List[str]) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
+    safe_user_id = escape_odata_str(user_id)
     current = await graph_client.get_all_pages(
         creds,
         "/roleManagement/directory/roleAssignments",
-        params={"$filter": f"principalId eq '{user_id}'"},
+        params={"$filter": f"principalId eq '{safe_user_id}'"},
     )
     current_map: Dict[str, str] = {}
     for a in current:
@@ -917,27 +924,31 @@ async def update_user_roles(org_id: str, user_id: str, target_role_ids: List[str
     to_add = list(target_set - current_set)
     to_remove = list(current_set - target_set)
 
-    for rid in to_remove:
-        await graph_client.request(creds, "DELETE", f"/roleManagement/directory/roleAssignments/{current_map[rid]}")
-    errs = await assign_roles_with_retry(creds, user_id, to_add, attempts=3)
-    if errs:
-        raise GraphAPIError("; ".join(errs), status_code=400)
-    invalidate_org_user_cache(org_id, include_roles=True)
-    return {"added": to_add, "removed": to_remove}
+    try:
+        for rid in to_remove:
+            await graph_client.request(creds, "DELETE", f"/roleManagement/directory/roleAssignments/{encode_graph_ref(current_map[rid])}")
+        errs = await assign_roles_with_retry(creds, user_id, to_add, attempts=3)
+        if errs:
+            raise GraphAPIError("; ".join(errs), status_code=400)
+        return {"added": to_add, "removed": to_remove}
+    finally:
+        invalidate_org_user_cache(org_id, include_roles=True)
 
 
 async def revoke_user_sessions(org_id: str, user_id: str) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
-    resp = await graph_client.request(creds, "POST", f"/users/{user_id}/revokeSignInSessions")
+    resp = await graph_client.request(creds, "POST", f"/users/{encode_graph_ref(user_id)}/revokeSignInSessions")
     return {"revoked": True, "result": resp}
 
 
 async def delete_user(org_id: str, user_id: str, checked=None) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
+    clean_uid = (user_id or "").strip()
+    enc_uid = encode_graph_ref(clean_uid)
     protected, upns = checked or await list_protected_admin_principals(creds)
-    if user_id.lower() in protected | upns:
+    if clean_uid.lower() in protected | upns:
         raise GraphAPIError("该账号拥有目录角色，已阻止删除。请先独立核对角色交接")
-    await graph_client.request(creds, "DELETE", f"/users/{user_id}")
+    await graph_client.request(creds, "DELETE", f"/users/{enc_uid}")
     invalidate_org_user_cache(org_id)
     return {"deleted": True}
 
@@ -974,7 +985,7 @@ async def list_protected_admin_principals(creds: GraphCredentials) -> Tuple[Set[
         # An incomplete role/group scan must never authorize a destructive operation.
         assignments = await graph_client.get_all_pages(
             creds, "/roleManagement/directory/roleAssignments",
-            params={"$expand": "principal($select=id)"}
+            params={"$expand": "principal"}
         )
         groups: Set[str] = set()
         for assignment in assignments:
@@ -983,6 +994,8 @@ async def list_protected_admin_principals(creds: GraphCredentials) -> Tuple[Set[
                 raise GraphAPIError("角色成员信息不完整，已停止删除")
             protected_ids.add(str(pid).lower())
             principal = assignment.get("principal") or {}
+            if principal.get("userPrincipalName"):
+                protected_upns.add(str(principal["userPrincipalName"]).lower())
             kind = principal.get("@odata.type", "")
             if kind.endswith("group"):
                 groups.add(pid)
@@ -991,12 +1004,14 @@ async def list_protected_admin_principals(creds: GraphCredentials) -> Tuple[Set[
         if groups:
             async def _scan_group(gid: str) -> None:
                 members = await graph_client.get_all_pages(
-                    creds, f"/groups/{gid}/transitiveMembers", params={"$select": "id"}
+                    creds, f"/groups/{encode_graph_ref(gid)}/transitiveMembers", params={"$select": "id,userPrincipalName"}
                 )
                 for member in members:
                     if not member.get("id"):
                         raise GraphAPIError("组成员信息不完整，已停止删除")
                     protected_ids.add(member["id"].lower())
+                    if member.get("userPrincipalName"):
+                        protected_upns.add(str(member["userPrincipalName"]).lower())
             await asyncio.gather(*[_scan_group(gid) for gid in groups])
 
     await asyncio.gather(_scan_directory_roles(), _scan_role_assignments())
@@ -1044,7 +1059,7 @@ async def list_deleted_users(org_id: str, force_refresh: bool = False) -> List[D
         raw = await graph_client.get_all_pages(
             creds,
             "/directory/deletedItems/microsoft.graph.user",
-            params={"$select": "id,displayName,userPrincipalName,mail,deletedDateTime"},
+            params={"$select": "id,displayName,userPrincipalName,mail,mailNickname,deletedDateTime"},
         )
         now = datetime.now(timezone.utc)
         items: List[Dict[str, Any]] = []
@@ -1066,6 +1081,7 @@ async def list_deleted_users(org_id: str, force_refresh: bool = False) -> List[D
                     "display_name": u.get("displayName") or "",
                     "user_principal_name": u.get("userPrincipalName") or "",
                     "mail": u.get("mail") or "",
+                    "mail_nickname": u.get("mailNickname") or "",
                     "deleted_at": deleted_str,
                     "days_remaining": days_remaining,
                 }
@@ -1078,14 +1094,14 @@ async def list_deleted_users(org_id: str, force_refresh: bool = False) -> List[D
 
 async def restore_deleted_user(org_id: str, user_id: str) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
-    resp = await graph_client.request(creds, "POST", f"/directory/deletedItems/{user_id}/restore")
+    resp = await graph_client.request(creds, "POST", f"/directory/deletedItems/{encode_graph_ref(user_id)}/restore")
     invalidate_org_user_cache(org_id)
     return {"restored": True, "user": resp}
 
 
 async def permanent_delete_user(org_id: str, user_id: str) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
-    await graph_client.request(creds, "DELETE", f"/directory/deletedItems/{user_id}")
+    await graph_client.request(creds, "DELETE", f"/directory/deletedItems/{encode_graph_ref(user_id)}")
     invalidate_org_user_cache(org_id)
     return {"deleted": True}
 
@@ -1099,14 +1115,15 @@ async def batch_deleted_users_action(
     if not clean_ids:
         return {"total": 0, "success": 0, "fail": 0, "results": []}
 
+    encoded_ids = [encode_graph_ref(uid) for uid in clean_ids]
     creds, _ = get_org_credentials(org_id)
     specs = [
         {
             "id": str(idx),
             "method": "POST" if action == "restore" else "DELETE",
-            "url": f"/directory/deletedItems/{uid}/restore" if action == "restore" else f"/directory/deletedItems/{uid}",
+            "url": f"/directory/deletedItems/{enc_uid}/restore" if action == "restore" else f"/directory/deletedItems/{enc_uid}",
         }
-        for idx, uid in enumerate(clean_ids)
+        for idx, enc_uid in enumerate(encoded_ids)
     ]
     batch_res = await graph_client.batch_request(
         creds, specs, chunk_size=20, max_concurrency=3, retry_404_attempts=2
