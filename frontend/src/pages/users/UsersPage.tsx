@@ -209,7 +209,9 @@ function TenantUsers() {
               account_enabled: true,
               usage_location: created.usage_location || '',
               created_at: new Date().toISOString(),
-              roles: [],
+              roles: created.roles,
+              roles_unknown: created.rolePending,
+              licenses_unknown: created.licensePending,
               licenses: created.sku_ids.map((sid) => ({
                 sku_id: sid,
                 product_name: (meta?.skus || []).find((s) => s.sku_id === sid)?.product_name || sid,
@@ -219,6 +221,8 @@ function TenantUsers() {
           invalidate(`users:${activeOrgId}`)
           invalidate(`meta:${activeOrgId}`)
           invalidate(`summary:${activeOrgId}`)
+          invalidate('overview:', false, true)
+          invalidate('dashboard:', false, true)
         }}
       />}
 
@@ -240,6 +244,8 @@ function TenantUsers() {
           invalidate(`recycle:${activeOrgId}`)
           invalidate(`meta:${activeOrgId}`)
           invalidate(`summary:${activeOrgId}`)
+          invalidate('overview:', false, true)
+          invalidate('dashboard:', false, true)
         }}
         onResetPassword={(u) => setResetTarget(u)}
         refreshNonce={drawerRefreshNonce}

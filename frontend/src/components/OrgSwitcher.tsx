@@ -2,18 +2,27 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Check, ChevronDown, Pin, Search } from 'lucide-react'
 import type { Organization } from '../api/types'
+import { useLeaveGuard } from '../context/LeaveGuard'
 import { useOrg } from '../context/OrgContext'
 import { StatusDot, cn } from '../ui'
 
-export function matchesOrganization(org: Organization, query: string) {
+export function findOrganizations(orgs: Organization[], query: string) {
   const term = query.trim().toLowerCase()
-  return !term || [org.name, org.cloud_env_label, org.notes, org.client_id, org.tenant_id, org.default_domain]
-    .some(value => value?.toLowerCase().includes(term))
+  if (!term) return orgs
+  const groups: Organization[][] = [[], [], []]
+  for (const org of orgs) {
+    const labels = [org.name, org.default_domain, org.notes, org.cloud_env_label].map(v => v?.toLowerCase() || '')
+    if (labels.includes(term)) groups[0].push(org)
+    else if (labels.some(s => s.includes(term))) groups[1].push(org)
+    else if ([org.id, org.tenant_id, org.client_id].some(s => s.toLowerCase().includes(term))) groups[2].push(org)
+  }
+  return groups.flat()
 }
 
 export function OrgSwitcher() {
   const { orgs, activeOrgId, activeOrg, setActiveOrgId, loading, pinned, shortcuts } = useOrg()
   const navigate = useNavigate()
+  const leave = useLeaveGuard()
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
   const [cursor, setCursor] = useState(0)
@@ -24,7 +33,7 @@ export function OrgSwitcher() {
   const filtered = useMemo(() => {
     if (!open) return []
     const preferred = new Set(shortcuts.map(o => o.id))
-    return [...shortcuts, ...orgs.filter(o => !preferred.has(o.id))].filter(o => matchesOrganization(o, q))
+    return findOrganizations([...shortcuts, ...orgs.filter(o => !preferred.has(o.id))], q)
   }, [open, orgs, shortcuts, q])
   const close = () => {
     setOpen(false)
@@ -32,8 +41,9 @@ export function OrgSwitcher() {
   }
   const choose = (org?: Organization) => {
     if (!org) return
-    setActiveOrgId(org.id)
     close()
+    if (activeOrgId !== org.id && window.location.pathname.startsWith('/users')) leave(() => setActiveOrgId(org.id))
+    else setActiveOrgId(org.id)
   }
 
   useEffect(() => {

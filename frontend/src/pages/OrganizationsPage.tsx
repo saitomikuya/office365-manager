@@ -5,7 +5,7 @@ import { api, downloadFile } from '../api/client'
 import type { Organization } from '../api/types'
 import { OrganizationList, Pager } from '../components/OrganizationList'
 import { useOrgTools } from '../components/OrganizationTools'
-import { matchesOrganization } from '../components/OrgSwitcher'
+import { findOrganizations } from '../components/OrgSwitcher'
 import { useToast } from '../components/Toast'
 import { useOrg } from '../context/OrgContext'
 import { invalidate, useQuery } from '../lib/query'
@@ -59,7 +59,7 @@ export function OrganizationsPage() {
   const [target, setTarget] = useState<Organization | null>(null)
   const [deleting, setDeleting] = useState(false)
   const top = useRef<HTMLDivElement>(null)
-  const filtered = orgs.filter(org => matchesOrganization(org, query))
+  const filtered = findOrganizations(orgs, query)
   const current = Math.min(page, Math.ceil(filtered.length / SIZE) || 1)
   const visible = filtered.slice((current - 1) * SIZE, current * SIZE)
   const ids = visible.map(o => o.id)

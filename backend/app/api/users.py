@@ -253,7 +253,7 @@ async def quick_batch_users(
                         results.append({
                             "id": uid,
                             "success": False,
-                            "pending": r_code >= 500,
+                            "pending": r_code >= 500, "completed_step": "disable",
                             "message": "已禁用，会话撤销结果需检查。" + extract_batch_error_message(r_code, r_body),
                         })
                         continue

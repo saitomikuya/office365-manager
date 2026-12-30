@@ -57,6 +57,11 @@ export class ApiError extends Error {
   }
 }
 
+export function uncertainWrite(err: unknown) {
+  return !(err instanceof ApiError) || err.status === 0 || err.status >= 500 ||
+    err.status === 408 || /结果.*(待核实|不确定|未知)|请勿重复|未确认/.test(err.message)
+}
+
 let onUnauthorized: (() => void) | null = null
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
@@ -348,7 +353,7 @@ export const api = {
     return request<PaginatedResponse<UserRow>>(`/api/orgs/${orgId}/users?${qs.toString()}`, { signal })
   },
   createUser: (orgId: string, body: Record<string, any>) =>
-    request<{ id: string; user_principal_name: string; password: string; warnings: string[]; license_status: string; role_status: string; status: string }>(
+    request<{ id: string; user_principal_name: string; password: string; usage_location: string; warnings: string[]; license_status: string; role_status: string; status: string }>(
       `/api/orgs/${orgId}/users`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
@@ -403,7 +408,7 @@ export const api = {
   permanentDeleteUser: (orgId: string, userId: string) =>
     request<{ deleted: boolean }>(`/api/orgs/${orgId}/deleted-users/${userId}`, { method: 'DELETE' }),
   batchDeletedUsers: (orgId: string, user_ids: string[], action: 'restore' | 'permanent_delete') =>
-    request<{ total: number; success: number; fail: number; pending: number; results?: { id: string; success: boolean; message?: string }[] }>(
+    request<{ total: number; success: number; fail: number; pending: number; results?: { id: string; success: boolean; message?: string; pending?: boolean }[] }>(
       `/api/orgs/${orgId}/deleted-users/batch`,
       {
         method: 'POST',

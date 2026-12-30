@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { MoreHorizontal, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react'
-import { api } from '../../api/client'
+import { api, uncertainWrite } from '../../api/client'
 import type { DeletedUser } from '../../api/types'
 import { useToast } from '../../components/Toast'
 import { markRecycleRemoved, reconcileDeletedUsers, useOrgOptimistic } from '../../lib/optimistic'
+import { useMedia } from '../../lib/hooks'
 import { invalidate, useQuery } from '../../lib/query'
 import {
   Badge,
@@ -17,7 +18,7 @@ import {
   Input,
   Menu,
   Notice,
-  SelectionBar,
+  SelectionBar, ResultDialog, type ResultItem,
   TableSkeleton,
 } from '../../ui'
 import { formatDateTime } from '../../utils/format'
@@ -30,6 +31,8 @@ export function DeletedUsers({
   orgName: string
 }) {
   const { showToast } = useToast()
+  const compact = useMedia('(max-width: 940px)')
+  const [results, setResults] = useState<ResultItem[]>([])
   const [search, setSearch] = useState('')
   const [selection, setSelected] = useState<string[]>([])
   const [processing, setProcessing] = useState(false)
@@ -38,24 +41,28 @@ export function DeletedUsers({
   const { data: items = [], error, loading, fetching, refetch } = useQuery<DeletedUser[]>(
     `recycle:${orgId}`,
     (signal, refresh) => api.listDeletedUsers(orgId, signal, refresh),
-    { staleTime: 30_000, keepPrevious: true },
+    { staleTime: 60_000 },
   )
   const optimistic = useOrgOptimistic(orgId)
 
   useEffect(() => {
-    if (!loading) reconcileDeletedUsers(orgId, items)
+    if (!loading && !error) reconcileDeletedUsers(orgId, items)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, loading, orgId])
 
   useEffect(() => {
+    if (fetching || error) {
+      setSelected([])
+      setConfirmTarget(null)
+    }
+  }, [error, fetching])
+
+  useEffect(() => {
     if (!optimistic.isSyncing) return
-    const delays = [6_000, 16_000, 32_000]
-    const timers = delays.map((ms) =>
-      window.setTimeout(() => {
-        if (!document.hidden) void refetch(true)
-      }, ms),
-    )
-    return () => timers.forEach((t) => window.clearTimeout(t))
+    const timer = window.setTimeout(() => {
+      if (!document.hidden && !document.querySelector('dialog[open]')) void refetch(true)
+    }, 12_000)
+    return () => window.clearTimeout(timer)
   }, [optimistic.isSyncing, refetch])
 
   const filtered = useMemo(() => {
@@ -71,7 +78,7 @@ export function DeletedUsers({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, search, optimistic.version])
 
-  const selected = filtered.filter(item => selection.includes(item.id)).map(item => item.id)
+  const selected = error || fetching ? [] : filtered.filter(item => selection.includes(item.id)).map(item => item.id)
   const allChecked = filtered.length > 0 && filtered.every((i) => selected.includes(i.id))
   const someChecked = selected.length > 0 && !allChecked
 
@@ -84,75 +91,51 @@ export function DeletedUsers({
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
 
-  const handleRestore = async (ids: string[]) => {
-    if (!ids.length) return
+  const perform = async (ids: string[], action: 'restore' | 'permanent_delete') => {
+    if (!ids.length || processing || fetching || error) return
+    const labels = new Map(filtered.map(u => [u.id, u.user_principal_name]))
+    if (!ids.every(id => labels.has(id))) {
+      setConfirmTarget(null)
+      showToast('名单已变化，请刷新后重新选择。', 'warning')
+      return
+    }
     setProcessing(true)
+    const restore = action === 'restore'
     try {
-      let optimisticApplied = false
+      let completed: string[]
       if (ids.length === 1) {
-        await api.restoreDeletedUser(orgId, ids[0])
-        markRecycleRemoved(orgId, ids, 'restore', filtered.length)
-        optimisticApplied = true
-        showToast('已恢复用户（微软目录同步中，列表已即时更新）', 'success')
+        if (restore) await api.restoreDeletedUser(orgId, ids[0])
+        else await api.permanentDeleteUser(orgId, ids[0])
+        completed = ids
       } else {
-        const res = await api.batchDeletedUsers(orgId, ids, 'restore')
-        const okIds = (res.results || []).filter((r: any) => r.success).map((r: any) => String(r.id))
-        if (okIds.length) {
-          markRecycleRemoved(orgId, okIds, 'restore', filtered.length)
-          optimisticApplied = true
-        }
-        showToast(
-          `恢复完成：成功 ${res.success}，失败 ${res.fail}${okIds.length ? '（目录同步中）' : ''}`,
-          res.fail > 0 ? 'warning' : 'success',
-        )
+        const res = await api.batchDeletedUsers(orgId, ids, action)
+        const rows = (res.results || []).map(r => ({
+          id: r.id, label: labels.get(r.id) || r.id, ok: r.success, pending: r.pending, message: r.message,
+        }))
+        completed = rows.filter(r => r.ok).map(r => r.id)
+        if (completed.length < ids.length) setResults(rows)
       }
-      setSelected([])
-      if (optimisticApplied) {
-        invalidate(`users:${orgId}`, false, true)
-        invalidate(`summary:${orgId}`, false, true)
-        invalidate(`recycle:${orgId}`, false, true)
+      if (completed.length === ids.length) showToast((restore ? '已恢复 ' : '已永久清除 ') + ids.length + ' 人', 'success')
+      if (completed.length) {
+        markRecycleRemoved(orgId, completed, restore ? 'restore' : 'purge', items.length)
+        if (restore) invalidate('users:' + orgId, false, true)
+        invalidate('summary:' + orgId, false, true)
+        invalidate('recycle:' + orgId, false, true)
+        invalidate('overview:', false, true)
+        invalidate('dashboard:', false, true)
       }
     } catch (err: any) {
-      showToast(err.message || '恢复失败', 'error')
+      if (uncertainWrite(err)) setResults(ids.map(id => ({ id, label: labels.get(id) || id, ok: false, pending: true, message: err.message })))
+      else showToast(err.message || '操作失败', 'error')
     } finally {
       setProcessing(false)
+      setConfirmTarget(null)
+      setSelected([])
     }
   }
 
-  const handlePurge = async () => {
-    if (!confirmTarget) return
-    setProcessing(true)
-    try {
-      let optimisticApplied = false
-      if (confirmTarget.mode === 'single') {
-        await api.permanentDeleteUser(orgId, confirmTarget.ids[0])
-        markRecycleRemoved(orgId, confirmTarget.ids, 'purge', filtered.length)
-        optimisticApplied = true
-        showToast('已永久清除（回收站索引同步中，列表已即时更新）', 'success')
-      } else {
-        const res = await api.batchDeletedUsers(orgId, confirmTarget.ids, 'permanent_delete')
-        const okIds = (res.results || []).filter((r: any) => r.success).map((r: any) => String(r.id))
-        if (okIds.length) {
-          markRecycleRemoved(orgId, okIds, 'purge', filtered.length)
-          optimisticApplied = true
-        }
-        showToast(
-          `清除完成：成功 ${res.success}，失败 ${res.fail}${okIds.length ? '（回收站索引同步中）' : ''}`,
-          res.fail > 0 ? 'warning' : 'success',
-        )
-      }
-      setConfirmTarget(null)
-      setSelected([])
-      if (optimisticApplied) {
-        invalidate(`summary:${orgId}`, false, true)
-        invalidate(`recycle:${orgId}`, false, true)
-      }
-    } catch (err: any) {
-      showToast(err.message || '彻底清除失败', 'error')
-    } finally {
-      setProcessing(false)
-    }
-  }
+  const handleRestore = (ids: string[]) => perform(ids, 'restore')
+  const handlePurge = () => confirmTarget && perform(confirmTarget.ids, 'permanent_delete')
 
   return (
     <div className={selected.length > 0 ? 'pb-24' : ''}>
@@ -178,10 +161,12 @@ export function DeletedUsers({
           <div className="relative flex-1 min-w-0 max-w-xs">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <Input
+              aria-label="筛选已删除用户"
               data-search-input="true"
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value)
+                setConfirmTarget(null)
                 setSelected([])
               }}
               placeholder="筛选已删除用户…"
@@ -213,7 +198,7 @@ export function DeletedUsers({
               {error}
             </Notice>
           </div>
-        ) : loading && items.length === 0 ? (
+        ) : loading || fetching ? (
           <TableSkeleton rows={5} cols={5} />
         ) : filtered.length === 0 ? (
           <EmptyState
@@ -229,8 +214,10 @@ export function DeletedUsers({
           />
         ) : (
           <>
-            {/* Mobile compact 2-line rows */}
-            <div className="sm:hidden divide-y divide-slate-100">
+            {compact ? <div className="divide-y divide-slate-100">
+              <div className="flex px-3 py-2">
+                <Checkbox checked={allChecked} indeterminate={someChecked} onChange={toggleAll} label={`全选（${filtered.length} 人）`} />
+              </div>
               {filtered.map((u) => (
                 <div
                   key={u.id}
@@ -282,10 +269,7 @@ export function DeletedUsers({
                   </div>
                 </div>
               ))}
-            </div>
-
-            {/* PC Table */}
-            <div className="hidden sm:block tbl-wrap">
+            </div> : <div className="tbl-wrap">
               <table className="tbl">
                 <thead>
                   <tr>
@@ -362,7 +346,7 @@ export function DeletedUsers({
                   ))}
                 </tbody>
               </table>
-            </div>
+            </div>}
           </>
         )}
       </Card>
@@ -392,7 +376,9 @@ export function DeletedUsers({
         />
       </SelectionBar>
 
+      <ResultDialog open={!!results.length} title="回收站处理结果" items={results} onClose={() => setResults([])} />
       <ConfirmDialog
+        disabled={fetching || !!error}
         open={Boolean(confirmTarget)}
         title="彻底清除用户"
         danger

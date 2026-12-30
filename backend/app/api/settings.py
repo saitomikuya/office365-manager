@@ -146,6 +146,10 @@ def _validate_setting(key: str, raw_val: str) -> str:
         if v < 0:
             raise HTTPException(status_code=400, detail="到期提醒天数不能为负数")
         return str(v)
+    if key == "password_change_policy":
+        if clean_val not in ("preserve", "always", "never"):
+            raise HTTPException(400, "请选择首次登录密码策略")
+        return clean_val
     if key == "default_concurrency":
         try:
             v = int(clean_val)
@@ -177,6 +181,7 @@ def put_settings(
         "license_low_percent",
         "license_expiry_warning_days",
         "default_concurrency",
+        "password_change_policy",
         "timezone",
     }
     validated: Dict[str, str] = {}

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Copy, Eye, EyeOff } from 'lucide-react'
-import { api } from '../../api/client'
+import { useUnsaved } from '../../context/LeaveGuard'
+import { usePasswordPolicy } from '../../lib/passwordPolicy'
+import { api, uncertainWrite } from '../../api/client'
 import type { DomainInfo, RoleSummary, SkuInfo } from '../../api/types'
 import { CollapsibleSection } from '../../components/CollapsibleSection'
 import { PasswordGeneratorInput } from '../../components/PasswordGeneratorInput'
@@ -49,6 +51,9 @@ export function CreateUserModal({
     display_name: string
     usage_location?: string
     sku_ids: string[]
+    licensePending: boolean
+    rolePending: boolean
+    roles: RoleSummary[]
   }) => void
 }) {
   const { showToast } = useToast()
@@ -56,7 +61,9 @@ export function CreateUserModal({
   const [localTouched, setLocalTouched] = useState(false)
   const [skuSearch, setSkuSearch] = useState('')
   const [roleSearch, setRoleSearch] = useState('')
-  const [result, setResult] = useState<{ upn: string; password: string; warnings: string[] } | null>(null)
+  const [result, setResult] = useState<(Awaited<ReturnType<typeof api.createUser>> & { upn: string }) | null>(null)
+  const [pending, setPending] = useState(false)
+  const policy = usePasswordPolicy(open)
   const [reveal, setReveal] = useState(false)
   const [formError, setFormError] = useState('')
 
@@ -67,7 +74,6 @@ export function CreateUserModal({
     local_part: '',
     domain: defaultDomain,
     password: generateRandomPassword(14),
-    force_change_password: true,
     usage_location: '',
     sku_ids: [] as string[],
     role_definition_ids: [] as string[],
@@ -75,10 +81,8 @@ export function CreateUserModal({
 
   const [form, setForm] = useState(makeInitial)
 
-  useEffect(() => {
-    if (open) ensureAllRoles()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
+  const [baseline, setBaseline] = useState(form)
+  const close = useUnsaved(open && !result && !pending && (JSON.stringify(form) !== JSON.stringify(baseline) || policy.overridden), onClose)
 
   useEffect(() => {
     if (!result || !reveal) return
@@ -101,35 +105,70 @@ export function CreateUserModal({
     setReveal(false)
     setLocalTouched(false)
     setFormError('')
-    setForm((prev) => ({
-      ...makeInitial(),
-      domain: prev.domain,
-      usage_location: prev.usage_location,
-      sku_ids: prev.sku_ids.filter((id) => {
-        const s = skus.find((x) => x.sku_id === id)
-        return Boolean(s && s.available > 0)
-      }),
-      force_change_password: prev.force_change_password,
-    }))
+    const next = {
+      ...makeInitial(), domain: form.domain, usage_location: form.usage_location,
+      sku_ids: form.sku_ids.filter(id => skus.some(s => s.sku_id === id && s.available > 0)),
+    }
+    setForm(next)
+    setBaseline(next)
+    policy.setChoice(undefined)
+    setRoleSearch('')
+    setSkuSearch('')
+  }
+
+  const publish = (res: Awaited<ReturnType<typeof api.createUser>>) => {
+    onCreated({
+      id: res.id,
+      user_principal_name: res.user_principal_name,
+      display_name: form.display_name.trim(),
+      usage_location: res.usage_location,
+      sku_ids: res.license_status === 'success' ? [...form.sku_ids] : [],
+      licensePending: res.license_status === 'pending',
+      rolePending: ['pending', 'failed'].includes(res.role_status),
+      roles: res.role_status === 'success' ? allRoles.filter(role => form.role_definition_ids.includes(role.id)) : [],
+    })
+    setResult({ ...res, upn: res.user_principal_name })
+  }
+  const retryLicense = async () => {
+    if (!result || result.license_status !== 'failed' || creating) return
+    setCreating(true)
+    setFormError('')
+    let writing = false
+    try {
+      const current = await api.getUserDetail(orgId, result.id)
+      if (current.licenses_unknown || current.user_principal_name.toLowerCase() !== result.upn.toLowerCase()) {
+        setFormError('账号或许可未能核实，请在用户详情确认。')
+        return
+      }
+      const before = current.licenses.map(l => l.sku_id)
+      const after = Array.from(new Set([...before, ...form.sku_ids]))
+      if (before.length !== after.length) {
+        writing = true
+        await api.updateUserLicenses(orgId, result.id, after, before)
+      }
+      publish({ ...result, license_status: 'success', warnings: result.warnings.filter(w => !w.startsWith('许可')) })
+      showToast('许可已分配', 'success')
+    } catch (err: any) {
+      if (writing && uncertainWrite(err)) {
+        setResult({ ...result, license_status: 'pending', warnings: result.warnings.filter(w => !w.startsWith('许可')) })
+      }
+      setFormError(err.message || '未能补配许可')
+    } finally { setCreating(false) }
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (creating || !domains.some(d => d.id === form.domain)) return
+    if (creating || result || pending || policy.loading || !domains.some(d => d.id === form.domain)) return
     setFormError('')
     setCreating(true)
     try {
-      const res = await api.createUser(orgId, form)
-      showToast('已创建用户（微软目录同步中，列表已即时显示）', 'success')
-      onCreated({
-        id: res.id,
-        user_principal_name: res.user_principal_name,
-        display_name: form.display_name.trim(),
-        usage_location: form.usage_location.trim().toUpperCase(),
-        sku_ids: [...form.sku_ids],
-      })
-      setResult({ upn: res.user_principal_name, password: res.password, warnings: res.warnings || [] })
+      const res = await api.createUser(orgId, { ...form, force_change_password: policy.required })
+      publish(res)
     } catch (err: any) {
+      if (uncertainWrite(err)) {
+        setPending(true)
+        onCreated()
+      }
       setFormError(err.message || '创建失败')
     } finally {
       setCreating(false)
@@ -139,37 +178,45 @@ export function CreateUserModal({
   return (
     <Modal
       open={open}
-      title={result ? '用户已创建' : '新建用户'}
+      title={pending ? '账号待核实' : result ? '账号已创建' : '新建用户'}
       subtitle={orgName}
       busy={creating}
       closeOnBackdrop={false}
-      onClose={onClose}
+      onClose={close}
       size="lg"
       footer={
-        result ? (
+        pending ? <Button variant="primary" disabled={creating} onClick={onClose}>返回名单核实</Button> : result ? (
           <>
-            <Button variant="secondary" onClick={resetForAnother}>
+            <Button variant="secondary" disabled={creating} onClick={resetForAnother}>
               再建一个
             </Button>
-            <Button variant="primary" onClick={onClose}>
+            <Button variant="primary" disabled={creating} onClick={onClose}>
               完成
             </Button>
           </>
         ) : (
           <div className="flex items-center gap-2">
-              <Button variant="secondary" onClick={onClose} disabled={creating}>
+              <Button variant="secondary" onClick={close} disabled={creating}>
                 取消
               </Button>
-              <Button variant="primary" loading={creating} disabled={!domains.some(d => d.id === form.domain)} type="submit" form="create-user-form">
+              <Button variant="primary" loading={creating} disabled={policy.loading || !domains.some(d => d.id === form.domain)} type="submit" form="create-user-form">
                 创建用户
               </Button>
           </div>
         )
       }
     >
-      {result ? (
+      {pending ? <Notice tone="warning"><div className="break-all">{form.local_part}@{form.domain}</div>
+        {formError} 请先查询此账号，勿重复创建。未取得密码时可单独重置。</Notice> : result ? (
         <div className="space-y-3">
-          <Notice tone="success">用户创建成功，请复制并保存初始账密。</Notice>
+          <div className="flex flex-wrap gap-2">
+            <Badge tone="success">账号已创建</Badge>
+            {result.license_status !== 'skipped' && <Badge tone={result.license_status === 'success' ? 'success' : 'warning'}>
+              {result.license_status === 'success' ? '许可已分配' : result.license_status === 'pending' ? '许可待核实' : '许可未分配'}</Badge>}
+            {result.role_status !== 'skipped' && <Badge tone={result.role_status === 'success' ? 'success' : 'warning'}>
+              {result.role_status === 'success' ? '角色已分配' : result.role_status === 'pending' ? '角色待核实' : '角色未全部分配'}</Badge>}
+          </div>
+          <p className="text-xs text-slate-500">请保存初始密码，关闭后不再显示。</p>
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2 text-xs font-mono">
             <div className="text-slate-800 break-all">{result.upn}</div>
             <div className="flex items-center justify-between gap-2">
@@ -195,6 +242,8 @@ export function CreateUserModal({
           >
             复制账密
           </Button>
+          {result.license_status === 'failed' && <Button size="sm" className="ml-2" loading={creating} onClick={retryLicense}>仅重试许可</Button>}
+          {formError && <Notice tone="warning">{formError}</Notice>}
           {result.warnings.length > 0 && (
             <Notice tone="warning">
               <ul className="list-disc pl-4 space-y-0.5 text-xs">
@@ -373,11 +422,12 @@ export function CreateUserModal({
             })()}
           </div>
 
+          {policy.error && <Notice tone="warning">默认策略未读取，请核对下方选项。</Notice>}
+          <Checkbox checked={policy.required} onChange={e => policy.setChoice(e.target.checked)} label="首次登录须修改密码" />
           <CollapsibleSection
             title="更多选项与角色"
             onExpand={ensureAllRoles}
             summary={[
-              form.force_change_password ? '首次登录改密' : '不强制改密',
               form.usage_location ? `地区 ${form.usage_location}` : '自动地区',
               form.role_definition_ids.length ? `${form.role_definition_ids.length} 个角色` : '',
             ]
@@ -401,11 +451,6 @@ export function CreateUserModal({
                 />
               </Field>
             </div>
-            <Checkbox
-              checked={form.force_change_password}
-              onChange={(e) => setForm({ ...form, force_change_password: e.target.checked })}
-              label="首次登录须修改密码"
-            />
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-3">
                 <span className="text-xs font-medium text-slate-700 shrink-0 whitespace-nowrap">

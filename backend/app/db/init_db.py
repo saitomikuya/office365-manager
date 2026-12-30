@@ -13,6 +13,7 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "license_low_percent": "10",
     "license_expiry_warning_days": "30",
     "default_concurrency": "8",
+    "password_change_policy": "preserve",
     "timezone": settings.timezone,
 }
 

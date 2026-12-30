@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react'
 import { Copy, Eye, EyeOff } from 'lucide-react'
-import { api } from '../../api/client'
+import { useOrg } from '../../context/OrgContext'
+import { usePasswordPolicy } from '../../lib/passwordPolicy'
+import { api, uncertainWrite } from '../../api/client'
 import { PasswordGeneratorInput } from '../../components/PasswordGeneratorInput'
 import { useToast } from '../../components/Toast'
 import { Button, Checkbox, Modal, Notice } from '../../ui'
@@ -21,7 +23,9 @@ export function ResetPasswordDialog({
 }) {
   const { showToast } = useToast()
   const [password, setPassword] = useState('')
-  const [forceChange, setForceChange] = useState(true)
+  const { activeOrg } = useOrg()
+  const { required: forceChange, setChoice: setForceChange, loading, error: policyError } = usePasswordPolicy(open)
+  const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [result, setResult] = useState<{ upn: string; password: string } | null>(null)
@@ -30,7 +34,8 @@ export function ResetPasswordDialog({
   useEffect(() => {
     if (open) {
       setPassword(generateRandomPassword(14))
-      setForceChange(true)
+      setForceChange(undefined)
+      setPending(false)
       setError('')
       setResult(null)
       setReveal(false)
@@ -45,7 +50,7 @@ export function ResetPasswordDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!user || saving) return
+    if (!user || saving || pending || loading) return
     const cleanPassword = password.trim()
     if (!cleanPassword) {
       setError('请输入新密码')
@@ -63,6 +68,7 @@ export function ResetPasswordDialog({
       showToast('密码已重置', 'success')
       onDone?.()
     } catch (err: any) {
+      if (uncertainWrite(err)) setPending(true)
       setError(err.message || '重置失败')
     } finally {
       setSaving(false)
@@ -73,13 +79,13 @@ export function ResetPasswordDialog({
     <Modal
       open={open && Boolean(user)}
       title="重置密码"
-      subtitle={user ? `${user.display_name} · ${user.user_principal_name}` : undefined}
+      subtitle={user ? `${activeOrg?.name} · ${user.display_name} · ${user.user_principal_name}` : undefined}
       busy={saving}
       closeOnBackdrop={false}
       onClose={onClose}
       size="sm"
       footer={
-        result ? (
+        result || pending ? (
           <Button variant="primary" onClick={onClose}>
             完成
           </Button>
@@ -88,7 +94,7 @@ export function ResetPasswordDialog({
             <Button variant="secondary" onClick={onClose} disabled={saving}>
               取消
             </Button>
-            <Button variant="primary" loading={saving} type="submit" form="reset-pw-form">
+            <Button variant="primary" loading={saving} disabled={loading} type="submit" form="reset-pw-form">
               确认重置
             </Button>
           </>
@@ -126,7 +132,9 @@ export function ResetPasswordDialog({
         </div>
       ) : (
         <form id="reset-pw-form" onSubmit={handleSubmit}>
-          <fieldset disabled={saving} className="space-y-4">
+          {pending && <Notice tone="warning">密码重置结果待核实。请勿重复提交或在确认前发放密码。</Notice>}
+          {policyError && <Notice tone="warning">默认策略未读取，请核对下方选项。</Notice>}
+          <fieldset disabled={saving || pending} className="space-y-4">
             <div className="space-y-1">
               <PasswordGeneratorInput
                 label="新密码"
