@@ -5,6 +5,8 @@ import {
   BarChart3,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Download,
   Edit3,
   Eye,
@@ -35,7 +37,6 @@ import {
   ConfirmDialog,
   CopyButton,
   DetailSkeleton,
-  Drawer,
   EmptyState,
   Field,
   IconButton,
@@ -146,6 +147,7 @@ export function OrganizationsPage() {
   const [permModalOpen, setPermModalOpen] = useState(false)
   const [permModalResults, setPermModalResults] = useState<OrgPermissionCheckResult[]>([])
   const [permModalTitle, setPermModalTitle] = useState('连接与权限检测结果')
+  const [expandedPermIds, setExpandedPermIds] = useState<Record<string, boolean>>({})
   const [query, setQuery] = useState('')
 
   // Add / Edit Modal
@@ -366,6 +368,7 @@ export function OrganizationsPage() {
       setPermMap((prev) => ({ ...prev, [org.id]: res }))
       setPermModalTitle(`${org.name} · 连接与权限检测`)
       setPermModalResults([res])
+      setExpandedPermIds({})
       setPermModalOpen(true)
       const nextStatus = res.ok ? 'ok' : 'error'
       if (org.api_status !== nextStatus) {
@@ -398,6 +401,7 @@ export function OrganizationsPage() {
       setPermMap((prev) => ({ ...prev, ...nextMap }))
       setPermModalTitle(`全部组织 · 连接与权限检测（完整 ${res.full}/${res.total}）`)
       setPermModalResults(res.results)
+      setExpandedPermIds({})
       setPermModalOpen(true)
       showToast(
         `检测完成：完整 ${res.full}，缺权 ${res.partial}，异常 ${res.error}`,
@@ -489,12 +493,25 @@ export function OrganizationsPage() {
           <>
             <Menu
               size="sm"
-              label="导入 / 导出"
+              label={testingAll ? '检测中…' : '更多操作'}
+              icon={testingAll ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : undefined}
+              disabled={testingAll}
               items={[
+                ...(orgs.length > 0
+                  ? [
+                      {
+                        label: '检测连接与权限',
+                        hint: '一键校验连通性、活跃订阅与授权',
+                        icon: <ShieldCheck className="w-4 h-4" />,
+                        onClick: handleTestAll,
+                      },
+                    ]
+                  : []),
                 {
                   label: '导入 CSV / config.json',
                   hint: '兼容旧版配置与 4/6 列 CSV',
                   icon: <Upload className="w-4 h-4" />,
+                  divider: orgs.length > 0,
                   onClick: () => {
                     setImportResult(null)
                     setImportOpen(true)
@@ -531,17 +548,6 @@ export function OrganizationsPage() {
                 },
               ]}
             />
-            {orgs.length > 0 && (
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={testingAll}
-                icon={<ShieldCheck className="w-3.5 h-3.5" />}
-                onClick={handleTestAll}
-              >
-                检测连接与权限
-              </Button>
-            )}
             <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={openAdd}>
               新增组织
             </Button>
@@ -1092,8 +1098,8 @@ export function OrganizationsPage() {
         </div>
       </Modal>
 
-      {/* Summary Drawer */}
-      <Drawer
+      {/* Summary Modal */}
+      <Modal
         open={summaryOpen}
         title={summaryOrg ? summaryOrg.name : '租户概况'}
         subtitle={
@@ -1103,51 +1109,36 @@ export function OrganizationsPage() {
           ++summarySeq.current
           setSummaryOpen(false)
         }}
-        size="xl"
-        headerExtra={
-          summaryOrg && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500">
-              <span className="inline-flex items-center gap-1 min-w-0">
-                <span className="shrink-0">Tenant ID:</span>
-                <code className="font-mono text-slate-700 truncate max-w-[200px] sm:max-w-none">
-                  {summaryOrg.tenant_id}
-                </code>
-                <CopyButton value={summaryOrg.tenant_id} label="复制 Tenant ID" />
-              </span>
-              <span className="inline-flex items-center gap-1 min-w-0">
-                <span className="shrink-0">Client ID:</span>
-                <code className="font-mono text-slate-700 truncate max-w-[200px] sm:max-w-none">
-                  {summaryOrg.client_id}
-                </code>
-                <CopyButton value={summaryOrg.client_id} label="复制 Client ID" />
-              </span>
-            </div>
-          )
-        }
+        size="lg"
         footer={
           summaryOrg && (
-            <>
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={testingId === summaryOrg.id}
-                icon={<ShieldCheck className="w-3.5 h-3.5" />}
-                onClick={() => handleCheckPermissions(summaryOrg)}
-              >
-                检测权限
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={summaryLoading}
-                icon={<RefreshCw className="w-3.5 h-3.5" />}
-                onClick={() => openSummary(summaryOrg, true)}
-              >
-                刷新
-              </Button>
+            <div className="w-full flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="min-w-[88px]"
+                  loading={testingId === summaryOrg.id}
+                  icon={<ShieldCheck className="w-3.5 h-3.5" />}
+                  onClick={() => handleCheckPermissions(summaryOrg)}
+                >
+                  检测权限
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="min-w-[88px]"
+                  loading={summaryLoading}
+                  icon={<RefreshCw className="w-3.5 h-3.5" />}
+                  onClick={() => openSummary(summaryOrg, true)}
+                >
+                  刷新
+                </Button>
+              </div>
               <Button
                 size="sm"
                 variant="primary"
+                className="min-w-[96px]"
                 icon={<Users className="w-3.5 h-3.5" />}
                 onClick={() => {
                   setActiveOrgId(summaryOrg.id)
@@ -1157,90 +1148,106 @@ export function OrganizationsPage() {
               >
                 管理用户
               </Button>
-            </>
+            </div>
           )
         }
       >
-        {summaryLoading && !summaryData ? (
-          <DetailSkeleton />
-        ) : summaryData ? (
-          <div className="space-y-5">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200">
-                <div className="text-xs text-slate-500">总用户数</div>
-                <div className="text-2xl font-semibold text-slate-900 mt-1 tabular-nums">
-                  {summaryData.total_users ?? '—'}
-                </div>
-              </div>
-              <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200">
-                <div className="text-xs text-slate-500">全局管理员</div>
-                <div className="text-2xl font-semibold text-rose-600 mt-1 tabular-nums">
-                  {summaryData.global_admin_count ?? '—'}
-                </div>
-              </div>
-              <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200">
-                <div className="text-xs text-slate-500">特权管理员</div>
-                <div className="text-2xl font-semibold text-amber-600 mt-1 tabular-nums">
-                  {summaryData.privileged_admin_count ?? '—'}
-                </div>
-              </div>
-              <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200">
-                <div className="text-xs text-slate-500">地区 / 预警</div>
-                <div className="text-2xl font-semibold text-slate-900 mt-1 flex items-center gap-2">
-                  <span>{summaryData.country_code}</span>
-                  {(() => {
-                    const { seriousCount, renewalCount } = classifyLicenseAlerts(summaryData.licenses)
-                    if (seriousCount > 0) {
-                      return (
-                        <Badge tone="warning">
-                          <AlertTriangle className="w-3 h-3" />
-                          {seriousCount}
-                        </Badge>
-                      )
-                    }
-                    if (renewalCount > 0) {
-                      return (
-                        <span className="text-xs font-normal text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full">
-                          近期续期
-                        </span>
-                      )
-                    }
-                    return null
-                  })()}
-                </div>
-              </div>
+        <div className="space-y-3.5">
+          {summaryOrg && (
+            <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-xs text-slate-500">
+              <span className="inline-flex items-center gap-1 min-w-0">
+                <span className="shrink-0">Tenant ID:</span>
+                <code className="font-mono text-slate-700 truncate">{summaryOrg.tenant_id}</code>
+                <CopyButton value={summaryOrg.tenant_id} label="复制 Tenant ID" />
+              </span>
+              <span className="inline-flex items-center gap-1 min-w-0">
+                <span className="shrink-0">Client ID:</span>
+                <code className="font-mono text-slate-700 truncate">{summaryOrg.client_id}</code>
+                <CopyButton value={summaryOrg.client_id} label="复制 Client ID" />
+              </span>
             </div>
+          )}
 
-            <div className="space-y-2">
-              <h4 className="text-xs font-semibold text-slate-600">已验证域名</h4>
-              <div className="flex flex-wrap gap-1.5">
-                {summaryData.verified_domains.map((d) => (
-                  <Badge key={d.id} tone={d.is_default ? 'primary' : 'neutral'}>
-                    {d.id}
-                    {d.is_default ? ' (默认)' : ''}
-                  </Badge>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2.5">
-              <h4 className="text-xs font-semibold text-slate-600">订阅许可证</h4>
-              {summaryData.licenses.length === 0 ? (
-                <div className="border border-slate-200 rounded-xl py-8 text-center text-xs text-slate-400">
-                  无订阅信息
+          {summaryLoading && !summaryData ? (
+            <DetailSkeleton />
+          ) : summaryData ? (
+            <div className="space-y-3.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-200">
+                  <div className="text-xs text-slate-500">总用户数</div>
+                  <div className="text-xl font-semibold text-slate-900 mt-0.5 tabular-nums">
+                    {summaryData.total_users ?? '—'}
+                  </div>
                 </div>
-              ) : (
-                (() => {
-                  const hasSerious = (l: TenantSummary['licenses'][number]) =>
-                    l.alerts.some((a) => !isUpcomingRenewalAlert(a))
-                  const coreLics = summaryData.licenses.filter((l) => !isFreeOrViralSku(l) || hasSerious(l))
-                  const freeLics = summaryData.licenses.filter((l) => isFreeOrViralSku(l) && !hasSerious(l))
-                  const renderLicRow = (lic: TenantSummary['licenses'][number]) => {
-                    const seriousAlerts = lic.alerts.filter((a) => !isUpcomingRenewalAlert(a))
-                    const hasUpcomingRenewal = lic.alerts.some(isUpcomingRenewalAlert)
-                    const hasHighlight = seriousAlerts.length > 0 || lic.suspended > 0 || lic.warning > 0
-                    return (
-                      <div key={lic.sku_id} className={`p-3.5 space-y-2 ${hasHighlight ? 'bg-amber-50/35' : ''}`}>
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-200">
+                  <div className="text-xs text-slate-500">全局管理员</div>
+                  <div className="text-xl font-semibold text-rose-600 mt-0.5 tabular-nums">
+                    {summaryData.global_admin_count ?? '—'}
+                  </div>
+                </div>
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-200">
+                  <div className="text-xs text-slate-500">特权管理员</div>
+                  <div className="text-xl font-semibold text-amber-600 mt-0.5 tabular-nums">
+                    {summaryData.privileged_admin_count ?? '—'}
+                  </div>
+                </div>
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-200">
+                  <div className="text-xs text-slate-500">地区 / 预警</div>
+                  <div className="text-xl font-semibold text-slate-900 mt-0.5 flex items-center gap-2">
+                    <span>{summaryData.country_code}</span>
+                    {(() => {
+                      const { seriousCount, renewalCount } = classifyLicenseAlerts(summaryData.licenses)
+                      if (seriousCount > 0) {
+                        return (
+                          <Badge tone="warning">
+                            <AlertTriangle className="w-3 h-3" />
+                            {seriousCount}
+                          </Badge>
+                        )
+                      }
+                      if (renewalCount > 0) {
+                        return (
+                          <span className="text-[11.5px] font-normal text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full whitespace-nowrap">
+                            近期续期
+                          </span>
+                        )
+                      }
+                      return null
+                    })()}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-semibold text-slate-600">已验证域名</h4>
+                <div className="flex flex-wrap gap-1.5">
+                  {summaryData.verified_domains.map((d) => (
+                    <Badge key={d.id} tone={d.is_default ? 'primary' : 'neutral'}>
+                      {d.id}
+                      {d.is_default ? ' (默认)' : ''}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-semibold text-slate-600">订阅许可证</h4>
+                {summaryData.licenses.length === 0 ? (
+                  <div className="border border-slate-200 rounded-xl py-6 text-center text-xs text-slate-400">
+                    无订阅信息
+                  </div>
+                ) : (
+                  (() => {
+                    const hasSerious = (l: TenantSummary['licenses'][number]) =>
+                      l.alerts.some((a) => !isUpcomingRenewalAlert(a))
+                    const coreLics = summaryData.licenses.filter((l) => !isFreeOrViralSku(l) || hasSerious(l))
+                    const freeLics = summaryData.licenses.filter((l) => isFreeOrViralSku(l) && !hasSerious(l))
+                    const renderLicRow = (lic: TenantSummary['licenses'][number]) => {
+                      const seriousAlerts = lic.alerts.filter((a) => !isUpcomingRenewalAlert(a))
+                      const hasUpcomingRenewal = lic.alerts.some(isUpcomingRenewalAlert)
+                      const hasHighlight = seriousAlerts.length > 0 || lic.suspended > 0 || lic.warning > 0
+                      return (
+                        <div key={lic.sku_id} className={`p-3 space-y-1.5 ${hasHighlight ? 'bg-amber-50/35' : ''}`}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="text-sm font-medium text-slate-900">{lic.product_name}</div>
@@ -1326,108 +1333,197 @@ export function OrganizationsPage() {
                     </div>
                   )
                 })()
-              )}
+                )}
+              </div>
             </div>
-          </div>
-        ) : null}
-      </Drawer>
+          ) : null}
+        </div>
+      </Modal>
 
       <Modal
         open={permModalOpen}
         title={permModalTitle}
-        subtitle="校验 Microsoft Graph 连通性、JWT 应用程序权限与 Entra ID 目录角色。"
+        subtitle="校验 Microsoft Graph 连通性、活跃正式订阅、JWT 应用程序权限与 Entra ID 目录角色。"
         size="lg"
         onClose={() => setPermModalOpen(false)}
         footer={
-          <Button variant="primary" onClick={() => setPermModalOpen(false)}>
-            关闭
-          </Button>
+          <div className="w-full flex items-center justify-between gap-2">
+            {permModalResults.some((r) => r.ok) ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  const okIds = permModalResults.filter((r) => r.ok).map((r) => r.org_id)
+                  const allOpen = okIds.every((id) => expandedPermIds[id])
+                  if (allOpen) {
+                    setExpandedPermIds({})
+                  } else {
+                    const next: Record<string, boolean> = {}
+                    for (const id of okIds) next[id] = true
+                    setExpandedPermIds(next)
+                  }
+                }}
+              >
+                {permModalResults.filter((r) => r.ok).every((r) => expandedPermIds[r.org_id])
+                  ? '全部折叠'
+                  : '全部展开'}
+              </Button>
+            ) : (
+              <span />
+            )}
+            <Button variant="primary" onClick={() => setPermModalOpen(false)}>
+              关闭
+            </Button>
+          </div>
         }
       >
-        <div className="space-y-4">
-          {permModalResults.map((res) => (
-            <div key={res.org_id} className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50/40">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <StatusDot status={res.ok ? 'ok' : 'error'} />
-                  <span className="font-semibold text-slate-900 truncate">{res.org_name}</span>
-                  {res.latency_ms !== null && (
-                    <span className="text-xs text-slate-500 tabular-nums">{res.latency_ms} ms</span>
+        <div className="space-y-3">
+          {permModalResults.map((res) => {
+            const isExpanded = Boolean(expandedPermIds[res.org_id])
+            const coreLics = res.active_core_licenses || []
+            const hasActiveCore = Boolean(res.has_active_core_licenses ?? coreLics.length > 0)
+            const toggleExpand = () => {
+              if (!res.ok) return
+              setExpandedPermIds((prev) => ({ ...prev, [res.org_id]: !prev[res.org_id] }))
+            }
+            return (
+              <div key={res.org_id} className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/40">
+                <div className="p-3.5 space-y-2.5">
+                  <div
+                    role={res.ok ? 'button' : undefined}
+                    tabIndex={res.ok ? 0 : undefined}
+                    aria-expanded={res.ok ? isExpanded : undefined}
+                    onClick={toggleExpand}
+                    onKeyDown={(e) => {
+                      if (res.ok && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault()
+                        toggleExpand()
+                      }
+                    }}
+                    className={`flex flex-wrap items-center justify-between gap-2 ${res.ok ? 'cursor-pointer select-none' : ''}`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {res.ok &&
+                        (isExpanded ? (
+                          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                        ))}
+                      <StatusDot status={res.ok ? 'ok' : 'error'} />
+                      <span className="font-semibold text-slate-900 truncate">{res.org_name}</span>
+                      {res.latency_ms !== null && (
+                        <span className="text-xs text-slate-500 tabular-nums">{res.latency_ms} ms</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {res.ok && (
+                        <Badge tone={hasActiveCore ? 'primary' : 'warning'}>
+                          {hasActiveCore ? `活跃订阅 ${coreLics.length}` : '无活跃订阅'}
+                        </Badge>
+                      )}
+                      <Badge
+                        tone={res.status === 'full' ? 'success' : res.status === 'partial' ? 'warning' : 'danger'}
+                      >
+                        {res.status === 'full'
+                          ? '授权完整'
+                          : res.status === 'partial'
+                            ? res.directory_roles_unknown
+                              ? '角色未核实'
+                              : `缺 ${res.missing_required.length} 项必填`
+                            : '连接异常'}
+                      </Badge>
+                    </div>
+                  </div>
+
+                  {!res.ok && res.error && <Notice tone="danger">{res.error}</Notice>}
+
+                  {res.ok && (
+                    <div className="pl-6 flex flex-wrap items-center gap-1.5 text-xs">
+                      {hasActiveCore ? (
+                        coreLics.map((lic) => (
+                          <span
+                            key={lic.sku_id || lic.sku_part_number}
+                            title={`已用 ${lic.used.toLocaleString('zh-CN')} / 总计 ${lic.total.toLocaleString('zh-CN')} · 剩 ${lic.available.toLocaleString('zh-CN')}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 tabular-nums"
+                          >
+                            <span className="font-medium text-slate-800">{lic.product_name}</span>
+                            <span className="text-slate-400">·</span>
+                            <span>
+                              {lic.used.toLocaleString('zh-CN')} / {lic.total.toLocaleString('zh-CN')}
+                            </span>
+                            {lic.capability_status === 'Warning' && (
+                              <span className="text-amber-600 ml-0.5">({lic.status_label})</span>
+                            )}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-slate-500">
+                          无活跃正式订阅许可证（不含免费与自助试用附带订阅）
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
-                <Badge
-                  tone={res.status === 'full' ? 'success' : res.status === 'partial' ? 'warning' : 'danger'}
-                >
-                  {res.status === 'full'
-                    ? '授权完整'
-                    : res.status === 'partial'
-                      ? res.directory_roles_unknown
-                        ? '角色未核实'
-                        : `缺 ${res.missing_required.length} 项必填`
-                      : '连接异常'}
-                </Badge>
-              </div>
 
-              {!res.ok && res.error && <Notice tone="danger">{res.error}</Notice>}
-
-              {res.ok && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                  <div className="space-y-1.5">
-                    <div className="font-medium text-slate-700">Graph 应用程序权限 (5)</div>
-                    <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
-                      {res.app_permissions.map((p) => (
-                        <div key={p.name} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-mono text-[12px] text-slate-800 truncate">{p.name}</div>
-                            <div className="text-[11.5px] text-slate-500 truncate">{p.label}</div>
-                          </div>
-                          {p.granted ? (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                          ) : (
-                            <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="font-medium text-slate-700">Entra ID 目录角色 (2)</div>
-                    <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
-                      {res.directory_roles.map((r) => (
-                        <div key={r.name} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-mono text-[12px] text-slate-800 truncate">
-                              {r.name}
-                              {!r.required && <span className="font-sans text-slate-400 ml-1">(推荐)</span>}
+                {res.ok && isExpanded && (
+                  <div className="px-3.5 pb-3.5 pt-3 border-t border-slate-200 bg-white grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                    <div className="space-y-1.5">
+                      <div className="font-medium text-slate-700">Graph 应用程序权限 (5)</div>
+                      <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
+                        {res.app_permissions.map((p) => (
+                          <div key={p.name} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-mono text-[12px] text-slate-800 truncate">{p.name}</div>
+                              <div className="text-[11.5px] text-slate-500 truncate">{p.label}</div>
                             </div>
-                            <div className="text-[11.5px] text-slate-500 truncate">{r.label}</div>
+                            {p.granted ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            ) : (
+                              <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                            )}
                           </div>
-                          {r.unknown ? (
-                            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-                          ) : r.granted ? (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                          ) : (
-                            <XCircle className={`w-4 h-4 shrink-0 ${r.required ? 'text-rose-600' : 'text-amber-500'}`} />
-                          )}
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                    {res.directory_roles_unknown && res.directory_roles_error && (
-                      <div className="text-[11.5px] text-amber-700 break-words">
-                        无法核实目录角色：{res.directory_roles_error}
+
+                    <div className="space-y-1.5">
+                      <div className="font-medium text-slate-700">Entra ID 目录角色 (2)</div>
+                      <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
+                        {res.directory_roles.map((r) => (
+                          <div key={r.name} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-mono text-[12px] text-slate-800 truncate">
+                                {r.name}
+                                {!r.required && <span className="font-sans text-slate-400 ml-1">(推荐)</span>}
+                              </div>
+                              <div className="text-[11.5px] text-slate-500 truncate">{r.label}</div>
+                            </div>
+                            {r.unknown ? (
+                              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                            ) : r.granted ? (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            ) : (
+                              <XCircle className={`w-4 h-4 shrink-0 ${r.required ? 'text-rose-600' : 'text-amber-500'}`} />
+                            )}
+                          </div>
+                        ))}
                       </div>
-                    )}
-                    {!res.directory_roles_unknown && res.missing_required.length > 0 && (
-                      <div className="text-[11.5px] text-rose-700">
-                        请在 Entra「API 权限」授予管理员同意，并在「角色和管理员」为企业应用分配 User Administrator。
-                      </div>
-                    )}
+                      {res.directory_roles_unknown && res.directory_roles_error && (
+                        <div className="text-[11.5px] text-amber-700 break-words">
+                          无法核实目录角色：{res.directory_roles_error}
+                        </div>
+                      )}
+                      {!res.directory_roles_unknown && res.missing_required.length > 0 && (
+                        <div className="text-[11.5px] text-rose-700">
+                          请在 Entra「API 权限」授予管理员同意，并在「角色和管理员」为企业应用分配 User Administrator。
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
-          ))}
+                )}
+              </div>
+            )
+          })}
         </div>
       </Modal>
 

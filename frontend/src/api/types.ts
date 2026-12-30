@@ -54,7 +54,20 @@ export interface OrgPermissionCheckResult {
   directory_roles_error: string | null
   missing_required: string[]
   missing_recommended: string[]
+  has_active_core_licenses?: boolean
+  active_core_licenses?: OrgPermissionCoreLicense[]
   checked_at: string | null
+}
+
+export interface OrgPermissionCoreLicense {
+  sku_id: string
+  sku_part_number: string
+  product_name: string
+  capability_status: string
+  status_label: string
+  total: number
+  used: number
+  available: number
 }
 
 export interface BatchPermissionCheckResult {
@@ -63,6 +76,7 @@ export interface BatchPermissionCheckResult {
   full: number
   partial: number
   error: number
+  with_active_licenses?: number
   results: OrgPermissionCheckResult[]
 }
 

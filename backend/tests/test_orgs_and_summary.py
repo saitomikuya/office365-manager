@@ -233,6 +233,44 @@ def test_org_check_permissions_full_and_partial(auth_client, create_sample_org, 
         return make_jwt(["User.ReadWrite.All", "Directory.ReadWrite.All"], "sp-part")
 
     async def fake_req(creds, method, endpoint, **kwargs):
+        if endpoint == "/subscribedSkus":
+            if creds.org_id == org_full["id"]:
+                return {
+                    "value": [
+                        {
+                            "skuId": "sku-e3",
+                            "skuPartNumber": "SPE_E3",
+                            "capabilityStatus": "Enabled",
+                            "consumedUnits": 2,
+                            "prepaidUnits": {"enabled": 20, "warning": 0, "suspended": 0},
+                        },
+                        {
+                            "skuId": "sku-free",
+                            "skuPartNumber": "FLOW_FREE",
+                            "capabilityStatus": "Enabled",
+                            "consumedUnits": 1,
+                            "prepaidUnits": {"enabled": 10000, "warning": 0, "suspended": 0},
+                        },
+                    ]
+                }
+            return {
+                "value": [
+                    {
+                        "skuId": "sku-free",
+                        "skuPartNumber": "FLOW_FREE",
+                        "capabilityStatus": "Enabled",
+                        "consumedUnits": 1,
+                        "prepaidUnits": {"enabled": 10000, "warning": 0, "suspended": 0},
+                    },
+                    {
+                        "skuId": "sku-susp",
+                        "skuPartNumber": "SPE_E5",
+                        "capabilityStatus": "Suspended",
+                        "consumedUnits": 0,
+                        "prepaidUnits": {"enabled": 0, "warning": 0, "suspended": 10},
+                    },
+                ]
+            }
         return {"value": []}
 
     async def fake_pages(creds, endpoint, params=None, **kwargs):
@@ -252,6 +290,10 @@ def test_org_check_permissions_full_and_partial(auth_client, create_sample_org, 
     assert r_full.json()["fully_authorized"] is True
     assert r_full.json()["status"] == "full"
     assert r_full.json()["missing_required"] == []
+    assert r_full.json()["has_active_core_licenses"] is True
+    assert len(r_full.json()["active_core_licenses"]) == 1
+    assert r_full.json()["active_core_licenses"][0]["sku_part_number"] == "SPE_E3"
+    assert r_full.json()["active_core_licenses"][0]["available"] == 18
 
     r_part = auth_client.post(f"/api/orgs/{org_partial['id']}/check-permissions")
     assert r_part.status_code == 200
@@ -259,6 +301,8 @@ def test_org_check_permissions_full_and_partial(auth_client, create_sample_org, 
     assert r_part.json()["status"] == "partial"
     assert "User Administrator" in r_part.json()["missing_required"]
     assert "Organization.Read.All" in r_part.json()["missing_required"]
+    assert r_part.json()["has_active_core_licenses"] is False
+    assert r_part.json()["active_core_licenses"] == []
 
     r_all = auth_client.post("/api/orgs/check-permissions-all")
     assert r_all.status_code == 200
@@ -266,6 +310,7 @@ def test_org_check_permissions_full_and_partial(auth_client, create_sample_org, 
     assert r_all.json()["full"] == 1
     assert r_all.json()["partial"] == 1
     assert r_all.json()["error"] == 0
+    assert r_all.json()["with_active_licenses"] == 1
 
 
 def test_duplicate_api_and_tenant_checks(auth_client, create_sample_org):

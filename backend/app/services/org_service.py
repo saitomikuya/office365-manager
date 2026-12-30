@@ -436,6 +436,7 @@ async def check_organization_permissions(org_id: str) -> Dict[str, Any]:
     granted_dir_roles: List[str] = []
     dir_roles_unknown = False
     dir_roles_error: Optional[str] = None
+    active_core_licenses: List[Dict[str, Any]] = []
 
     try:
         if prev_status != "ok":
@@ -446,9 +447,53 @@ async def check_organization_permissions(org_id: str) -> Dict[str, Any]:
         if isinstance(raw_roles, list):
             granted_app_perms = sorted({str(r).strip() for r in raw_roles if str(r).strip()})
 
-        await graph_client.request(creds, "GET", "/subscribedSkus", params={"$select": "skuId"})
+        skus_resp = await graph_client.request(
+            creds,
+            "GET",
+            "/subscribedSkus",
+            params={"$select": "skuId,skuPartNumber,capabilityStatus,prepaidUnits,consumedUnits"},
+        )
         latency_ms = int((time.monotonic() - start) * 1000)
         api_status = "ok"
+
+        skus_raw = skus_resp.get("value") if isinstance(skus_resp, dict) and isinstance(skus_resp.get("value"), list) else []
+        if skus_raw:
+            with db_session() as db:
+                sku_map = get_sku_map(db)
+            for sku in skus_raw:
+                if not isinstance(sku, dict):
+                    continue
+                capability = sku.get("capabilityStatus") or "Unknown"
+                if capability not in ("Enabled", "Warning"):
+                    continue
+                sku_id = sku.get("skuId") or ""
+                sku_part = sku.get("skuPartNumber") or ""
+                prepaid = sku.get("prepaidUnits") or {}
+                enabled = int(prepaid.get("enabled") or 0)
+                warning = int(prepaid.get("warning") or 0)
+                suspended = int(prepaid.get("suspended") or 0)
+                total = enabled + warning + suspended
+                if total <= 0:
+                    continue
+                product_name = sku_map.get(sku_part) or sku_part.replace("_", " ").title()
+                if is_free_or_viral_sku(sku_part, product_name):
+                    continue
+                used = int(sku.get("consumedUnits") or 0)
+                active_seats = enabled if capability == "Enabled" else enabled + warning
+                available = max(active_seats - used, 0)
+                active_core_licenses.append(
+                    {
+                        "sku_id": sku_id,
+                        "sku_part_number": sku_part,
+                        "product_name": product_name,
+                        "capability_status": capability,
+                        "status_label": CAPABILITY_STATUS_LABELS.get(capability, capability),
+                        "total": total,
+                        "used": used,
+                        "available": available,
+                    }
+                )
+            active_core_licenses.sort(key=lambda x: (-x["total"], x["product_name"]))
 
         sp_oid = str(claims.get("oid") or "").strip()
         if not sp_oid:
@@ -568,6 +613,8 @@ async def check_organization_permissions(org_id: str) -> Dict[str, Any]:
         "directory_roles_error": dir_roles_error,
         "missing_required": missing_required,
         "missing_recommended": missing_recommended,
+        "has_active_core_licenses": bool(active_core_licenses),
+        "active_core_licenses": active_core_licenses,
         "checked_at": to_utc_iso(utcnow()),
     }
 
@@ -602,6 +649,8 @@ async def check_all_organizations_permissions() -> Dict[str, Any]:
                     "directory_roles_error": str(exc),
                     "missing_required": [],
                     "missing_recommended": [],
+                    "has_active_core_licenses": False,
+                    "active_core_licenses": [],
                     "checked_at": to_utc_iso(utcnow()),
                 }
 
@@ -610,12 +659,14 @@ async def check_all_organizations_permissions() -> Dict[str, Any]:
     full_count = sum(1 for r in results if r["status"] == "full")
     partial_count = sum(1 for r in results if r["status"] == "partial")
     err_count = sum(1 for r in results if r["status"] == "error")
+    with_active_licenses = sum(1 for r in results if r.get("has_active_core_licenses"))
     return {
         "total": len(results),
         "ok": ok_count,
         "full": full_count,
         "partial": partial_count,
         "error": err_count,
+        "with_active_licenses": with_active_licenses,
         "results": results,
     }
 
