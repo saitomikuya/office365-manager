@@ -28,11 +28,13 @@ function publish(key: string, entry?: Entry) {
 export function invalidate(prefix: string, discard = false, silent = false) {
   for (const [key, entry] of [...cache]) {
     if (!key.startsWith(prefix)) continue
-    if (!silent) entry.controller?.abort()
+    // Never strand an active screen with an abandoned in-flight request and no replacement.
+    const refill = !silent || !!entry.pending
+    entry.controller?.abort()
     publish(
       key,
       prefix
-        ? { ts: 0, data: discard ? undefined : entry.data, ...(silent ? {} : { invalid: true }) }
+        ? { ts: 0, data: discard ? undefined : entry.data, ...(refill ? { invalid: true } : {}) }
         : undefined,
     )
   }

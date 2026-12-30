@@ -39,7 +39,7 @@ export function UserDrawer({
   allRoles: RoleSummary[]
   ensureAllRoles: () => void
   onClose: () => void
-  onChanged: () => void
+  onChanged: (kind: 'profile' | 'roles' | 'licenses' | 'delete') => void
   onResetPassword: (user: UserDetail) => void
   refreshNonce?: number
 }) {
@@ -223,7 +223,7 @@ export function UserDrawer({
           original[names[key]] = detail[key] || ''
         }
         await api.updateUser(orgId, detail.id, { ...patch, original })
-        if (patch.display_name) markUsersPatched(orgId, [detail.id], { display_name: patch.display_name })
+        markUsersPatched(orgId, [detail.id], patch)
         showToast('已保存资料', 'success')
       } else if (tab === 'licenses') {
         await api.updateUserLicenses(orgId, detail.id, selectedSkuIds, initialSkuIds)
@@ -240,7 +240,7 @@ export function UserDrawer({
         await api.updateUserRoles(orgId, detail.id, selectedRoleIds, initialRoleIds)
         showToast('已更新角色', 'success')
       }
-      onChanged()
+      onChanged(tab === 'roles' || tab === 'licenses' ? tab : 'profile')
       await loadDetail(detail.id, true)
     } catch (err: any) {
       if (err.status === 409 || uncertainWrite(err) || roleChange) await reportConflict(err)
@@ -267,7 +267,7 @@ export function UserDrawer({
         }
       } else showToast(enable ? '已启用' : '已禁用', 'success')
       setDisableOpen(false)
-      onChanged()
+      onChanged('profile')
       await loadDetail(detail.id, true)
     } catch (err: any) {
       setEnableOpen(false)
@@ -303,7 +303,7 @@ export function UserDrawer({
       markUsersDeleted(orgId, [detail.id])
       showToast('已移入回收站', 'success')
       setDeleteOpen(false)
-      onChanged()
+      onChanged('delete')
       onClose()
     } catch (err: any) {
       setDeleteOpen(false)

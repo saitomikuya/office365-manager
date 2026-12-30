@@ -38,7 +38,7 @@ export function DeletedUsers({
   const [processing, setProcessing] = useState(false)
   const [confirmTarget, setConfirmTarget] = useState<{ mode: 'single' | 'batch'; ids: string[] } | null>(null)
 
-  const { data: items = [], error, loading, fetching, refetch } = useQuery<DeletedUser[]>(
+  const { data: items = [], error, loading, fetching, refetch, mutate } = useQuery<DeletedUser[]>(
     `recycle:${orgId}`,
     (signal, refresh) => api.listDeletedUsers(orgId, signal, refresh),
     { staleTime: 60_000 },
@@ -56,14 +56,6 @@ export function DeletedUsers({
       setConfirmTarget(null)
     }
   }, [error, fetching])
-
-  useEffect(() => {
-    if (!optimistic.isSyncing) return
-    const timer = window.setTimeout(() => {
-      if (!document.hidden && !document.querySelector('dialog[open]')) void refetch(true)
-    }, 12_000)
-    return () => window.clearTimeout(timer)
-  }, [optimistic.isSyncing, refetch])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -118,6 +110,8 @@ export function DeletedUsers({
       if (completed.length === ids.length) showToast((restore ? '已恢复 ' : '已永久清除 ') + ids.length + ' 人', 'success')
       if (completed.length) {
         markRecycleRemoved(orgId, completed, restore ? 'restore' : 'purge', items.length)
+        const confirmed = new Set(completed)
+        mutate(previous => (previous || []).filter(row => !confirmed.has(row.id)))
         if (restore) invalidate('users:' + orgId, false, true)
         invalidate('summary:' + orgId, false, true)
         invalidate('recycle:' + orgId, false, true)

@@ -1,6 +1,7 @@
 import asyncio
 import csv
 import io
+import re
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -32,6 +33,7 @@ from app.services.user_service import (
     list_protected_admin_principals,
     list_users,
     permanent_delete_user,
+    read_changed_users,
     restore_deleted_user,
     revoke_user_sessions,
     update_user,
@@ -490,6 +492,21 @@ def _render_user_export(items: List[Dict[str, Any]], fmt: str, page: int) -> Res
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename=users_page{page}.csv"},
     )
+
+
+@router.get("/users/verify")
+async def verify_users(org_id: str, ids: str = Query(..., max_length=1700),
+                       admin: str = Depends(get_current_admin)) -> List[Dict[str, Any]]:
+    user_ids = list(dict.fromkeys(ids.split(",")))
+    if len(user_ids) > 20 or not all(re.fullmatch(r"[A-Za-z0-9_-]{1,80}", uid) for uid in user_ids):
+        raise HTTPException(400, "一次可核实 1–20 个目录对象 ID")
+    try:
+        with background_reads():
+            return await read_changed_users(org_id, user_ids)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+    except GraphAPIError as exc:
+        raise HTTPException(502, exc.message)
 
 
 @router.get("/users/{user_id}")

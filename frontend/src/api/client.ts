@@ -352,6 +352,8 @@ export const api = {
     qs.set('page_size', String(params.page_size || 50))
     return request<PaginatedResponse<UserRow>>(`/api/orgs/${orgId}/users?${qs.toString()}`, { signal })
   },
+  verifyUsers: (orgId: string, ids: string[], signal?: AbortSignal) =>
+    request<UserRow[]>(`/api/orgs/${orgId}/users/verify?ids=${encodeURIComponent(ids.join(','))}`, { signal }),
   createUser: (orgId: string, body: Record<string, any>) =>
     request<{ id: string; user_principal_name: string; password: string; usage_location: string; warnings: string[]; license_status: string; role_status: string; status: string }>(
       `/api/orgs/${orgId}/users`,

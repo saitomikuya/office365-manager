@@ -218,8 +218,8 @@ function TenantUsers() {
               })),
             })
           }
-          invalidate(`users:${activeOrgId}`)
-          invalidate(`meta:${activeOrgId}`)
+          invalidate(`users:${activeOrgId}:`, false, !!created?.id)
+          if (created?.sku_ids.length || created?.licensePending) invalidate(`meta:${activeOrgId}`)
           invalidate(`summary:${activeOrgId}`)
           invalidate('overview:', false, true)
           invalidate('dashboard:', false, true)
@@ -239,10 +239,10 @@ function TenantUsers() {
           setDrawerUserId(null)
           setDrawerSeed(null)
         }}
-        onChanged={() => {
-          invalidate(`users:${activeOrgId}`)
-          invalidate(`recycle:${activeOrgId}`)
-          invalidate(`meta:${activeOrgId}`)
+        onChanged={(kind) => {
+          invalidate(`users:${activeOrgId}:`, false, kind !== 'roles')
+          if (kind === 'delete') invalidate(`recycle:${activeOrgId}`)
+          if (kind === 'licenses' || kind === 'delete' || kind === 'roles') invalidate(`meta:${activeOrgId}`)
           invalidate(`summary:${activeOrgId}`)
           invalidate('overview:', false, true)
           invalidate('dashboard:', false, true)

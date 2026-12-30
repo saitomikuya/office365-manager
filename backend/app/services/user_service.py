@@ -232,7 +232,7 @@ async def _get_role_assignment_map(
 
 def _format_user_row(
     u: Dict[str, Any],
-    user_roles_map: Dict[str, List[Dict[str, str]]],
+    user_roles_map: Optional[Dict[str, List[Dict[str, str]]]],
     sku_id_to_name: Dict[str, str],
 ) -> Dict[str, Any]:
     uid = u.get("id") or ""
@@ -297,6 +297,35 @@ async def _get_sku_id_to_product_name(creds: GraphCredentials, force_refresh: bo
         return {}
 
 
+_USER_LIST_FIELDS = ("id,displayName,givenName,surname,userPrincipalName,mail,accountEnabled,"
+                     "usageLocation,createdDateTime,assignedLicenses")
+
+
+async def read_changed_users(org_id: str, user_ids: List[str]) -> List[Dict[str, Any]]:
+    """Reconcile display state after *acknowledged* writes. Never authorize a write with these rows."""
+    creds, _ = get_org_credentials(org_id)
+    results = []
+    for start in range(0, len(user_ids), 15):
+        chunk = user_ids[start:start + 15]
+        values = ",".join(f"'{escape_odata_str(uid)}'" for uid in chunk)
+        response = await graph_client.request(
+            creds, "GET", "/users",
+            params={"$filter": f"id in ({values})", "$select": _USER_LIST_FIELDS, "$top": len(chunk)},
+        )
+        rows = response.get("value") if isinstance(response, dict) else None
+        if not isinstance(rows, list) or response.get("@odata.nextLink"):
+            raise GraphAPIError("目录结果不完整，请稍后刷新")
+        for row in rows:
+            if (not isinstance(row, dict) or row.get("id") not in chunk
+                    or type(row.get("accountEnabled")) is not bool or not row.get("userPrincipalName")
+                    or not isinstance(row.get("assignedLicenses"), list)):
+                raise GraphAPIError("账号状态或许可不完整，请稍后刷新")
+            results.append(_format_user_row(row, None, {}))
+    if len({r["id"] for r in results}) != len(results):
+        raise GraphAPIError("目录包含重复记录，请稍后刷新")
+    return results
+
+
 async def list_users(
     org_id: str,
     search: str = "",
@@ -329,7 +358,7 @@ async def list_users(
 
     async def _load() -> Dict[str, Any]:
         creds, _ = get_org_credentials(org_id)
-        select_fields = "id,displayName,givenName,surname,userPrincipalName,mail,accountEnabled,usageLocation,createdDateTime,assignedLicenses"
+        select_fields = _USER_LIST_FIELDS
 
         # Fetch role map and SKU names in parallel (best-effort, cached)
         async def _safe(coro, default):

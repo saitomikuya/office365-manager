@@ -6,6 +6,9 @@ const DEFAULT_TTL_MS = 45_000
 export interface OptimisticPatch {
   account_enabled?: boolean
   display_name?: string
+  given_name?: string
+  surname?: string
+  usage_location?: string
   addLicenses?: { sku_id: string; product_name: string }[]
   removeLicenseIds?: string[]
   expiresAt: number
@@ -120,7 +123,7 @@ export function markUsersDeleted(
   if (typeof currentTotal === 'number') {
     state.expectedMaxTotal = Math.max(0, currentTotal - ids.length)
   }
-  setSyncWindow(state, '微软目录索引同步中（删除后约 5–30 秒，页面将自动刷新）', durationMs)
+  setSyncWindow(state, '已移入回收站，正在核对目录索引…', durationMs)
   notify(orgId)
 }
 
@@ -144,12 +147,15 @@ export function markUsersPatched(
     state.patchedUsers.set(id, {
       account_enabled: patch.account_enabled ?? prev?.account_enabled,
       display_name: patch.display_name ?? prev?.display_name,
+      given_name: patch.given_name ?? prev?.given_name,
+      surname: patch.surname ?? prev?.surname,
+      usage_location: patch.usage_location ?? prev?.usage_location,
       addLicenses: addMap.size ? Array.from(addMap.values()) : undefined,
       removeLicenseIds: remSet.size ? Array.from(remSet) : undefined,
       expiresAt: exp,
     })
   }
-  setSyncWindow(state, '变更已提交微软目录，索引同步中…', Math.min(durationMs, 30_000))
+  setSyncWindow(state, '变更已提交，正在核对账号…', durationMs)
   notify(orgId)
 }
 
@@ -185,6 +191,22 @@ export function markRecycleRemoved(
       : '已永久清除，微软回收站索引同步中（约 5–30 秒）',
     durationMs,
   )
+  notify(orgId)
+}
+
+export function finishActiveCheck(orgId: string, version: number, checked: string[]) {
+  const state = stores.get(orgId)
+  if (!state || state.version !== version) return
+  for (const id of checked) {
+    state.patchedUsers.delete(id)
+    state.createdUsers.delete(id)
+    state.deletedIds.delete(id)
+  }
+  if (!state.deletedIds.size && !state.patchedUsers.size && !state.createdUsers.size && !state.removedDeletedIds.size) {
+    state.syncUntil = 0
+    state.syncMessage = ''
+    state.expectedMaxTotal = undefined
+  }
   notify(orgId)
 }
 
@@ -235,7 +257,9 @@ export function reconcileActiveUsers(
     if (!srv) continue
     let matches = true
     if (patch.account_enabled !== undefined && srv.account_enabled !== patch.account_enabled) matches = false
-    if (patch.display_name !== undefined && srv.display_name !== patch.display_name) matches = false
+    for (const field of ['display_name', 'given_name', 'surname', 'usage_location'] as const) {
+      if (patch[field] !== undefined && srv[field] !== patch[field]) matches = false
+    }
     if (patch.addLicenses?.length) {
       const ids = new Set(srv.licenses.map((l) => l.sku_id))
       if (!patch.addLicenses.every((l) => ids.has(l.sku_id))) matches = false
@@ -313,6 +337,9 @@ export function applyPatchToUserRow(row: UserRow, patch: OptimisticPatch): UserR
     ...row,
     account_enabled: patch.account_enabled ?? row.account_enabled,
     display_name: patch.display_name ?? row.display_name,
+    given_name: patch.given_name ?? row.given_name,
+    surname: patch.surname ?? row.surname,
+    usage_location: patch.usage_location ?? row.usage_location,
     licenses,
   }
 }

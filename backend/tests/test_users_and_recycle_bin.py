@@ -446,3 +446,31 @@ def test_admin_group_upn_protection_encoding_and_clear_names(auth_client, create
 
 
 
+
+
+def test_verify_changed_users_is_bounded_and_does_not_read_metadata(auth_client, create_sample_org, monkeypatch):
+    from app.services.graph_client import graph_client
+    org = create_sample_org()
+    url = f"/api/orgs/{org['id']}/users/verify"
+    calls = []
+
+    async def directory(creds, method, path, params):
+        assert method == "GET" and path == "/users"
+        calls.append(params["$filter"])
+        assert params["$top"] <= 15
+        return {"value": [{"id": "u1", "userPrincipalName": "u1@demo.test",
+                           "accountEnabled": False, "assignedLicenses": []}]} if len(calls) == 1 else {"value": []}
+
+    monkeypatch.setattr(graph_client, "request", directory)
+    ids = ",".join(f"u{i}" for i in range(20))
+    assert auth_client.get(url, params={"ids": ids + ",u20"}).status_code == 400
+    assert auth_client.get(url, params={"ids": "u1,bad/id"}).status_code == 400
+    rows = auth_client.get(url, params={"ids": ids}).json()
+    assert len(calls) == 2 and len(rows) == 1 and rows[0]["account_enabled"] is False
+    assert rows[0]["roles_unknown"]
+
+    async def incomplete(*args, **kwargs):
+        return {"value": [{"id": "u1"}]}
+
+    monkeypatch.setattr(graph_client, "request", incomplete)
+    assert auth_client.get(url, params={"ids": "u1"}).status_code == 502

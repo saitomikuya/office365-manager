@@ -35,6 +35,7 @@ import {
   reconcileActiveUsers,
   useOrgOptimistic,
 } from '../../lib/optimistic'
+import { useVerifyChanges } from '../../lib/verifyChanges'
 import { invalidate, useQuery } from '../../lib/query'
 import {
   Badge,
@@ -204,14 +205,7 @@ export function UserList({
     if (data) onTotalChange(Math.max(0, data.total - hiddenCount + prependedIds.size))
   }, [data, hiddenCount, prependedIds.size, onTotalChange])
 
-  // One delayed reconciliation for remaining changes, never a timer per modified row.
-  useEffect(() => {
-    if (!optimistic.isSyncing || !noFilters || page !== 1 || waiting) return
-    const timer = window.setTimeout(() => {
-      if (!document.hidden && !document.querySelector('dialog[open]')) void refetch(true)
-    }, 12_000)
-    return () => window.clearTimeout(timer)
-  }, [optimistic.isSyncing, refetch, noFilters, page, waiting])
+  const checkWarning = useVerifyChanges(orgId, queryKey, data, optimistic, skus, noFilters, statusFilter, locked)
 
   useEffect(() => {
     if (!batchRunning) {
@@ -401,7 +395,8 @@ export function UserList({
       {/* Unified Panel Card: Filter Bar + List/Table + Pagination */}
       <Card padding={false} className="relative overflow-hidden">
         <InlineProgress active={fetching} />
-        {optimistic.isSyncing && (
+        {checkWarning && <Notice tone="warning">{checkWarning}</Notice>}
+        {optimistic.isSyncing && !checkWarning && (
           <div className="px-3 sm:px-4 py-1.5 bg-blue-50/75 border-b border-blue-100 flex items-center justify-between gap-2 text-xs text-blue-700">
             <span className="inline-flex items-center gap-2 min-w-0">
               <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0" />
