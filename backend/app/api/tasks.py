@@ -1,4 +1,5 @@
 import json
+import hashlib
 import secrets
 import time
 import asyncio
@@ -11,7 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, desc, or_, select
 from sqlalchemy.orm import Session
 
-from app.core.security import verify_password, check_password_complexity, login_rate_limiter, build_content_disposition, cipher, get_client_ip, get_current_admin
+from app.core.security import claim_operation, verify_password, check_password_complexity, login_rate_limiter, build_content_disposition, cipher, get_client_ip, get_current_admin
 from app.db.database import get_db
 from app.db.models import AdminUser, BatchTask, BatchTaskItem, to_utc_iso, utcnow
 from app.services.audit_service import record_audit
@@ -26,6 +27,8 @@ from app.services.task_engine import (
     preview_create_csv,
     read_task_log_tail,
     serialize_task,
+    serialize_tasks,
+    uncertain_item,
     task_engine,
 )
 from app.services.user_service import list_normal_users_for_delete
@@ -78,7 +81,10 @@ def list_tasks(
     stmt = select(BatchTask)
     if org_id:
         stmt = stmt.where(BatchTask.org_id == org_id)
-    if status:
+    if status == "review":
+        stmt = stmt.where(BatchTask.id.in_(select(BatchTaskItem.task_id).where(
+            BatchTaskItem.status == "failed", uncertain_item())))
+    elif status:
         stmt = stmt.where(BatchTask.status == status)
     if task_type:
         stmt = stmt.where(BatchTask.task_type == task_type)
@@ -90,10 +96,10 @@ def list_tasks(
     if page:
         count = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
         tasks = db.scalars(stmt.order_by(desc(BatchTask.id)).offset((page-1)*limit).limit(limit)).all()
-        return {"items": [serialize_task(t) for t in tasks], "total":count, "page":page,
+        return {"items": serialize_tasks(db, tasks), "total":count, "page":page,
                 "total_pages":max(1,(count+limit-1)//limit), "page_size":limit}
     tasks = db.scalars(stmt.order_by(desc(BatchTask.created_at)).limit(limit)).all()
-    return [serialize_task(t) for t in tasks]
+    return serialize_tasks(db, tasks)
 
 
 @router.get("/csv-template")
@@ -243,6 +249,9 @@ async def create_task(
 
         def persist_task() -> int:
             with db_session() as session:
+                if submission_key:
+                    # Persist the logical request ID in the same transaction as the task.
+                    claim_operation(session, "task", hashlib.sha256(submission_key.encode()).hexdigest())
                 return create_batch_task(
                     session,
                     org_id=payload.org_id,
@@ -304,16 +313,17 @@ def get_task_detail(
     if not task:
         raise HTTPException(status_code=404, detail="任务不存在")
 
-    data = serialize_task(task)
+    data = serialize_tasks(db, [task])[0]
     data["failures"] = get_task_failure_summary(db, task_id)
-    data["pending_review"] = db.scalar(select(func.count()).select_from(BatchTaskItem).where(
-        BatchTaskItem.task_id == task_id, BatchTaskItem.status == "failed",
-        func.json_extract(BatchTaskItem.extra_json, "$.uncertain") == 1)) if task.fail_count else 0
     logs, truncated = read_task_log_tail(task.task_dir, limit=log_limit)
     data["logs"] = logs
     data["log_truncated"] = truncated
 
-    if failed_only or item_status == "failed":
+    if item_status == "review":
+        status_filter = (BatchTaskItem.status == "failed") & uncertain_item()
+    elif item_status == "retryable":
+        status_filter = (BatchTaskItem.status == "failed") & ~uncertain_item()
+    elif failed_only or item_status == "failed":
         status_filter = BatchTaskItem.status == "failed"
     elif item_status == "success":
         status_filter = BatchTaskItem.status == "success"
@@ -356,7 +366,8 @@ def deletion_targets(task_id: int, retry: bool = False, admin: str = Depends(get
         raise HTTPException(404, "删除任务不存在")
     return list(db.scalars(select(BatchTaskItem.target_upn).where(
         BatchTaskItem.task_id == task_id,
-        BatchTaskItem.status == ("failed" if retry else "pending")
+        BatchTaskItem.status == ("failed" if retry else "pending"),
+        ~uncertain_item() if retry else True,
     ).order_by(BatchTaskItem.seq)))
 
 
@@ -380,6 +391,11 @@ def edit_task(
     if payload.config is not None:
         if task.task_type == "batch_delete" or any(k.startswith("_") or k.endswith("_enc") for k in payload.config):
             raise HTTPException(400, "删除范围与内部字段不可编辑，请重新预览")
+        if task.task_type == "batch_status" and any(
+            key in payload.config and not isinstance(payload.config[key], bool)
+            for key in ("account_enabled", "revoke_sessions")
+        ):
+            raise HTTPException(400, "请明确选择启用或禁用")
         current_cfg = json.loads(task.config_json or "{}")
         merged = dict(current_cfg)
         for k, v in payload.config.items():

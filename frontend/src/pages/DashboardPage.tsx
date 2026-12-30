@@ -89,6 +89,10 @@ export function DashboardPage() {
       当前仍在使用初始管理员密码。
     </Notice>}
     {tools.progress}
+    {!!data?.task_stats.pending_review && <Notice tone="warning" action={
+      <Button size="sm" onClick={() => navigate('/tasks?status=review')}>核对任务</Button>}>
+      批量任务有 {data.task_stats.pending_review} 项结果待核实
+    </Notice>}
     {(!data && !error) || (loading && !orgs.length) ? <TableSkeleton rows={5} cols={3} /> :
       !orgs.length && !orgError ? <Card><EmptyState icon={<Building2 size={20} />} title="添加第一个组织"
         actions={<>{tools.addButton}<Button icon={<Upload size={16} />} onClick={() => tools.setImportOpen(true)}>导入配置</Button></>} /></Card> :

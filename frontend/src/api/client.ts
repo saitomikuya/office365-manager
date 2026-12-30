@@ -436,10 +436,12 @@ export const api = {
   getTaskDetail: (
     taskId: number,
     signal?: AbortSignal,
-    filter: boolean | 'all' | 'success' | 'failed' = false,
+    filter: boolean | 'all' | 'success' | 'failed' | 'review' = false,
   ) => {
     const qs = new URLSearchParams()
-    if (filter === true || filter === 'failed') {
+    if (filter === 'review' || filter === 'failed') {
+      qs.set('item_status', filter === 'review' ? 'review' : 'retryable')
+    } else if (filter === true) {
       qs.set('failed_only', 'true')
       qs.set('item_status', 'failed')
     } else if (filter === 'success') {

@@ -252,7 +252,19 @@ def csv_create_template() -> str:
     return "display_name,given_name,surname,username,domain,password,sku_ids,usage_location\n张三,三,张,zhang.san,example.com,,\"\",US\n"
 
 
-def serialize_task(task: BatchTask) -> Dict[str, Any]:
+def uncertain_item():
+    return func.coalesce(func.json_extract(BatchTaskItem.extra_json, "$.uncertain"), 0) == 1
+
+
+def serialize_tasks(db: Session, tasks) -> List[Dict[str, Any]]:
+    ids = [t.id for t in tasks if t.fail_count]
+    pending = dict(db.execute(select(BatchTaskItem.task_id, func.count()).where(
+        BatchTaskItem.task_id.in_(ids), BatchTaskItem.status == "failed", uncertain_item()
+    ).group_by(BatchTaskItem.task_id)).all()) if ids else {}
+    return [serialize_task(task, pending.get(task.id, 0)) for task in tasks]
+
+
+def serialize_task(task: BatchTask, pending_review=0) -> Dict[str, Any]:
     eta_seconds: Optional[int] = None
     rate_per_min: Optional[float] = None
     if task.status == "running":
@@ -290,6 +302,14 @@ def serialize_task(task: BatchTask) -> Dict[str, Any]:
         safe_cfg.pop("custom_password", None)
 
     skipped = max(0, task.total_count - task.processed_count) if task.status in ("completed","cancelled") else 0
+    label = TASK_STATUS_LABELS.get(task.status, task.status)
+    if task.status == "completed":
+        if pending_review:
+            label = "待核实"
+        elif task.fail_count:
+            label = "部分完成" if task.success_count else "全部失败"
+        elif skipped:
+            label = "部分未执行"
     progress_percent = round(((task.processed_count + skipped) / task.total_count) * 100, 1) if task.total_count > 0 else 0
     return {
         "id": task.id,
@@ -299,7 +319,8 @@ def serialize_task(task: BatchTask) -> Dict[str, Any]:
         "task_type": task.task_type,
         "task_type_label": TASK_TYPE_LABELS.get(task.task_type, task.task_type),
         "status": task.status,
-        "status_label": ("部分失败" if task.success_count else "全部失败") if task.status == "completed" and task.fail_count else ("重试结束，部分未执行" if task.status=="completed" and skipped else TASK_STATUS_LABELS.get(task.status, task.status)),
+        "status_label": label,
+        "pending_review": pending_review,
         "skipped_count": skipped,
         "config": safe_cfg,
         "total_count": task.total_count,
@@ -634,7 +655,8 @@ class TaskEngine:
                 raise ValueError("删除预览已过期，请重新核对名单并创建任务")
             rows = db.scalars(select(BatchTaskItem).where(
                 BatchTaskItem.task_id == task_id,
-                BatchTaskItem.status == ("failed" if failed_only else "pending")
+                BatchTaskItem.status == ("failed" if failed_only else "pending"),
+                ~uncertain_item() if failed_only else True,
             )).all()
             snapshot = {r.target_upn.lower(): json.loads(r.extra_json).get("user_id") for r in rows}
         if not snapshot or not all(snapshot.values()):
@@ -744,7 +766,7 @@ class TaskEngine:
 
                 safe = [row for row in failed_items if not json.loads(row.extra_json or "{}").get("uncertain")]
                 held_count = len(failed_items) - len(safe)
-                if not safe or (held_count and task.task_type == "batch_delete"):
+                if not safe:
                     raise ValueError("含结果待核实的操作，请先核对目录，避免重复执行")
                 failed_items = safe
                 # Freeze never-attempted rows after termination. They cannot be picked up by a retry.
@@ -1083,7 +1105,9 @@ class TaskEngine:
                             success = True
 
                         elif task_type == "batch_status":
-                            target_enabled = bool(cfg.get("account_enabled"))
+                            if not isinstance(cfg.get("account_enabled"), bool):
+                                raise GraphAPIError("目标状态未核实，请重新创建任务")
+                            target_enabled = cfg["account_enabled"]
                             encoded_upn = _encode_user_ref(upn)
                             if not extra.get("status_updated"):
                                 await graph_client.request(

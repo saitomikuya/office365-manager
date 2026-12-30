@@ -3,7 +3,34 @@ import { api } from '../api/client'
 import type { BatchTask } from '../api/types'
 import { ConfirmDialog } from '../ui'
 
-export function ReviewDeletion({
+interface Props {
+  task: BatchTask
+  action: 'start' | 'resume' | 'retry'
+  onConfirm: () => Promise<void>
+  onCancel: () => void
+}
+
+export function ReviewTask({ task, action, onConfirm, onCancel }: Props) {
+  const [busy, setBusy] = useState(false)
+  if (task.task_type === 'batch_delete') return <ReviewDeletion task={task} retry={action === 'retry'}
+    onConfirm={onConfirm} onCancel={onCancel} />
+  const retry = action === 'retry'
+  const count = retry ? task.fail_count - task.pending_review : task.total_count - task.processed_count
+  const title = retry ? '重试失败项' : action === 'resume' ? '继续任务' : '启动任务'
+  const effect = task.task_type !== 'batch_status' ? task.task_type_label : task.config.account_enabled
+    ? '启用账号' : task.config.revoke_sessions ? '禁用并撤销会话' : '禁用账号'
+  return <ConfirmDialog open title={title} loading={busy} disabled={count < 1} message={<div className="space-y-1">
+    <strong>{task.org_name} · {task.name}</strong>
+    <div>{effect} · {retry ? '可重试' : '剩余'} {Math.max(0, count)} 人</div>
+    {task.pending_review > 0 && <div>跳过 {task.pending_review} 条待核实记录。</div>}
+    {retry && <div>已完成的步骤将保留。</div>}
+  </div>} confirmText={title} onCancel={onCancel} onConfirm={async () => {
+    setBusy(true)
+    try { await onConfirm() } finally { setBusy(false) }
+  }} />
+}
+
+function ReviewDeletion({
   task,
   retry,
   onConfirm,
@@ -36,6 +63,7 @@ export function ReviewDeletion({
   return (
     <ConfirmDialog
       open
+      disabled={!names.length && !error}
       title={retry ? '重试删除失败项' : '核对删除名单'}
       danger
       loading={busy}
@@ -43,6 +71,7 @@ export function ReviewDeletion({
         <div className="space-y-2">
           <div className="font-semibold">
             {task.org_name} · {task.name}
+            {!!task.pending_review && <div>跳过 {task.pending_review} 条待核实记录</div>}
           </div>
           <div className="max-h-44 overflow-y-auto rounded-lg border border-rose-200 bg-white p-2.5 text-xs font-mono text-slate-700 space-y-1 scrollbar-thin">
             {error ? (

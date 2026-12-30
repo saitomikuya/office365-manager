@@ -19,10 +19,10 @@ import {
 import { api, downloadFile } from '../../api/client'
 import type { BatchTask, BatchTaskType, PaginatedResponse } from '../../api/types'
 import { OrgFormModal, OrgImportModal } from '../../components/OrgModals'
-import { ReviewDeletion } from '../../components/ReviewDeletion'
+import { ReviewTask } from '../../components/ReviewDeletion'
 import { useToast } from '../../components/Toast'
 import { useOrg } from '../../context/OrgContext'
-import { useDebouncedValue } from '../../lib/hooks'
+import { useDebouncedValue, useMedia } from '../../lib/hooks'
 import { invalidate, useQuery } from '../../lib/query'
 import {
   Badge,
@@ -86,18 +86,22 @@ export function TasksPage() {
   const [orgFormOpen, setOrgFormOpen] = useState(false)
   const [orgImportOpen, setOrgImportOpen] = useState(false)
 
+  const compact = useMedia('(max-width: 1119px)')
+  const waiting = searchInput.trim() !== search
   useEffect(() => {
-    setPage(1)
-  }, [search, orgFilter, statusFilter, typeFilter])
+    setReviewTarget(null)
+    setDeletingTask(null)
+    setCancelTarget(null)
+  }, [searchInput, orgFilter, statusFilter, typeFilter, page])
 
   const queryKey = `tasks:${page}:${orgFilter}:${statusFilter}:${typeFilter}:${search}`
   const { data, error, loading, fetching, refetch } = useQuery<PaginatedResponse<BatchTask>>(
-    queryKey,
+    waiting ? null : queryKey,
     (signal) =>
       api.listTasks({ page, org_id: orgFilter, status: statusFilter, task_type: typeFilter, search }, signal),
     {
       staleTime: 10_000,
-      keepPrevious: true,
+      keepPrevious: false,
       refetchInterval: (d) => (d.items.some((t) => t.status === 'running') ? 3_000 : 30_000),
     },
   )
@@ -222,15 +226,15 @@ export function TasksPage() {
             <div className="relative flex-1 min-w-[160px] max-w-xs">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <Input
-                data-search-input="true"
+                aria-label="搜索任务或组织" data-search-input="true"
                 value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
+                onChange={(e) => { setPage(1); setSearchInput(e.target.value) }}
                 placeholder="搜索任务名或组织…"
                 className="pl-8 text-xs"
               />
             </div>
             {orgs.length > 1 && (
-              <Select value={orgFilter} onChange={(e) => setOrgFilter(e.target.value)} className="w-auto text-xs">
+              <Select aria-label="按组织筛选" value={orgFilter} onChange={(e) => { setPage(1); setOrgFilter(e.target.value) }} className="w-auto text-xs">
                 <option value="">全部组织</option>
                 {orgs.map((o) => (
                   <option key={o.id} value={o.id}>
@@ -239,7 +243,7 @@ export function TasksPage() {
                 ))}
               </Select>
             )}
-            <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="w-auto text-xs">
+            <Select aria-label="按状态筛选" value={statusFilter} onChange={(e) => { setPage(1); setStatusFilter(e.target.value) }} className="w-auto text-xs">
               <option value="">全部状态</option>
               <option value="pending">未启动</option>
               <option value="running">运行中</option>
@@ -247,8 +251,9 @@ export function TasksPage() {
               <option value="completed">已完成</option>
               <option value="cancelled">已终止</option>
               <option value="failed">失败</option>
+              <option value="review">待核实</option>
             </Select>
-            <Select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className="w-auto text-xs">
+            <Select aria-label="按类型筛选" value={typeFilter} onChange={(e) => { setPage(1); setTypeFilter(e.target.value) }} className="w-auto text-xs">
               <option value="">全部类型</option>
               {TASK_TYPES.map((t) => (
                 <option key={t.value} value={t.value}>
@@ -280,7 +285,7 @@ export function TasksPage() {
               {error}
             </Notice>
           </div>
-        ) : (loading || loadingOrgs) && tasks.length === 0 ? (
+        ) : (waiting || loading || loadingOrgs) && tasks.length === 0 ? (
           <TableSkeleton rows={5} cols={6} />
         ) : tasks.length === 0 ? (
           orgs.length === 0 ? (
@@ -353,13 +358,11 @@ export function TasksPage() {
                   )
                 })}
               </div>
-              <p className="text-xs text-slate-400 text-center pt-1">暂无历史任务，点击上方卡片即可创建</p>
             </div>
           )
         ) : (
           <>
-            {/* Mobile compact task rows */}
-            <div className="md:hidden divide-y divide-slate-100">
+            {compact ? <div className="divide-y divide-slate-100">
               {tasks.map((t) => {
                 const isBusy = busyId === t.id
                 const primaryAction =
@@ -369,7 +372,7 @@ export function TasksPage() {
                       ? { label: '暂停', icon: <Pause className="w-3 h-3" />, key: 'pause' as const }
                       : t.status === 'paused'
                         ? { label: '继续', icon: <Play className="w-3 h-3" />, key: 'resume' as const }
-                        : ['completed', 'failed', 'cancelled'].includes(t.status) && t.fail_count > 0
+                        : ['completed', 'failed', 'cancelled'].includes(t.status) && t.fail_count > t.pending_review
                           ? { label: '重试', icon: <RotateCcw className="w-3 h-3" />, key: 'retry' as const }
                           : null
                 return (
@@ -404,12 +407,7 @@ export function TasksPage() {
                           loading={isBusy}
                           icon={primaryAction.icon}
                           onClick={() => {
-                            if (
-                              t.task_type === 'batch_delete' &&
-                              (primaryAction.key === 'start' ||
-                                primaryAction.key === 'resume' ||
-                                primaryAction.key === 'retry')
-                            ) {
+                            if (primaryAction.key !== 'pause') {
                               setReviewTarget({ task: t, action: primaryAction.key })
                             } else {
                               void runAction(t.id, primaryAction.key)
@@ -423,10 +421,7 @@ export function TasksPage() {
                   </div>
                 )
               })}
-            </div>
-
-            {/* PC / Tablet dense table */}
-            <div className="hidden md:block tbl-wrap" key={queryKey}>
+            </div> : <div className="tbl-wrap" key={queryKey}>
               <table className="tbl">
                 <thead>
                   <tr>
@@ -448,7 +443,7 @@ export function TasksPage() {
                           ? { label: '暂停', icon: <Pause className="w-3 h-3" />, key: 'pause' as const }
                           : t.status === 'paused'
                             ? { label: '继续', icon: <Play className="w-3 h-3" />, key: 'resume' as const }
-                            : ['completed', 'failed', 'cancelled'].includes(t.status) && t.fail_count > 0
+                            : ['completed', 'failed', 'cancelled'].includes(t.status) && t.fail_count > t.pending_review
                               ? { label: '重试失败项', icon: <RotateCcw className="w-3 h-3" />, key: 'retry' as const }
                               : null
 
@@ -502,12 +497,7 @@ export function TasksPage() {
                                 loading={isBusy}
                                 icon={primaryAction.icon}
                                 onClick={() => {
-                                  if (
-                                    t.task_type === 'batch_delete' &&
-                                    (primaryAction.key === 'start' ||
-                                      primaryAction.key === 'resume' ||
-                                      primaryAction.key === 'retry')
-                                  ) {
+                                  if (primaryAction.key !== 'pause') {
                                     setReviewTarget({ task: t, action: primaryAction.key })
                                   } else {
                                     void runAction(t.id, primaryAction.key)
@@ -572,7 +562,7 @@ export function TasksPage() {
                   })}
                 </tbody>
               </table>
-            </div>
+            </div>}
           </>
         )}
 
@@ -633,9 +623,9 @@ export function TasksPage() {
       />
 
       {reviewTarget && (
-        <ReviewDeletion
+        <ReviewTask
           task={reviewTarget.task}
-          retry={reviewTarget.action === 'retry'}
+          action={reviewTarget.action}
           onCancel={() => setReviewTarget(null)}
           onConfirm={() => runAction(reviewTarget.task.id, reviewTarget.action)}
         />

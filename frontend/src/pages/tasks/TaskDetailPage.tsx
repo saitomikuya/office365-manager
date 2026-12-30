@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { api, downloadFile, requestText } from '../../api/client'
 import type { BatchTaskDetail } from '../../api/types'
-import { ReviewDeletion } from '../../components/ReviewDeletion'
+import { ReviewTask } from '../../components/ReviewDeletion'
 import { useToast } from '../../components/Toast'
 import { markOrgSyncing } from '../../lib/optimistic'
 import { invalidate, useQuery } from '../../lib/query'
@@ -71,10 +71,9 @@ export function TaskDetailPage() {
     }
   }
 
-  const [itemFilter, setItemFilter] = useState<'all' | 'success' | 'failed'>('all')
+  const [itemFilter, setItemFilter] = useState<'all' | 'success' | 'failed' | 'review'>('all')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmCancel, setConfirmCancel] = useState(false)
-  const [confirmRetry, setConfirmRetry] = useState(false)
   const [check, setCheck] = useState<'start' | 'resume' | 'retry' | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -92,7 +91,7 @@ export function TaskDetailPage() {
     (signal) => api.getTaskDetail(id, signal, itemFilter),
     {
       staleTime: 2_000,
-      keepPrevious: true,
+      keepPrevious: false,
       refetchInterval: (t) =>
         t.status === 'running' ? 2_500 : t.status === 'paused' || t.status === 'pending' ? 30_000 : 0,
     },
@@ -103,7 +102,7 @@ export function TaskDetailPage() {
     if (!task) return
     const prev = prevStatusRef.current
     if (prev === 'running' && task.status === 'completed') {
-      showToast(`任务已完成：成功 ${task.success_count}，失败 ${task.fail_count}`, task.fail_count ? 'warning' : 'success')
+      showToast(`成功 ${task.success_count} · 失败 ${task.fail_count - task.pending_review} · 待核实 ${task.pending_review}`, task.fail_count ? 'warning' : 'success')
     } else if (prev === 'running' && task.status === 'failed') {
       showToast(`任务失败：${task.name}`, 'error')
     }
@@ -178,7 +177,6 @@ export function TaskDetailPage() {
       } else await api.cancelTask(id)
       if (action !== 'retry') showToast('已提交', 'success')
       setConfirmCancel(false)
-      setConfirmRetry(false)
       setCheck(null)
       await refetch(true)
     } catch (err: any) {
@@ -213,7 +211,7 @@ export function TaskDetailPage() {
   const filteredItems = useMemo(() => {
     if (!task) return []
     if (itemFilter === 'all') return task.recent_items
-    return task.recent_items.filter((it) => it.status === itemFilter)
+    return task.recent_items.filter(it => itemFilter === 'review' ? it.pending_review : !it.pending_review && it.status === itemFilter)
   }, [task, itemFilter])
 
   if (!Number.isSafeInteger(id) || id < 1) {
@@ -262,6 +260,7 @@ export function TaskDetailPage() {
   const hasCredentials =
     task.processed_count > 0 &&
     (task.task_type.startsWith('batch_create') || task.task_type === 'batch_reset_password')
+  const retryable = Math.max(0, task.fail_count - task.pending_review)
   const showCredBanner = hasCredentials && ['completed', 'cancelled', 'failed'].includes(task.status)
 
   return (
@@ -294,7 +293,7 @@ export function TaskDetailPage() {
               variant="primary"
               loading={busy}
               icon={<Play className="w-4 h-4" />}
-              onClick={() => (task.task_type === 'batch_delete' ? setCheck('start') : runAction('start'))}
+              onClick={() => setCheck('start')}
             >
               启动
             </Button>
@@ -315,7 +314,7 @@ export function TaskDetailPage() {
                 variant="primary"
                 loading={busy}
                 icon={<Play className="w-4 h-4" />}
-                onClick={() => (task.task_type === 'batch_delete' ? setCheck('resume') : runAction('resume'))}
+                onClick={() => setCheck('resume')}
               >
                 继续
               </Button>
@@ -324,14 +323,14 @@ export function TaskDetailPage() {
               </Button>
             </>
           )}
-          {['completed', 'failed', 'cancelled'].includes(task.status) && task.fail_count > 0 && (
+          {['completed', 'failed', 'cancelled'].includes(task.status) && retryable > 0 && (
             <Button
               variant="primary"
               loading={busy}
               icon={<RotateCcw className="w-4 h-4" />}
-              onClick={() => (task.task_type === 'batch_delete' ? setCheck('retry') : setConfirmRetry(true))}
+              onClick={() => setCheck('retry')}
             >
-              重试失败项 ({task.fail_count})
+              重试失败项 ({retryable})
             </Button>
           )}
           {task.status !== 'running' && (
@@ -380,6 +379,9 @@ export function TaskDetailPage() {
         </Notice>
       )}
 
+      {task.pending_review > 0 && <Notice tone="warning" action={<Button size="sm" onClick={() => setItemFilter('review')}>查看记录</Button>}>
+        {task.pending_review} 条写入结果待核实，重试会自动跳过。请核对账号状态，密码重置需人工确认。
+      </Notice>}
       {showCredBanner && (
         <Notice
           tone={task.fail_count > 0 ? 'warning' : 'success'}
@@ -389,9 +391,7 @@ export function TaskDetailPage() {
             </Button>
           }
         >
-          {task.status === 'completed' ? '已完成' : task.status_label} · 成功 {task.success_count} / 失败{' '}
-          {task.fail_count}
-          {task.status === 'completed' && '（微软目录索引约需 5–30 秒同步，前往用户列表将自动刷新）'}
+          {task.status_label} · 成功 {task.success_count} · 失败 {retryable} · 待核实 {task.pending_review}
         </Notice>
       )}
 
@@ -415,7 +415,7 @@ export function TaskDetailPage() {
           </div>
           <div className="bg-slate-50/70 border border-slate-200/70 rounded-xl p-3">
             <div className="text-xs text-slate-500">失败</div>
-            <div className="text-2xl font-semibold text-rose-600 tabular-nums mt-0.5">{task.fail_count}</div>
+            <div className="text-2xl font-semibold text-rose-600 tabular-nums mt-0.5">{retryable}</div>
           </div>
           <div className="col-span-2 sm:col-span-1 bg-slate-50/70 border border-slate-200/70 rounded-xl p-3">
             <div className="text-xs text-slate-500">速率 / 剩余</div>
@@ -462,7 +462,7 @@ export function TaskDetailPage() {
       {/* Failure aggregation */}
       {task.failures.length > 0 && (
         <Card className="border-rose-200 space-y-2.5">
-          <h2 className="text-sm font-semibold text-rose-800">失败原因统计</h2>
+          <h2 className="text-sm font-semibold text-rose-800">待处理原因</h2>
           <div className="space-y-1.5">
             {task.failures.map((f, idx) => (
               <div
@@ -484,7 +484,7 @@ export function TaskDetailPage() {
         <Card padding={false} className="overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-semibold text-slate-800">
-              最近 100 条{itemFilter === 'failed' ? '失败' : itemFilter === 'success' ? '成功' : ''}记录
+              最近 100 条{itemFilter === 'review' ? '待核实' : itemFilter === 'failed' ? '失败' : itemFilter === 'success' ? '成功' : ''}记录
             </span>
             <Segmented
               size="sm"
@@ -492,9 +492,10 @@ export function TaskDetailPage() {
                 { value: 'all', label: '全部' },
                 { value: 'success', label: '成功' },
                 { value: 'failed', label: '失败' },
+                ...(task.pending_review ? [{ value: 'review', label: '待核实' }] : []),
               ]}
               value={itemFilter}
-              onChange={(v) => setItemFilter(v as 'all' | 'success' | 'failed')}
+              onChange={(v) => setItemFilter(v as 'all' | 'success' | 'failed' | 'review')}
             />
           </div>
           <div className="max-h-96 overflow-auto scrollbar-thin">
@@ -518,8 +519,8 @@ export function TaskDetailPage() {
                     <tr key={it.id}>
                       <td className="font-mono text-slate-700 break-all">{it.target_upn}</td>
                       <td className="whitespace-nowrap">
-                        <Badge tone={it.status === 'success' ? 'success' : 'danger'}>
-                          {it.status === 'success' ? '成功' : '失败'}
+                        <Badge tone={it.pending_review ? 'warning' : it.status === 'success' ? 'success' : 'danger'}>
+                          {it.pending_review ? '待核实' : it.status === 'success' ? '成功' : '失败'}
                         </Badge>
                       </td>
                       <td className="text-slate-600 break-all">{it.message || '—'}</td>
@@ -543,9 +544,9 @@ export function TaskDetailPage() {
       </div>
 
       {check && (
-        <ReviewDeletion
+        <ReviewTask
           task={task}
-          retry={check === 'retry'}
+          action={check}
           onCancel={() => setCheck(null)}
           onConfirm={() => (check === 'retry' ? runAction('retry') : runAction(check))}
         />
@@ -608,16 +609,6 @@ export function TaskDetailPage() {
           </Field>
         </form>
       </Modal>
-
-      <ConfirmDialog
-        open={confirmRetry}
-        title="重试失败项"
-        message={`将重置 ${task.fail_count} 条失败记录并立即重新执行。`}
-        confirmText="开始重试"
-        loading={busy}
-        onConfirm={() => runAction('retry')}
-        onCancel={() => setConfirmRetry(false)}
-      />
 
       <ConfirmDialog
         open={confirmCancel}

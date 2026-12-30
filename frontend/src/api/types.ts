@@ -226,6 +226,7 @@ export interface BatchTask {
   status_label: string
   config: Record<string, any>
   total_count: number
+  pending_review: number
   skipped_count?: number
   processed_count: number
   success_count: number
@@ -241,7 +242,6 @@ export interface BatchTask {
 }
 
 export interface BatchTaskDetail extends BatchTask {
-  pending_review: number
   failures: { reason: string; count: number }[]
   logs: string[]
   log_truncated: boolean
@@ -335,6 +335,7 @@ export interface DashboardData {
     global: number
   }
   task_stats: {
+    pending_review: number
     total: number
     running: number
     paused: number

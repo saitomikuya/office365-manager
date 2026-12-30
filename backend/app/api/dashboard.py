@@ -6,14 +6,14 @@ from sqlalchemy.orm import Session, defer
 
 from app.core.security import get_current_admin
 from app.db.database import get_db
-from app.db.models import AdminUser, AuditLog, BatchTask, Organization, to_utc_iso
+from app.db.models import AdminUser, AuditLog, BatchTask, BatchTaskItem, Organization, to_utc_iso
 from app.services.audit_service import masked_target
 from app.services.cache import org_cache, user_cache
 from app.services.graph_client import graph_client
 from app.services.overview import list_overview
 from app.services.fleet import running_scans
 from app.services.org_service import serialize_org
-from app.services.task_engine import serialize_task
+from app.services.task_engine import serialize_tasks, uncertain_item
 
 router = APIRouter(prefix="/api/dashboard", tags=["仪表盘"])
 
@@ -33,6 +33,8 @@ def get_dashboard(admin: str = Depends(get_current_admin), db: Session = Depends
     recent_tasks = list(db.scalars(select(BatchTask).order_by(desc(BatchTask.created_at)).limit(6)).all())
     running_tasks_count = db.scalar(select(func.count(BatchTask.id)).where(BatchTask.status == "running")) or 0
     paused_tasks_count = db.scalar(select(func.count(BatchTask.id)).where(BatchTask.status == "paused")) or 0
+    review_count = db.scalar(select(func.count()).select_from(BatchTaskItem).where(
+        BatchTaskItem.status == "failed", uncertain_item())) or 0
     total_tasks_count = db.scalar(select(func.count(BatchTask.id))) or 0
 
     recent_logs = list(db.scalars(select(AuditLog).order_by(desc(AuditLog.timestamp)).limit(8)).all())
@@ -51,9 +53,10 @@ def get_dashboard(admin: str = Depends(get_current_admin), db: Session = Depends
             "total": total_tasks_count,
             "running": running_tasks_count,
             "paused": paused_tasks_count,
+            "pending_review": review_count,
         },
         "error_orgs": error_orgs,
-        "recent_tasks": [serialize_task(t) for t in recent_tasks],
+        "recent_tasks": serialize_tasks(db, recent_tasks),
         "recent_logs": [
             {
                 "id": log.id,
