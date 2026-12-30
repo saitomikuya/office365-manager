@@ -537,15 +537,15 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(body),
       }),
-    revokeCodes: (campaignId: string, code_ids: number[], revoked = true) =>
+    revokeCodes: (campaignId: string, code_ids: number[], versions: Record<number, string>, revoked = true) =>
       request<{ ok: boolean; updated: number }>(`/api/self-register/campaigns/${campaignId}/codes/revoke`, {
         method: 'POST',
-        body: JSON.stringify({ code_ids, revoked }),
+        body: JSON.stringify({ code_ids, versions, revoked }),
       }),
-    deleteCodes: (campaignId: string, code_ids: number[]) =>
+    deleteCodes: (campaignId: string, code_ids: number[], versions: Record<number, string>) =>
       request<{ ok: boolean; deleted: number }>(`/api/self-register/campaigns/${campaignId}/codes/delete`, {
         method: 'POST',
-        body: JSON.stringify({ code_ids }),
+        body: JSON.stringify({ code_ids, versions }),
       }),
     review: (id: number, action: 'check' | 'repair' | 'release' | 'confirm', confirmation = '', object_id = '') =>
       request<{ status: string; message: string }>(`/api/self-register/records/${id}/review`, {

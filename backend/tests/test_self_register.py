@@ -44,6 +44,8 @@ def _mock_graph_env(
     fail_assign_msg="License assignment failed",
     deleted_filter_400=False,
 ):
+    from app.services.cache import org_cache
+    org_cache.clear()  # A new simulated directory replaces any earlier preflight response.
     active_set = {u.lower() for u in (active_upns or [])}
     nick_set = {n.lower() for n in (active_nicks or [])}
     group_nick_set = {n.lower() for n in (group_nicks or [])}
@@ -116,6 +118,12 @@ def _mock_graph_env(
     monkeypatch.setattr(graph_client, "request", fake_request)
     monkeypatch.setattr(graph_client, "get_all_pages", fake_get_all_pages)
     return state
+
+
+@pytest.fixture(autouse=True)
+def default_publishing_directory(monkeypatch):
+    # Campaign publication now checks verified domains and available subscriptions.
+    _mock_graph_env(monkeypatch)
 
 
 def test_campaign_crud_clone_and_codes(auth_client, create_sample_org):
@@ -710,3 +718,38 @@ def test_missing_user_does_not_mean_refund(auth_client, create_sample_org, monke
     assert auth_client.post(path, json=body).status_code == 409
     assert auth_client.get(entry).json()["used_count"] == 0
     assert auth_client.get(entry + "/codes").json()["items"][0]["used_count"] == 0
+
+
+def test_publication_checks_current_configuration(auth_client, create_sample_org, monkeypatch):
+    org_id = create_sample_org()["id"]
+    camp = _make_campaign(auth_client, org_id, enabled=False)
+    endpoint = f"/api/self-register/campaigns/{camp['id']}"
+    for change, reason in [
+        ({"allowed_domains": ["fake.example.com"], "default_domain": "fake.example.com"}, "验证"),
+        ({"sku_ids": ["sku-removed"]}, "许可"),
+        ({"turnstile_enabled": True}, "Turnstile"),
+    ]:
+        response = auth_client.put(endpoint, json={**change, "enabled": True})
+        assert response.status_code == 400 and reason in response.text
+        assert not auth_client.get(endpoint).json()["enabled"]
+    _mock_graph_env(monkeypatch, sku_available=0)
+    response = auth_client.put(endpoint, json={"enabled": True})
+    assert response.status_code == 400 and "余量不足" in response.text
+    _mock_graph_env(monkeypatch, sku_available=1)
+    assert auth_client.put(endpoint, json={"enabled": True}).json()["enabled"]
+
+
+def test_code_confirmations_reject_stale_lists(auth_client, create_sample_org):
+    camp = _make_campaign(auth_client, create_sample_org()["id"])
+    root = f"/api/self-register/campaigns/{camp['id']}/codes"
+    code = auth_client.post(root + "/shared", json={"code": "test-2356"}).json()
+    body = {"code_ids": [code["id"]], "versions": {code["id"]: code["version"]}}
+    assert auth_client.post(root + "/revoke", json=body).json()["updated"] == 1
+    assert auth_client.post(root + "/delete", json=body).status_code == 409
+    row = auth_client.get(root).json()["items"][0]
+    assert row["is_revoked"] and row["version"] != code["version"]
+    body["versions"][row["id"]] = row["version"]
+    assert auth_client.post(root + "/delete", json=body).json()["deleted"] == 1
+    auth_client.post(root + "/shared", json={"code": "test-2357"})
+    assert auth_client.post(root + "/delete", json=body).status_code == 409
+    assert auth_client.get(root).json()["total"] == 1

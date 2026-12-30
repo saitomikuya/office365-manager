@@ -28,6 +28,7 @@ from app.services.self_register_service import (
     revoke_codes,
     submit_public_registration,
     update_campaign,
+    validate_publication,
 )
 
 router = APIRouter(prefix="/api", tags=["自助注册"])
@@ -76,6 +77,7 @@ class BatchGenerateCodesRequest(BaseModel):
 
 class CodeIdsRequest(BaseModel):
     code_ids: List[int]
+    versions: Optional[Dict[int, str]] = None
     revoked: bool = True
 
 
@@ -107,7 +109,7 @@ def api_list_campaigns(
 
 
 @router.post("/self-register/campaigns")
-def api_create_campaign(
+async def api_create_campaign(
     payload: CampaignPayload,
     request: Request,
     admin: str = Depends(get_current_admin),
@@ -115,6 +117,7 @@ def api_create_campaign(
 ) -> Dict[str, Any]:
     try:
         data = payload.model_dump(exclude_unset=True)
+        await validate_publication(db, data)
         created = create_campaign(db, data)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -145,7 +148,7 @@ def api_get_campaign(
 
 
 @router.put("/self-register/campaigns/{campaign_id}")
-def api_update_campaign(
+async def api_update_campaign(
     campaign_id: str,
     payload: CampaignPayload,
     request: Request,
@@ -154,6 +157,7 @@ def api_update_campaign(
 ) -> Dict[str, Any]:
     try:
         data = payload.model_dump(exclude_unset=True)
+        await validate_publication(db, data, campaign_id)
         updated = update_campaign(db, campaign_id, data)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -310,7 +314,7 @@ def api_revoke_codes(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     try:
-        count = revoke_codes(db, campaign_id, payload.code_ids, revoked=payload.revoked)
+        count = revoke_codes(db, campaign_id, payload.code_ids, revoked=payload.revoked, versions=payload.versions)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     record_audit(
@@ -334,7 +338,7 @@ def api_delete_codes(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     try:
-        count = delete_codes(db, campaign_id, payload.code_ids)
+        count = delete_codes(db, campaign_id, payload.code_ids, versions=payload.versions)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     record_audit(

@@ -82,7 +82,7 @@ export function PublicRegisterPage() {
 
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
-  const [retryableRollback, setRetryableRollback] = useState(false)
+  const [awaitingReview, setAwaitingReview] = useState(false)
   const [successData, setSuccessData] = useState<PublicRegisterSubmitResult | null>(null)
   const [copiedKey, setCopiedKey] = useState<string>('')
 
@@ -108,7 +108,7 @@ export function PublicRegisterPage() {
     setCheckResult(null)
     setCheckError('')
     setSubmitError('')
-    setRetryableRollback(false)
+    setAwaitingReview(false)
     setTurnstileToken('')
     setTurnstileLoadError('')
     api.publicRegister
@@ -129,7 +129,7 @@ export function PublicRegisterPage() {
 
   // Render Cloudflare Turnstile widget when enabled
   useEffect(() => {
-    if (!config?.available || !config.turnstile_enabled || !config.turnstile_site_key || successData) return
+    if (!config?.available || !config.turnstile_enabled || !config.turnstile_site_key || successData || awaitingReview || !checkResult?.available) return
     let cancelled = false
     setTurnstileLoadError('')
     loadTurnstileScript()
@@ -145,6 +145,7 @@ export function PublicRegisterPage() {
         }
         turnstileWidgetId.current = window.turnstile.render(turnstileRef.current, {
           sitekey: config.turnstile_site_key,
+          size: window.innerWidth < 410 ? 'compact' : 'normal',
           callback: (token: string) => setTurnstileToken(token),
           'expired-callback': () => setTurnstileToken(''),
           'error-callback': () => setTurnstileToken(''),
@@ -166,7 +167,7 @@ export function PublicRegisterPage() {
         turnstileWidgetId.current = null
       }
     }
-  }, [config?.available, config?.turnstile_enabled, config?.turnstile_site_key, successData])
+  }, [config?.available, config?.turnstile_enabled, config?.turnstile_site_key, successData, awaitingReview, checkResult?.available])
 
   const resetTurnstile = useCallback(() => {
     setTurnstileToken('')
@@ -185,6 +186,9 @@ export function PublicRegisterPage() {
     setCheckResult(null)
     setCheckError('')
     setChecking(false)
+    setTurnstileToken('')
+    setTurnstileLoadError('')
+    setSubmitError('')
   }, [prefix, domain, code, slug])
 
   const handleCopy = async (key: string, text: string) => {
@@ -204,7 +208,7 @@ export function PublicRegisterPage() {
       return
     }
     if (!cleanPrefix) {
-      setCheckError('请输入想要的邮箱前缀')
+      setCheckError('请输入邮箱前缀')
       return
     }
     const seq = ++checkSeqRef.current
@@ -235,9 +239,8 @@ export function PublicRegisterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!config || submitting) return
+    if (!config || submitting || checking || awaitingReview) return
     setSubmitError('')
-    setRetryableRollback(false)
 
     const cleanCode = code.trim()
     const cleanPrefix = prefix.trim()
@@ -246,11 +249,11 @@ export function PublicRegisterPage() {
       return
     }
     if (!cleanPrefix) {
-      setSubmitError('请输入想要的邮箱前缀')
+      setSubmitError('请输入邮箱前缀')
       return
     }
     if (!isPrefixVerified) {
-      setSubmitError('请先点击「检查可用性」确认邮箱前缀可用后再提交')
+      await handleCheckAvailability()
       return
     }
     if (config.display_name_mode === 'required' && !displayName.trim()) {
@@ -285,11 +288,12 @@ export function PublicRegisterPage() {
       setSuccessData(res)
     } catch (err: any) {
       const status = err instanceof ApiError ? err.status : 0
-      setSubmitError(err?.message || '注册未完成，请稍后重试')
-      setRetryableRollback(status === 503)
-      if (status === 409) {
-        setCheckResult(null)
-      }
+      const message = err?.message || '注册未完成，请联系管理员'
+      const held = /待核实|尚未确认|已保留|请勿重复|正在核实/.test(message)
+      const uncertain = held || !status || status === 408 || (status >= 500 && !/未消耗|余量不足|未配置|未通过/.test(message))
+      setAwaitingReview(uncertain)
+      setSubmitError(uncertain && !held ? '未收到完整结果，请联系管理员核实。请勿重复提交。' : message)
+      if (uncertain || status === 409) setCheckResult(null)
       resetTurnstile()
     } finally {
       setSubmitting(false)
@@ -306,7 +310,7 @@ export function PublicRegisterPage() {
       </header>
 
       <main className="flex-1 flex items-center justify-center px-4 pt-4 pb-16">
-        <div className="w-full max-w-[520px] bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-[0_16px_64px_rgba(42,67,124,0.08)]">
+        <div className="w-full min-w-0 break-words max-w-[520px] bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-7 shadow-[0_16px_64px_rgba(42,67,124,0.08)]">
           {loading ? (
             <div className="py-14 flex items-center justify-center">
               <LoadingSpinner text="正在加载注册页面…" />
@@ -329,6 +333,14 @@ export function PublicRegisterPage() {
                 {config.status_message || '当前注册入口暂未开放，请联系管理员。'}
               </p>
             </div>
+          ) : awaitingReview ? (
+            <section role="alert" className="space-y-3 text-center py-6">
+              <AlertTriangle size={32} className="mx-auto text-amber-700" />
+              <h1 className="font-semibold text-xl text-slate-900">注册结果待核实</h1>
+              <p className="font-mono break-all text-sm">{prefix.trim()}@{effectiveDomain}</p>
+              <p className="text-sm text-slate-600">{submitError}</p>
+              <p className="text-sm text-slate-600">请将账号告知管理员，不要发送密码或重复注册。</p>
+            </section>
           ) : successData ? (
             <div className="space-y-6">
               <div className="text-center space-y-2">
@@ -424,17 +436,7 @@ export function PublicRegisterPage() {
                 )}
               </div>
 
-              {submitError && (
-                <Notice tone={retryableRollback ? 'warning' : 'danger'}>
-                  {submitError}
-                  {retryableRollback && (
-                    <span className="block mt-1 text-xs opacity-90">
-                      您的表单内容已保留，可直接再次点击下方「提交注册」重试。
-                    </span>
-                  )}
-                </Notice>
-              )}
-
+              <fieldset className="min-w-0 space-y-4" disabled={submitting}>
               <Field label="注册码" htmlFor="reg-code" required>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -451,15 +453,15 @@ export function PublicRegisterPage() {
               </Field>
 
               <Field
-                label="想要的邮箱前缀"
+                label="邮箱前缀"
                 htmlFor="reg-prefix"
                 required
-                hint={`${config.prefix_min_len}–${config.prefix_max_len} 位，支持字母、数字、点号(.)、下划线(_)和连字符(-)，提交前需先检查可用性`}
+                hint={`${config.prefix_min_len}–${config.prefix_max_len} 位，可用字母、数字及 . _ -`}
               >
                 <div className="space-y-1.5">
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                     {config.allowed_domains.length > 1 ? (
-                      <div className="flex flex-1 min-w-0 gap-1.5">
+                      <div className="flex flex-col sm:flex-row flex-1 min-w-0 gap-1.5">
                         <div className="relative flex-1 min-w-0">
                           <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                           <Input
@@ -472,9 +474,10 @@ export function PublicRegisterPage() {
                             className="pl-9 font-mono"
                           />
                         </div>
-                        <div className="flex items-center gap-1 sm:w-[156px] shrink-0">
+                        <div className="flex items-center gap-1 sm:w-[190px] min-w-0">
                           <span className="text-sm text-slate-400 font-mono">@</span>
                           <Select
+                            aria-label="邮箱域名"
                             value={effectiveDomain}
                             onChange={(e) => setDomain(e.target.value)}
                             className="font-mono text-xs"
@@ -488,40 +491,16 @@ export function PublicRegisterPage() {
                         </div>
                       </div>
                     ) : (
-                      <div className="flex flex-1 min-w-0 h-9 rounded-lg border border-slate-200 hover:border-slate-300 bg-white overflow-hidden focus-within:ring-2 focus-within:ring-blue-500/25 focus-within:border-blue-500 transition-colors">
-                        <div className="relative flex-1 min-w-0 flex items-center">
-                          <Mail className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
-                          <input
-                            id="reg-prefix"
-                            value={prefix}
-                            onChange={(e) => setPrefix(e.target.value)}
-                            placeholder="例如：zhangsan"
-                            autoComplete="off"
-                            required
-                            className="w-full h-full !min-h-0 pl-9 pr-2 bg-transparent text-slate-900 placeholder:text-slate-400 font-mono text-sm focus:outline-none min-w-0"
-                          />
-                        </div>
-                        <div className="px-2.5 inline-flex items-center border-l border-slate-200 bg-slate-50 text-xs font-mono text-slate-600 shrink-0 select-none">
-                          @{effectiveDomain}
-                        </div>
+                      <div className="flex flex-col sm:flex-row sm:items-center min-w-0 w-full gap-2">
+                        <Input id="reg-prefix" value={prefix} onChange={e => setPrefix(e.target.value)}
+                          placeholder="例如：zhangsan" autoComplete="off" required className="font-mono sm:flex-1 min-w-0"/>
+                        <span className="font-mono text-sm text-slate-600 break-all sm:max-w-[55%]">@{effectiveDomain}</span>
                       </div>
                     )}
-
-                    <Button
-                      type="button"
-                      variant={isPrefixVerified ? 'secondary' : 'primary'}
-                      size="md"
-                      loading={checking}
-                      onClick={handleCheckAvailability}
-                      className="shrink-0"
-                    >
-                      {isPrefixVerified ? <Check className="w-4 h-4 text-emerald-600" /> : <SearchCheck className="w-4 h-4" />}
-                      {isPrefixVerified ? '已通过' : '检查可用性'}
-                    </Button>
                   </div>
 
                   {(checkError || checkResult) && (
-                    <div className="text-xs flex items-center gap-1.5 pt-0.5">
+                    <div role="status" className="text-xs break-all flex items-center gap-1.5 pt-0.5">
                       {checkError && <span className="text-rose-600">{checkError}</span>}
                       {checkResult?.available && (
                         <span className="text-emerald-600 inline-flex items-center gap-1 font-medium">
@@ -540,6 +519,7 @@ export function PublicRegisterPage() {
                 </div>
               </Field>
 
+              {isPrefixVerified && <>
               {config.display_name_mode !== 'hidden' && (
                 <Field
                   label={config.display_name_mode === 'required' ? '显示名称' : '显示名称（可选）'}
@@ -624,7 +604,7 @@ export function PublicRegisterPage() {
                 </div>
               ) : (
                 <div className="text-xs text-slate-500 bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2.5">
-                  密码将由系统自动生成强密码，注册成功后在页面一次性展示。
+                  系统生成的密码仅在注册成功时显示一次。
                 </div>
               )}
 
@@ -635,15 +615,15 @@ export function PublicRegisterPage() {
                 </div>
               )}
 
-              <Button
-                type="submit"
-                variant="primary"
-                loading={submitting}
-                disabled={!isPrefixVerified || pwMismatch || (config.turnstile_enabled && !turnstileToken)}
-                className="w-full"
-              >
-                {submitting ? '正在开通账号并分配许可…' : isPrefixVerified ? '提交注册' : '请先检查邮箱可用性'}
-                {!submitting && isPrefixVerified && <ArrowRight className="w-4 h-4" />}
+              </>}
+              </fieldset>
+              {submitError && <div role="alert"><Notice tone="danger">{submitError}</Notice></div>}
+              <Button type="submit" variant="primary" formNoValidate={!isPrefixVerified}
+                loading={submitting || checking}
+                disabled={isPrefixVerified && (pwMismatch || (config.turnstile_enabled && !turnstileToken))}
+                className="w-full">
+                {checking ? '正在检查…' : submitting ? '正在开通账号…' : isPrefixVerified ? '提交注册' : '检查可用性'}
+                {!submitting && !checking && (isPrefixVerified ? <ArrowRight size={16} /> : <SearchCheck size={16} />)}
               </Button>
             </form>
           )}

@@ -356,6 +356,7 @@ export type RegistrationCampaignStatus =
   | 'active'
   | 'disabled'
   | 'org_missing'
+  | 'verification_missing'
   | 'not_started'
   | 'expired'
   | 'exhausted'
@@ -428,6 +429,7 @@ export interface RegistrationCampaignPayload {
 
 export interface RegistrationCode {
   id: number
+  version: string
   campaign_id: string
   code: string
   code_type: 'shared' | 'unique'

@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import io
 import json
 import re
@@ -76,6 +77,7 @@ _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _SLUG_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 
 _CAMPAIGN_STATUS_LABELS: Dict[str, str] = {
+    "verification_missing": "验证未配置",
     "active": "运行中",
     "disabled": "已停用",
     "org_missing": "组织已删除",
@@ -154,13 +156,14 @@ def generate_invite_code(prefix: str = "", length: int = 10) -> str:
 
 
 def get_turnstile_config(db: Session) -> Tuple[str, str]:
-    site_row = db.get(SystemSetting, "turnstile_site_key")
-    sec_row = db.get(SystemSetting, "turnstile_secret_key_enc")
-    site_key = (site_row.value if site_row else "").strip()
+    config = dict(db.execute(select(SystemSetting.key, SystemSetting.value).where(
+        SystemSetting.key.in_(["turnstile_site_key", "turnstile_secret_key_enc"]))).all())
+    site_key = (config.get("turnstile_site_key") or "").strip()
     secret_plain = ""
-    if sec_row and (sec_row.value or "").strip():
+    encrypted = (config.get("turnstile_secret_key_enc") or "").strip()
+    if encrypted:
         try:
-            secret_plain = cipher.decrypt(sec_row.value.strip())
+            secret_plain = cipher.decrypt(encrypted)
         except Exception:
             secret_plain = ""
     return site_key, secret_plain
@@ -433,10 +436,15 @@ def _campaign_totals(db, campaign_id=None):
             {row[0]: row[1:] for row in db.execute(records)})
 
 
-def serialize_campaign(db: Session, campaign: RegistrationCampaign, totals=None, org_ids=None) -> Dict[str, Any]:
+def serialize_campaign(db: Session, campaign: RegistrationCampaign, totals=None, org_ids=None, verification=None) -> Dict[str, Any]:
     org_exists = (campaign.org_id in org_ids if org_ids is not None
                   else bool(campaign.org_id and db.get(Organization, campaign.org_id) is not None))
     available, status_code, status_reason = compute_campaign_availability(campaign, org_exists)
+    if available and campaign.turnstile_enabled:
+        if verification is None:
+            verification = all(get_turnstile_config(db))
+        if not verification:
+            available, status_code, status_reason = False, "verification_missing", "请在安全设置补全 Turnstile 配置"
     codes, records = totals or _campaign_totals(db, campaign.id)
     total_codes, active_codes = codes.get(campaign.id, (0, 0))
     success_count, failed_count, pending_count = records.get(campaign.id, (0, 0, 0))
@@ -482,10 +490,29 @@ def serialize_campaign(db: Session, campaign: RegistrationCampaign, totals=None,
     }
 
 
+def _code_version(code: RegistrationCode) -> str:
+    # SQLite may reuse an integer ID after deletion. Bind confirmations to this row and usage.
+    fields = (code.campaign_id, code.id, code.code, to_utc_iso(code.created_at), code.used_count,
+              code.is_revoked, to_utc_iso(code.last_used_at), _compute_code_status(code))
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def _check_code_selection(db, campaign_id, ids, versions):
+    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    if versions is None:  # Compatibility with v2.7 clients.
+        return
+    rows = db.scalars(select(RegistrationCode).where(
+        RegistrationCode.campaign_id == campaign_id, RegistrationCode.id.in_(ids)))
+    current = {c.id: _code_version(c) for c in rows}
+    if current != versions or set(current) != set(ids):
+        raise HTTPException(409, "名单已变化，本次未处理。请刷新后重新选择。")
+
+
 def serialize_code(code: RegistrationCode, used_upns: Optional[List[str]] = None) -> Dict[str, Any]:
     st = _compute_code_status(code)
     return {
         "id": code.id,
+        "version": _code_version(code),
         "campaign_id": code.campaign_id,
         "code": code.code,
         "code_type": code.code_type,
@@ -537,7 +564,8 @@ def list_campaigns(db: Session) -> List[Dict[str, Any]]:
         return []
     totals = _campaign_totals(db)
     org_ids = set(db.scalars(select(Organization.id)))
-    return [serialize_campaign(db, r, totals, org_ids) for r in rows]
+    verification = all(get_turnstile_config(db)) if any(r.turnstile_enabled for r in rows) else None
+    return [serialize_campaign(db, r, totals, org_ids, verification) for r in rows]
 
 
 def get_campaign_detail(db: Session, campaign_id: str) -> Dict[str, Any]:
@@ -545,6 +573,52 @@ def get_campaign_detail(db: Session, campaign_id: str) -> Dict[str, Any]:
     if not campaign:
         raise LookupError("未找到该注册入口")
     return serialize_campaign(db, campaign)
+
+
+async def validate_publication(db, payload, campaign_id=None):
+    """Read just the dependencies of this entry before publishing an enabled configuration."""
+    from app.services.overview import config_version
+
+    existing = db.get(RegistrationCampaign, campaign_id) if campaign_id else None
+    if campaign_id and not existing:
+        raise LookupError("未找到该注册入口")
+    fields = _validate_campaign_payload(db, payload, existing=existing)
+    if not fields["enabled"]:
+        return
+    payload["slug"] = fields["slug"]
+    verify = fields["turnstile_enabled"]
+    if verify and not all(get_turnstile_config(db)):
+        raise ValueError("请先在安全设置补全 Turnstile 配置，或暂存为停用入口")
+    org_id = fields["org_id"]
+    version = config_version(db.get(Organization, org_id))
+    previous = review.campaign_config(existing) if existing else None
+    requested = _json_list(fields["sku_ids_json"])
+    db.rollback()  # Do not keep a SQLite read transaction open during network I/O.
+    try:
+        domains = await get_org_domains(org_id, force_refresh=True)
+        verified = {d["id"].lower() for d in domains["domains"] if d.get("is_verified")}
+        invalid = set(_json_list(fields["allowed_domains_json"])) - verified
+        if invalid:
+            raise ValueError("域名尚未通过组织验证，请重新选择。 " + "、".join(sorted(invalid)))
+        if requested:
+            licenses = {s["sku_id"]: s for s in await get_org_skus(org_id, force_refresh=True)}
+            for sid in requested:
+                item = licenses.get(sid)
+                if not item or item["capability_status"] not in ("Enabled", "Warning"):
+                    raise ValueError("默认许可不可用，请重新选择")
+                if fields["check_license_quota"] and item["available"] <= 0:
+                    raise ValueError(f"{item['product_name']} 余量不足，请补充席位或暂存为停用入口")
+    except GraphAPIError as exc:
+        raise HTTPException(503, "未能核实域名或许可，未开放入口。" + exc.message) from exc
+
+    # Reread configuration and commit the checked version under the same short write lock.
+    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    org = db.get(Organization, org_id)
+    current = db.get(RegistrationCampaign, campaign_id) if campaign_id else None
+    if (not org or config_version(org) != version
+            or (campaign_id and (not current or review.campaign_config(current) != previous))
+            or (verify and not all(get_turnstile_config(db)))):
+        raise HTTPException(409, "校验时配置发生变化，请刷新后核对")
 
 
 def create_campaign(db: Session, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -790,9 +864,10 @@ def batch_generate_codes(
     }
 
 
-def revoke_codes(db: Session, campaign_id: str, code_ids: List[int], revoked: bool = True) -> int:
+def revoke_codes(db: Session, campaign_id: str, code_ids: List[int], revoked: bool = True, versions=None) -> int:
     if not code_ids:
         return 0
+    _check_code_selection(db, campaign_id, code_ids, versions)
     if not db.get(RegistrationCampaign, campaign_id):
         raise LookupError("未找到该注册入口")
     res = db.execute(
@@ -808,9 +883,10 @@ def revoke_codes(db: Session, campaign_id: str, code_ids: List[int], revoked: bo
     return int(res.rowcount or 0)
 
 
-def delete_codes(db: Session, campaign_id: str, code_ids: List[int]) -> int:
+def delete_codes(db: Session, campaign_id: str, code_ids: List[int], versions=None) -> int:
     if not code_ids:
         return 0
+    _check_code_selection(db, campaign_id, code_ids, versions)
     if not db.get(RegistrationCampaign, campaign_id):
         raise LookupError("未找到该注册入口")
     if db.scalar(select(RegistrationHold.record_id).where(
@@ -1208,6 +1284,8 @@ def get_public_campaign_info(db: Session, slug: str) -> Dict[str, Any]:
     available, status_code, status_reason = compute_campaign_availability(campaign, org_exists)
     site_key, secret_plain = get_turnstile_config(db)
     turnstile_active = bool(campaign.turnstile_enabled and site_key and secret_plain)
+    if available and campaign.turnstile_enabled and not turnstile_active:
+        available, status_code, status_reason = False, "verification_missing", "人机验证服务未配置，请联系管理员"
     return {
         "slug": campaign.slug,
         "available": available,
@@ -1247,6 +1325,8 @@ async def check_prefix_availability(
         available, _, reason = compute_campaign_availability(campaign, org_exists)
         if not available:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=reason or "当前入口暂不可用")
+        if campaign.turnstile_enabled and not all(get_turnstile_config(db)):
+            raise HTTPException(503, "人机验证服务未配置，请联系管理员")
         code_row = _lookup_valid_code(db, campaign.id, code_raw)
         if not code_row:
             public_invalid_code_rate_limiter.record_failure(client_ip)
@@ -1298,6 +1378,8 @@ async def submit_public_registration(
 
         site_key, secret_plain = get_turnstile_config(db)
         need_turnstile = bool(campaign.turnstile_enabled)
+        if need_turnstile and not (site_key and secret_plain):
+            raise HTTPException(503, "人机验证服务未配置，请联系管理员")
         code_row = _lookup_valid_code(db, campaign.id, code_raw)
         if not code_row:
             public_invalid_code_rate_limiter.record_failure(client_ip)

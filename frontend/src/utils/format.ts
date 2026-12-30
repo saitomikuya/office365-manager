@@ -253,3 +253,11 @@ export function sortCoreSkusFirst<
 >(list: T[]): T[] {
   return [...list].sort((a, b) => Number(isFreeOrViralSku(a)) - Number(isFreeOrViralSku(b)))
 }
+
+export function localInputToIso(val: string): string | null {
+  const s = val.trim()
+  if (!s) return null
+  const dt = new Date(s)
+  if (Number.isNaN(dt.getTime())) return null
+  return dt.toISOString()
+}
