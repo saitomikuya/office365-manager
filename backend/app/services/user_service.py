@@ -17,6 +17,17 @@ _LICENSE_RETRY_DELAYS: Tuple[float, ...] = (1.5, 2.5, 4.0, 5.0, 6.0, 7.0, 8.0)
 _LICENSE_INITIAL_DELAY_RANGE: Tuple[float, float] = (0.6, 1.1)
 
 
+class DirectoryConflict(ValueError):
+    """The submitted editor snapshot no longer matches Microsoft Graph."""
+
+
+def _check_baseline(label, expected, current, removing):
+    if (expected is None and removing) or (expected is not None and set(expected) != current):
+        added = len(current - set(expected or []))
+        removed = len(set(expected or []) - current)
+        raise DirectoryConflict(f"{label}已变化（新增 {added}，移除 {removed}）。未覆盖，请刷新后重新核对。")
+
+
 def _safe_mail_nickname(local_part: str, fallback: str = "user") -> str:
     """Sanitize a UPN local part into a Graph/Exchange-compatible mailNickname."""
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "", (local_part or "").strip()).strip(".")
@@ -31,6 +42,8 @@ def _is_retryable_license_error(
     newly_created: bool,
     usage_location_just_set: bool,
 ) -> bool:
+    if exc.error_code == "WriteUncertain" or exc.status_code not in (400, 404, 409, 412, 423):
+        return False
     code = (exc.error_code or "").lower()
     msg = (exc.message or "").lower()
     if exc.status_code in (409, 412, 423) or "concurrency" in code or "concurrency" in msg or "try again" in msg:
@@ -124,9 +137,11 @@ async def get_tenant_country_code(creds: GraphCredentials) -> str:
                 normalized = code.strip().upper()
                 org_cache.set(cache_key, normalized, ttl_seconds=3600.0)
                 return normalized
-    except Exception:
+    except GraphAPIError:
+        raise
+    except (AttributeError, IndexError, TypeError):
         pass
-    return "US"
+    raise GraphAPIError("未能核实组织地区，请手动指定使用地区后重试")
 
 
 async def list_directory_roles(org_id: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
@@ -719,10 +734,12 @@ async def assign_roles_with_retry(
                 break
             except GraphAPIError as exc:
                 last_err = exc.message
-                if exc.status_code in (401, 403):
-                    break
+                if exc.error_code == "WriteUncertain" or (exc.status_code or 0) >= 500:
+                    raise GraphAPIError("角色分配结果待核实，请先刷新目录", error_code="WriteUncertain") from exc
                 if exc.status_code == 400 and "already exists" in exc.message.lower():
                     assigned = True
+                    break
+                if exc.status_code not in (404, 409, 412, 423):
                     break
                 if i < attempts - 1:
                     await asyncio.sleep(2.5)
@@ -777,8 +794,13 @@ async def create_user(
         payload["surname"] = surname.strip()
 
     created = await graph_client.request(creds, "POST", "/users", json_body=payload)
-    new_user_id = created.get("id")
+    new_user_id = created.get("id") if isinstance(created, dict) else None
+    if not new_user_id:
+        invalidate_org_user_cache(org_id)
+        raise GraphAPIError("账号创建结果待核实，请先查询账号，勿重复创建", error_code="WriteUncertain")
     warnings: List[str] = []
+    license_status = "skipped"
+    role_status = "skipped"
 
     if new_user_id and sku_ids:
         clean_skus = [sid for sid in sku_ids if sid]
@@ -791,13 +813,22 @@ async def create_user(
                     newly_created=True,
                 )
             except GraphAPIError as exc:
-                warnings.append(f"许可证分配失败: {exc.message}")
+                pending = exc.error_code == "WriteUncertain" or (exc.status_code or 0) >= 500
+                license_status = "pending" if pending else "failed"
+                warnings.append("许可分配结果待核实" if pending else f"许可未分配。{exc.message}")
+            else:
+                license_status = "success"
 
     if new_user_id and role_definition_ids:
         clean_roles = [r for r in role_definition_ids if r]
         if clean_roles:
-            role_errs = await assign_roles_with_retry(creds, new_user_id, clean_roles, attempts=4)
-            warnings.extend(role_errs)
+            try:
+                role_errs = await assign_roles_with_retry(creds, new_user_id, clean_roles, attempts=4)
+                warnings.extend(role_errs)
+                role_status = "failed" if role_errs else "success"
+            except GraphAPIError as exc:
+                role_status = "pending"
+                warnings.append(exc.message)
 
     invalidate_org_user_cache(org_id, include_roles=bool(role_definition_ids))
     return {
@@ -807,6 +838,10 @@ async def create_user(
         "password": initial_password,
         "usage_location": loc,
         "warnings": warnings,
+        "license_status": license_status,
+        "role_status": role_status,
+        "status": ("pending" if "pending" in (license_status, role_status)
+                   else "partial" if warnings else "success"),
     }
 
 
@@ -820,6 +855,7 @@ async def update_user(
     account_enabled: Optional[bool] = None,
     new_password: Optional[str] = None,
     force_change_password: bool = False,
+    original: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
     enc_user_id = encode_graph_ref(user_id)
@@ -842,6 +878,14 @@ async def update_user(
 
     if not patch:
         return {"updated": False}
+    if original is not None:
+        fields = [k for k in patch if k != "passwordProfile"]
+        if fields:
+            current = await graph_client.request(creds, "GET", f"/users/{enc_user_id}",
+                                                 params={"$select": ",".join(fields)})
+            for key in fields:
+                if key not in original or key not in current or (current[key] or "") != (original[key] or ""):
+                    raise DirectoryConflict("用户信息已变化，请刷新后核对。已保留其他管理员的更改。")
     await graph_client.request(creds, "PATCH", f"/users/{enc_user_id}", json_body=patch)
     invalidate_org_user_cache(org_id)
     return {"updated": True, "fields": list(patch.keys())}
@@ -860,24 +904,29 @@ async def update_user_licenses(
     add_sku_ids: Optional[List[str]] = None,
     remove_sku_ids: Optional[List[str]] = None,
     ensure_usage_location: Optional[str] = None,
+    original_sku_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
     enc_user_id = encode_graph_ref(user_id)
-    if target_sku_ids is not None:
+    user = None
+    if target_sku_ids is not None or original_sku_ids is not None or remove_sku_ids:
         user = await graph_client.request(creds, "GET", f"/users/{enc_user_id}",
-                                          params={"$select": "assignedLicenses,licenseAssignmentStates"})
+                                          params={"$select": "assignedLicenses,licenseAssignmentStates,usageLocation"})
         current_lics = user.get("assignedLicenses")
         if not isinstance(current_lics, list):
             raise ValueError("无法读取现有许可，已停止保存")
-        if inherited_only(user) - set(target_sku_ids):
-            raise ValueError("组继承的许可请在所属组内调整")
-        current_ids = {l.get("skuId") for l in current_lics if l.get("skuId")}
+        current_ids = {lic.get("skuId") for lic in current_lics if lic.get("skuId")}
+    if target_sku_ids is not None:
         target_ids = {s for s in target_sku_ids if s}
-        to_add = list(target_ids - current_ids)
-        to_remove = list(current_ids - target_ids)
+        to_add = sorted(target_ids - current_ids)
+        to_remove = sorted(current_ids - target_ids)
     else:
         to_add = [s for s in (add_sku_ids or []) if s]
         to_remove = [s for s in (remove_sku_ids or []) if s]
+    if user is not None:
+        _check_baseline("许可", original_sku_ids, current_ids, target_sku_ids is not None and to_remove)
+        if inherited_only(user).intersection(to_remove):
+            raise ValueError("组继承的许可请在所属组内调整")
 
     if set(to_add) & set(to_remove):
         raise ValueError("同一许可不能同时分配和回收")
@@ -887,7 +936,9 @@ async def update_user_licenses(
     # Ensure usageLocation exists when adding licenses
     loc_patched = False
     if to_add:
-        user_info = await graph_client.request(creds, "GET", f"/users/{enc_user_id}", params={"$select": "usageLocation"})
+        user_info = user if user is not None and "usageLocation" in user else await graph_client.request(
+            creds, "GET", f"/users/{enc_user_id}", params={"$select": "usageLocation"}
+        )
         if isinstance(user_info, dict) and not user_info.get("usageLocation"):
             loc = (ensure_usage_location or "").strip().upper() or await get_tenant_country_code(creds)
             await graph_client.request(creds, "PATCH", f"/users/{enc_user_id}", json_body={"usageLocation": loc})
@@ -904,7 +955,8 @@ async def update_user_licenses(
     return {"added": to_add, "removed": to_remove}
 
 
-async def update_user_roles(org_id: str, user_id: str, target_role_ids: List[str]) -> Dict[str, Any]:
+async def update_user_roles(org_id: str, user_id: str, target_role_ids: List[str],
+                            original_role_ids: Optional[List[str]] = None) -> Dict[str, Any]:
     creds, _ = get_org_credentials(org_id)
     safe_user_id = escape_odata_str(user_id)
     current = await graph_client.get_all_pages(
@@ -916,20 +968,25 @@ async def update_user_roles(org_id: str, user_id: str, target_role_ids: List[str
     for a in current:
         rid = a.get("roleDefinitionId")
         aid = a.get("id")
-        if rid and aid:
-            current_map[rid] = aid
+        if not rid or not aid or rid in current_map or a.get("directoryScopeId", "/") != "/":
+            raise DirectoryConflict("角色包含非全局范围或不完整的分配，请在目录中单独核实")
+        current_map[rid] = aid
 
     target_set = {r for r in target_role_ids if r}
     current_set = set(current_map.keys())
-    to_add = list(target_set - current_set)
-    to_remove = list(current_set - target_set)
-
+    to_add = sorted(target_set - current_set)
+    to_remove = sorted(current_set - target_set)
+    _check_baseline("角色", original_role_ids, current_set, to_remove)
     try:
-        for rid in to_remove:
-            await graph_client.request(creds, "DELETE", f"/roleManagement/directory/roleAssignments/{encode_graph_ref(current_map[rid])}")
         errs = await assign_roles_with_retry(creds, user_id, to_add, attempts=3)
         if errs:
-            raise GraphAPIError("; ".join(errs), status_code=400)
+            raise GraphAPIError("旧角色已保留。" + "。".join(errs), status_code=400)
+        for rid in to_remove:
+            try:
+                await graph_client.request(creds, "DELETE", f"/roleManagement/directory/roleAssignments/{encode_graph_ref(current_map[rid])}")
+            except GraphAPIError as exc:
+                raise GraphAPIError("角色变更未全部完成，请刷新核实。" + exc.message,
+                                    status_code=exc.status_code, error_code=exc.error_code) from exc
         return {"added": to_add, "removed": to_remove}
     finally:
         invalidate_org_user_cache(org_id, include_roles=True)
@@ -1115,6 +1172,8 @@ async def batch_deleted_users_action(
     if not clean_ids:
         return {"total": 0, "success": 0, "fail": 0, "results": []}
 
+    if len(set(uid.lower().strip() for uid in clean_ids)) != len(clean_ids):
+        raise ValueError("请勿重复选择同一账号")
     encoded_ids = [encode_graph_ref(uid) for uid in clean_ids]
     creds, _ = get_org_credentials(org_id)
     specs = [
@@ -1134,9 +1193,11 @@ async def batch_deleted_users_action(
         if 200 <= status_code < 300:
             results.append({"id": uid, "success": True, "message": "操作成功"})
         else:
-            results.append({"id": uid, "success": False, "message": extract_batch_error_message(status_code, body)})
+            results.append({"id": uid, "success": False, "pending": status_code >= 500,
+                            "message": extract_batch_error_message(status_code, body)})
 
     ok = sum(1 for r in results if r["success"])
     fail = len(results) - ok
     invalidate_org_user_cache(org_id)
-    return {"total": len(results), "success": ok, "fail": fail, "results": results}
+    return {"total": len(results), "success": ok, "fail": fail,
+            "pending": sum(1 for r in results if r.get("pending")), "results": results}

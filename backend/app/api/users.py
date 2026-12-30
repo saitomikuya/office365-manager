@@ -20,6 +20,7 @@ from app.services.cache import invalidate_org_user_cache
 from app.services.graph_client import GraphAPIError, extract_batch_error_message, graph_client
 from app.services.org_service import get_org_credentials
 from app.services.user_service import (
+    DirectoryConflict,
     assign_licenses_with_retry,
     batch_deleted_users_action,
     create_user,
@@ -63,9 +64,11 @@ class UpdateUserRequest(BaseModel):
     new_password: Optional[str] = None
     force_change_password: bool = False
     target_upn: Optional[str] = None
+    original: Optional[Dict[str, Any]] = None
 
 
 class UpdateLicensesRequest(BaseModel):
+    original_sku_ids: Optional[List[str]] = None
     target_sku_ids: Optional[List[str]] = None
     add_sku_ids: Optional[List[str]] = None
     remove_sku_ids: Optional[List[str]] = None
@@ -73,6 +76,7 @@ class UpdateLicensesRequest(BaseModel):
 
 
 class UpdateRolesRequest(BaseModel):
+    original_role_ids: Optional[List[str]] = None
     role_definition_ids: List[str]
 
 
@@ -161,7 +165,8 @@ async def add_user(
         org_id=org_id,
         org_name=org_name,
         target=result["user_principal_name"],
-        detail=f"licenses={len(payload.sku_ids)}, roles={len(payload.role_definition_ids)}",
+        status="warning" if result["warnings"] else "success",
+        detail=f"账号已创建，许可={result['license_status']}，角色={result['role_status']}",
         ip_address=get_client_ip(request),
     )
     return result
@@ -245,12 +250,14 @@ async def quick_batch_users(
                         results.append({
                             "id": uid,
                             "success": False,
-                            "message": "已禁用，但会话未撤销: " + extract_batch_error_message(r_code, r_body),
+                            "pending": r_code >= 500,
+                            "message": "已禁用，会话撤销结果需检查。" + extract_batch_error_message(r_code, r_body),
                         })
                         continue
                 results.append({"id": uid, "success": True, "message": "成功"})
             else:
-                results.append({"id": uid, "success": False, "message": extract_batch_error_message(status_code, body)})
+                results.append({"id": uid, "success": False, "pending": status_code >= 500,
+                                "message": extract_batch_error_message(status_code, body)})
     else:
         # Optimistic-first Graph /$batch for license assignment / removal
         to_add = [s for s in payload.sku_ids if s] if payload.action == "assign_licenses" else []
@@ -286,20 +293,26 @@ async def quick_batch_users(
                 err_code = str(body["error"].get("code") or "").lower()
             if to_add and status_code == 400 and ("usage location" in msg_lower or "usagelocation" in msg_lower):
                 need_loc.append((idx, uid))
-            elif status_code in (409, 412, 423) or "concurrency" in err_code or "concurrency" in msg_lower or "try again" in msg_lower:
+            elif status_code in (409, 412, 423) or (status_code == 400 and ("concurrency" in err_code or "concurrency" in msg_lower)):
                 retry_concurrency.append((idx, uid))
             else:
-                by_idx[idx] = {"id": uid, "success": False, "message": msg}
+                by_idx[idx] = {"id": uid, "success": False, "pending": status_code >= 500, "message": msg}
 
         sem = asyncio.Semaphore(8)
 
         if need_loc:
-            default_loc = await get_tenant_country_code(creds)
+            try:
+                default_loc = await get_tenant_country_code(creds)
+            except GraphAPIError as exc:
+                for idx, uid in need_loc:
+                    by_idx[idx] = {"id": uid, "success": False, "pending": exc.error_code == "WriteUncertain", "message": exc.message}
+                need_loc = []
+        if need_loc:
             patch_specs = [
                 {
                     "id": str(idx),
                     "method": "PATCH",
-                    "url": f"/users/{uid}",
+                    "url": f"/users/{encoded_ids[idx]}",
                     "headers": {"Content-Type": "application/json"},
                     "body": {"usageLocation": default_loc},
                 }
@@ -310,7 +323,8 @@ async def quick_batch_users(
             async def _retry_after_loc(idx: int, uid: str) -> None:
                 p_code, p_body = patch_res.get(str(idx), (500, None))
                 if not (200 <= p_code < 300):
-                    by_idx[idx] = {"id": uid, "success": False, "message": extract_batch_error_message(p_code, p_body)}
+                    by_idx[idx] = {"id": uid, "success": False, "pending": p_code >= 500,
+                                   "message": extract_batch_error_message(p_code, p_body)}
                     return
                 async with sem:
                     try:
@@ -323,7 +337,7 @@ async def quick_batch_users(
                         )
                         by_idx[idx] = {"id": uid, "success": True, "message": "成功"}
                     except GraphAPIError as exc:
-                        by_idx[idx] = {"id": uid, "success": False, "message": exc.message}
+                        by_idx[idx] = {"id": uid, "success": False, "pending": exc.error_code == "WriteUncertain", "message": exc.message}
 
             await asyncio.gather(*[_retry_after_loc(idx, uid) for idx, uid in need_loc])
 
@@ -339,7 +353,7 @@ async def quick_batch_users(
                         )
                         by_idx[idx] = {"id": uid, "success": True, "message": "成功"}
                     except GraphAPIError as exc:
-                        by_idx[idx] = {"id": uid, "success": False, "message": exc.message}
+                        by_idx[idx] = {"id": uid, "success": False, "pending": exc.error_code == "WriteUncertain", "message": exc.message}
 
             await asyncio.gather(*[_retry_conc(idx, uid) for idx, uid in retry_concurrency])
 
@@ -347,6 +361,7 @@ async def quick_batch_users(
 
     ok_count = sum(1 for r in results if r["success"])
     fail_count = len(results) - ok_count
+    pending = sum(1 for r in results if r.get("pending"))
     invalidate_org_user_cache(org_id)
 
     record_audit(
@@ -356,10 +371,10 @@ async def quick_batch_users(
         actor=admin,
         org_id=org_id,
         org_name=org_name,
-        detail=f"共 {len(results)} 个，成功 {ok_count}，失败 {fail_count}",
+        detail=f"共 {len(results)} 个，成功 {ok_count}，失败 {fail_count - pending}，待核实 {pending}",
         ip_address=get_client_ip(request),
     )
-    return {"total": len(results), "success": ok_count, "fail": fail_count, "results": results}
+    return {"total": len(results), "success": ok_count, "fail": fail_count, "pending": pending, "results": results}
 
 
 @router.get("/users/export")
@@ -504,7 +519,10 @@ async def patch_user(
             account_enabled=payload.account_enabled,
             new_password=clean_pw,
             force_change_password=payload.force_change_password,
+            original=payload.original,
         )
+    except DirectoryConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except GraphAPIError as exc:
@@ -543,7 +561,10 @@ async def put_user_licenses(
             add_sku_ids=payload.add_sku_ids,
             remove_sku_ids=payload.remove_sku_ids,
             ensure_usage_location=payload.ensure_usage_location,
+            original_sku_ids=payload.original_sku_ids,
         )
+    except DirectoryConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except GraphAPIError as exc:
@@ -572,7 +593,9 @@ async def put_user_roles(
 ) -> Dict[str, Any]:
     try:
         _, org_name = get_org_credentials(org_id)
-        res = await update_user_roles(org_id, user_id, payload.role_definition_ids)
+        res = await update_user_roles(org_id, user_id, payload.role_definition_ids, payload.original_role_ids)
+    except DirectoryConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except GraphAPIError as exc:

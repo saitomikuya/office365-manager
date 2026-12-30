@@ -22,6 +22,7 @@ from app.core.security import check_password_complexity, cipher, generate_strong
 from app.db.database import db_session
 from app.db.models import BatchTask, BatchTaskItem, Organization, to_utc_iso, utcnow
 from app.services.cache import invalidate_org_user_cache
+from app.services.graph_gate import background_reads
 from app.services.graph_client import (
     GraphAPIError,
     GraphCredentials,
@@ -442,7 +443,7 @@ def create_batch_task(
     elif task_type == "batch_status":
         if not prebuilt_items:
             raise ValueError("请提供要操作的账号列表")
-        if "account_enabled" not in stored_config:
+        if not isinstance(stored_config.get("account_enabled"), bool):
             raise ValueError("请指定目标启用状态")
         total_count = len(prebuilt_items)
     else:
@@ -680,7 +681,8 @@ class TaskEngine:
 
             state = TaskRunState(task_id=task_id)
             state.pause_event.set()
-            state.async_task = asyncio.create_task(self._run_task(state), name=f"batch-task-{task_id}")
+            with background_reads():
+                state.async_task = asyncio.create_task(self._run_task(state), name=f"batch-task-{task_id}")
             self._runs[task_id] = state
 
     async def pause(self, task_id: int) -> None:
@@ -740,8 +742,11 @@ class TaskEngine:
                 if not failed_items:
                     raise ValueError("没有可重试的失败记录")
 
-                if any(json.loads(item.extra_json or "{}").get("uncertain") for item in failed_items):
+                safe = [row for row in failed_items if not json.loads(row.extra_json or "{}").get("uncertain")]
+                held_count = len(failed_items) - len(safe)
+                if not safe or (held_count and task.task_type == "batch_delete"):
                     raise ValueError("含结果待核实的操作，请先核对目录，避免重复执行")
+                failed_items = safe
                 # Freeze never-attempted rows after termination. They cannot be picked up by a retry.
                 if task.status == "cancelled":
                     db.query(BatchTaskItem).filter_by(task_id=task_id, status="pending").update(
@@ -761,8 +766,8 @@ class TaskEngine:
                     )
                 ) or 0
                 task.success_count = int(success_count)
-                task.processed_count = int(success_count)
-                task.fail_count = 0
+                task.processed_count = int(success_count) + held_count
+                task.fail_count = held_count
                 task.status = "paused"
                 task.completed_at = None
                 task.last_error = None
@@ -906,8 +911,12 @@ class TaskEngine:
 
             creds, _ = get_org_credentials(org_id)
             default_loc = (cfg.get("usage_location") or cfg.get("ensure_usage_location") or "").strip().upper()
-            if not default_loc and task_type in ("batch_create_rule", "batch_create_csv", "batch_license"):
-                default_loc = await get_tenant_country_code(creds)
+            if not default_loc and task_type in ("batch_create_rule", "batch_create_csv"):
+                try:
+                    default_loc = await get_tenant_country_code(creds)
+                except GraphAPIError:
+                    if task_type != "batch_create_csv":
+                        raise
 
             # Lazily populate items for rule create / delete all
             await asyncio.to_thread(self._prepare_pending_items, task_id, org_id, task_type, cfg, creds)
@@ -978,7 +987,9 @@ class TaskEngine:
                         if task_type in ("batch_create_rule", "batch_create_csv"):
                             pw_plain = cipher.decrypt(pw_enc) if pw_enc else generate_strong_password()
                             new_pw_enc = cipher.encrypt(pw_plain)
-                            loc = (extra.get("usage_location") or default_loc or "US").upper()
+                            loc = (extra.get("usage_location") or default_loc).upper()
+                            if not loc:
+                                raise GraphAPIError("使用地区未核实，请先指定地区")
                             local_part = upn.split("@", 1)[0]
                             payload: Dict[str, Any] = {
                                 "accountEnabled": True,
@@ -1012,7 +1023,7 @@ class TaskEngine:
                             if uid and sku_ids:
                                 await assign_licenses_with_retry(
                                     creds,
-                                    _encode_user_ref(uid),
+                                    uid,
                                     add_sku_ids=sku_ids,
                                     newly_created=True,
                                     stagger_newly_created=just_created,
@@ -1057,12 +1068,12 @@ class TaskEngine:
                                 u_info = await graph_client.request(creds, "GET", f"/users/{encoded_upn}", params={"$select": "id,usageLocation"})
                                 if isinstance(u_info, dict) and not u_info.get("usageLocation"):
                                     await graph_client.request(
-                                        creds, "PATCH", f"/users/{encoded_upn}", json_body={"usageLocation": default_loc or "US"}
+                                        creds, "PATCH", f"/users/{encoded_upn}", json_body={"usageLocation": default_loc or await get_tenant_country_code(creds)}
                                     )
                                     loc_patched = True
                             await assign_licenses_with_retry(
                                 creds,
-                                encoded_upn,
+                                upn,
                                 add_sku_ids=add_skus,
                                 remove_sku_ids=rem_skus,
                                 usage_location_just_set=loc_patched,
@@ -1090,15 +1101,17 @@ class TaskEngine:
                     except GraphAPIError as exc:
                         success = False
                         message = exc.message
-                        if extra.get("created_id"):
-                            message = "账号已创建，许可未分配。" + message
-                        if extra.get("status_updated"):
-                            message = "状态已更新，会话未撤销。" + message
                         if exc.error_code == "WriteUncertain":
                             extra["uncertain"] = True
+                            message = "结果待核实，请勿重复提交。"
+                        if extra.get("created_id"):
+                            message = ("账号已创建，许可待核实。" if extra.get("uncertain") else "账号已创建，许可未分配。") + message
+                        if extra.get("status_updated"):
+                            message = ("状态已更新，撤销会话待核实。" if extra.get("uncertain") else "状态已更新，会话未撤销。") + message
                     except Exception as exc:
                         success = False
-                        message = str(exc)
+                        extra["uncertain"] = True
+                        message = f"操作中断（{type(exc).__name__}），结果待核实"
 
                     extra.pop("in_flight", None)
                     norm_err = None if success else normalize_error_message(message)

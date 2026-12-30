@@ -116,7 +116,7 @@ def test_users_crud_roles_sessions_and_recycle_bin(auth_client, create_sample_or
     # Update licenses (removes sku-e3, adds sku-e5; ensures usageLocation patched)
     lic_upd = auth_client.put(
         f"/api/orgs/{org['id']}/users/u1/licenses",
-        json={"target_sku_ids": ["sku-e5"]},
+        json={"target_sku_ids": ["sku-e5"], "original_sku_ids": ["sku-e3"]},
     )
     assert lic_upd.status_code == 200
     assert lic_upd.json()["added"] == ["sku-e5"]

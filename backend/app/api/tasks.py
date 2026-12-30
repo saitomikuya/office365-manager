@@ -306,6 +306,9 @@ def get_task_detail(
 
     data = serialize_task(task)
     data["failures"] = get_task_failure_summary(db, task_id)
+    data["pending_review"] = db.scalar(select(func.count()).select_from(BatchTaskItem).where(
+        BatchTaskItem.task_id == task_id, BatchTaskItem.status == "failed",
+        func.json_extract(BatchTaskItem.extra_json, "$.uncertain") == 1)) if task.fail_count else 0
     logs, truncated = read_task_log_tail(task.task_dir, limit=log_limit)
     data["logs"] = logs
     data["log_truncated"] = truncated
@@ -336,6 +339,7 @@ def get_task_detail(
                 "display_name": it.display_name,
                 "password": None,
                 "status": it.status,
+                "pending_review": bool(json.loads(it.extra_json or "{}").get("uncertain")),
                 "message": it.message,
                 "processed_at": to_utc_iso(it.processed_at),
             }
@@ -399,6 +403,8 @@ def edit_task(
             if merged.get("prefix_type") == "custom" and merged.get("suffix_type") == "none" and int(merged["total_count"]) > 1:
                 raise HTTPException(400, "多个账号使用相同前缀时，请添加后缀")
             task.total_count = int(merged["total_count"])
+        if task.task_type == "batch_status" and not isinstance(merged.get("account_enabled"), bool):
+            raise HTTPException(400, "请明确选择启用或禁用")
         if task.task_type == "batch_license":
             add_s = [s for s in (merged.get("add_sku_ids") or []) if s]
             rem_s = [s for s in (merged.get("remove_sku_ids") or []) if s]
