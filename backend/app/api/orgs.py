@@ -13,6 +13,7 @@ from app.db.models import Organization
 from app.services.audit_service import record_audit
 from app.services.graph_client import GraphAPIError
 from app.services.org_service import (
+    DuplicateTenantWarningError,
     check_all_organizations_permissions,
     check_organization_permissions,
     create_organization,
@@ -43,6 +44,7 @@ class OrgCreateRequest(BaseModel):
     client_id: str
     client_secret: str
     notes: str = ""
+    allow_duplicate_tenant: bool = False
 
 
 class OrgUpdateRequest(BaseModel):
@@ -52,6 +54,7 @@ class OrgUpdateRequest(BaseModel):
     client_id: Optional[str] = None
     client_secret: Optional[str] = None
     notes: Optional[str] = None
+    allow_duplicate_tenant: bool = False
 
 
 class TestCredentialsRequest(BaseModel):
@@ -84,7 +87,10 @@ def create_org(
             client_id=payload.client_id,
             client_secret=payload.client_secret,
             notes=payload.notes,
+            allow_duplicate_tenant=payload.allow_duplicate_tenant,
         )
+    except DuplicateTenantWarningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -235,7 +241,10 @@ def edit_org(
             client_id=payload.client_id,
             client_secret=payload.client_secret,
             notes=payload.notes,
+            allow_duplicate_tenant=payload.allow_duplicate_tenant,
         )
+    except DuplicateTenantWarningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

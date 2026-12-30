@@ -1184,7 +1184,13 @@ export function UserList({
                 />
                 <span className="truncate">{s.product_name}</span>
               </span>
-              <Badge tone={s.available > 0 ? 'success' : 'neutral'}>{formatSeatRemaining(s.available, s.total)}</Badge>
+              <Badge
+                tone={s.available > 0 ? 'success' : 'neutral'}
+                className="shrink-0 tabular-nums"
+                title={`已用 ${s.used.toLocaleString('zh-CN')} / 总计 ${s.total.toLocaleString('zh-CN')} · 剩 ${s.available.toLocaleString('zh-CN')}`}
+              >
+                {formatSeatRemaining(s.available, s.total)}
+              </Badge>
             </label>
           )
           return (

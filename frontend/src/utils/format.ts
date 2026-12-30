@@ -212,15 +212,39 @@ export function isUnlimitedSkuCap(total: number): boolean {
 }
 
 export function formatSeatSummary(used: number, available: number, total: number): string {
-  if (isUnlimitedSkuCap(total)) {
-    return used > 0 ? `已用 ${used.toLocaleString('zh-CN')} · 充足` : '充足'
-  }
   return `${used.toLocaleString('zh-CN')} / ${total.toLocaleString('zh-CN')} · 剩 ${available.toLocaleString('zh-CN')}`
 }
 
-export function formatSeatRemaining(available: number, total: number): string {
-  if (isUnlimitedSkuCap(total)) return '充足'
+export function formatSeatRemaining(available: number, _total?: number): string {
   return `剩 ${available.toLocaleString('zh-CN')}`
+}
+
+const UPCOMING_RENEWAL_ALERT_RE = /^将在\s*\d+\s*天后到期\/续订$/
+
+export function isUpcomingRenewalAlert(alert: string): boolean {
+  return UPCOMING_RENEWAL_ALERT_RE.test((alert || '').trim())
+}
+
+export function classifyLicenseAlerts(
+  licenses: Array<{ alerts?: string[]; days_until_renewal?: number | null }>,
+): { seriousCount: number; renewalCount: number; soonestRenewalDays: number | null } {
+  let seriousCount = 0
+  let renewalCount = 0
+  let soonestRenewalDays: number | null = null
+  for (const lic of licenses) {
+    for (const a of lic.alerts || []) {
+      if (isUpcomingRenewalAlert(a)) {
+        renewalCount += 1
+        const days = lic.days_until_renewal
+        if (typeof days === 'number' && days >= 0 && (soonestRenewalDays === null || days < soonestRenewalDays)) {
+          soonestRenewalDays = days
+        }
+      } else {
+        seriousCount += 1
+      }
+    }
+  }
+  return { seriousCount, renewalCount, soonestRenewalDays }
 }
 
 export function sortCoreSkusFirst<

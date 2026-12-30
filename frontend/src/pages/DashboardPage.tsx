@@ -42,9 +42,9 @@ import {
 import {
   AUDIT_CATEGORY_LABELS,
   AUDIT_STATUS_LABELS,
+  classifyLicenseAlerts,
   formatDateTime,
   isFreeOrViralSku,
-  isUnlimitedSkuCap,
 } from '../utils/format'
 
 const STATUS_TONE: Record<string, 'neutral' | 'primary' | 'warning' | 'success' | 'danger'> = {
@@ -93,31 +93,25 @@ function OrgSummaryCard({
     if (core.length === 0) {
       return { kind: 'onlyFree' as const, freeCount: free.length }
     }
-    const finite = core.filter((l) => (l.total || 0) > 0 && !isUnlimitedSkuCap(l.total || 0))
-    if (finite.length > 0) {
+    const withSeats = core.filter((l) => (l.total || 0) > 0)
+    if (withSeats.length > 0) {
       let used = 0
       let total = 0
-      for (const l of finite) {
+      let available = 0
+      for (const l of withSeats) {
         used += l.used || 0
         total += l.total || 0
+        available += l.available || 0
       }
       return {
         kind: 'finite' as const,
         used,
         total,
+        available,
         percent: total > 0 ? Math.round((used / total) * 100) : 0,
       }
     }
-    const totalUsed = core.reduce((acc, l) => acc + (l.used || 0), 0)
-    const soonest = core
-      .filter((l) => l.days_until_renewal !== null && l.days_until_renewal !== undefined && l.is_expiring_soon)
-      .sort((a, b) => (a.days_until_renewal ?? 999) - (b.days_until_renewal ?? 999))[0]
-    return {
-      kind: 'unlimited' as const,
-      label: core.length === 1 ? core[0].product_name : `${core.length} 项正式订阅`,
-      used: totalUsed,
-      renewalDays: soonest?.days_until_renewal ?? null,
-    }
+    return null
   }, [summary])
 
   const primaryDomain =
@@ -145,11 +139,29 @@ function OrgSummaryCard({
           </button>
           <p className="text-xs text-slate-500 truncate" title={primaryDomain}>{primaryDomain || (loading ? '正在读取域名…' : '未获取到域名')}</p>
         </div>
-        {summary && summary.alerts_count > 0 && (
-          <button type="button" className="shrink-0" title="查看许可预警" onClick={openDetail}>
-            <Badge tone="warning"><AlertTriangle className="w-3.5 h-3.5" />{summary.alerts_count} 预警</Badge>
-          </button>
-        )}
+        {summary && (() => {
+          const { seriousCount, renewalCount, soonestRenewalDays } = classifyLicenseAlerts(summary.licenses)
+          if (seriousCount > 0) {
+            return (
+              <button type="button" className="shrink-0" title="查看许可预警" onClick={openDetail}>
+                <Badge tone="warning"><AlertTriangle className="w-3.5 h-3.5" />{seriousCount} 预警</Badge>
+              </button>
+            )
+          }
+          if (renewalCount > 0) {
+            return (
+              <button
+                type="button"
+                className="shrink-0 text-[12px] text-slate-400 hover:text-slate-600 bg-slate-100/80 px-2 py-0.5 rounded-full transition-colors cursor-pointer"
+                title="查看订阅续期信息"
+                onClick={openDetail}
+              >
+                {soonestRenewalDays === 0 ? '今日续期' : soonestRenewalDays !== null ? `${soonestRenewalDays} 天后续期` : '近期续期'}
+              </button>
+            )
+          }
+          return null
+        })()}
       </div>
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500 items-center">
         <span className="inline-flex gap-1.5 items-center">
@@ -179,23 +191,14 @@ function OrgSummaryCard({
               <div className="rounded-lg bg-slate-50/80 border border-slate-100 px-2.5 py-1.5 h-[42px] flex items-center text-xs text-slate-500">
                 免费或试用订阅 ({licStats.freeCount})
               </div>
-            ) : licStats.kind === 'unlimited' ? (
-              <div className="rounded-lg bg-slate-50/80 border border-slate-100 px-2.5 py-1.5 h-[42px] flex items-center justify-between gap-2 text-xs">
-                <span className="text-slate-700 font-medium truncate">{licStats.label}</span>
-                <span className="text-slate-500 shrink-0 tabular-nums">
-                  {licStats.used > 0 ? `已用 ${licStats.used.toLocaleString('zh-CN')}` : '充足'}
-                  {licStats.renewalDays !== null && (
-                    <span className={licStats.renewalDays <= 15 ? 'text-amber-600 font-medium ml-1' : 'ml-1'}>
-                      · {licStats.renewalDays > 0 ? `${licStats.renewalDays} 天后到期` : licStats.renewalDays === 0 ? '今天到期' : '已到期'}
-                    </span>
-                  )}
-                </span>
-              </div>
             ) : (
-              <div className="rounded-lg bg-slate-50/80 border border-slate-100 px-2.5 py-1.5 h-[42px] flex flex-col justify-center gap-1">
-                <div className="flex items-center justify-between text-xs text-slate-500 tabular-nums">
-                  <span>许可使用率</span>
-                  <span>
+              <div
+                className="rounded-lg bg-slate-50/80 border border-slate-100 px-2.5 py-1.5 h-[42px] flex flex-col justify-center gap-1"
+                title={`已用 ${licStats.used.toLocaleString('zh-CN')} / 总计 ${licStats.total.toLocaleString('zh-CN')} · 可用 ${licStats.available.toLocaleString('zh-CN')}`}
+              >
+                <div className="flex items-center justify-between text-xs text-slate-500 tabular-nums gap-2">
+                  <span className="shrink-0">许可使用率</span>
+                  <span className="truncate">
                     {licStats.used.toLocaleString('zh-CN')} / {licStats.total.toLocaleString('zh-CN')} ({licStats.percent}%)
                   </span>
                 </div>
@@ -326,11 +329,15 @@ export function DashboardPage() {
   const counted = loaded.filter((s) => s.total_users !== null)
   const users = counted.reduce((n, s) => n + (s.total_users || 0), 0)
   const admins = loaded.reduce((n, s) => n + (s.global_admin_count || 0), 0)
-  const alerts = loaded.reduce((n, s) => n + s.alerts_count, 0)
-  const affected = loaded.filter((s) => s.alerts_count > 0).length
+  const classifiedSummaries = loaded.map((s) => classifyLicenseAlerts(s.licenses))
+  const seriousAlerts = classifiedSummaries.reduce((n, c) => n + c.seriousCount, 0)
+  const seriousAffected = classifiedSummaries.filter((c) => c.seriousCount > 0).length
+  const renewalAlerts = classifiedSummaries.reduce((n, c) => n + c.renewalCount, 0)
+  const renewalAffected = classifiedSummaries.filter((c) => c.renewalCount > 0).length
+  const hasFilterTarget = seriousAffected > 0 || renewalAffected > 0
   const pending = results.includes(undefined) || !results.length
   const partial = pending ? '读取中' : '部分数据'
-  const filtering = alertsOnly && affected > 0
+  const filtering = alertsOnly && hasFilterTarget
   const currentStatus = orgs.map(org => {
     const latest = summaries[org.id]?.organization
     return latest && (latest.api_checked_at || '') > (org.api_checked_at || '') ? latest : org
@@ -471,10 +478,24 @@ export function DashboardPage() {
               value={counted.length ? users.toLocaleString('zh-CN') : '—'}
               detail={complete && loaded.every(s => s.global_admin_count !== null && s.total_users !== null) ? `全局管理员 ${admins}` : `${partial} · ${counted.length}/${data.org_stats.total}`}
               icon={<UsersRound className="metric-icon metric-violet" />} />
-            <Metric label="许可预警" value={loaded.length ? alerts : '—'}
-              detail={affected ? <span className="text-amber-700">{filtering ? '显示全部' : `涉及 ${affected} 个组织`}</span> : complete ? '无预警' : partial}
-              icon={<AlertTriangle className="metric-icon bg-amber-50 text-amber-600" />}
-              onClick={affected ? () => setAlertsOnly(!filtering) : undefined} />
+            <Metric label="许可预警" value={loaded.length ? seriousAlerts : '—'}
+              detail={
+                seriousAffected ? (
+                  <span className="text-amber-700">{filtering ? '显示全部' : `涉及 ${seriousAffected} 个组织`}</span>
+                ) : renewalAlerts > 0 ? (
+                  <span className="text-slate-500">{filtering ? '显示全部' : `另有 ${renewalAlerts} 项近期续期`}</span>
+                ) : complete ? '无预警' : partial
+              }
+              icon={
+                <AlertTriangle
+                  className={
+                    seriousAlerts > 0
+                      ? 'metric-icon bg-amber-50 text-amber-600'
+                      : 'metric-icon bg-slate-100 text-slate-500'
+                  }
+                />
+              }
+              onClick={hasFilterTarget ? () => setAlertsOnly(!filtering) : undefined} />
             <Metric label="运行中任务" value={data.task_stats.running}
               detail={`共 ${data.task_stats.total} 个任务`} icon={<Activity className="metric-icon bg-emerald-50 text-emerald-600" />}
               onClick={() => navigate('/tasks')} />
@@ -497,8 +518,8 @@ export function DashboardPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-lg font-semibold">{filtering ? '有预警的组织' : '组织概况'}</h2>
               <div className="flex gap-3">
-                {affected > 0 && <button type="button" className="text-sm text-blue-600 hover:underline" aria-pressed={filtering} onClick={() => setAlertsOnly(!filtering)}>
-                  {filtering ? '显示全部' : '只看预警'}
+                {hasFilterTarget && <button type="button" className="text-sm text-blue-600 hover:underline" aria-pressed={filtering} onClick={() => setAlertsOnly(!filtering)}>
+                  {filtering ? '显示全部' : seriousAffected > 0 ? '只看预警' : '只看续期'}
                 </button>}
                 <button type="button" className="inline-flex gap-1 items-center text-sm text-slate-600 hover:text-blue-600" onClick={() => navigate('/orgs')}>
                   管理组织 <ChevronRight className="w-4 h-4" />
@@ -507,11 +528,20 @@ export function DashboardPage() {
             </div>
             {orgs.length > 9 && <p className="text-xs text-slate-500">用户和预警仅统计前 9 个组织。其余组织可在组织管理中查看。</p>}
             <div className="org-grid">
-              {visibleOrgs.map((org) => (
-                <div className={filtering && summaries[org.id]?.alerts_count === 0 ? 'hidden' : 'contents'} key={org.id}>
-                  <OrgSummaryCard org={org} onSummary={handleSummary} />
-                </div>
-              ))}
+              {visibleOrgs.map((org) => {
+                const orgSummary = summaries[org.id]
+                const orgAlerts = orgSummary ? classifyLicenseAlerts(orgSummary.licenses) : null
+                const hiddenByFilter = filtering && orgAlerts
+                  ? seriousAffected > 0
+                    ? orgAlerts.seriousCount === 0
+                    : orgAlerts.renewalCount === 0
+                  : false
+                return (
+                  <div className={hiddenByFilter ? 'hidden' : 'contents'} key={org.id}>
+                    <OrgSummaryCard org={org} onSummary={handleSummary} />
+                  </div>
+                )
+              })}
             </div>
           </section>
         </>

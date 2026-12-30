@@ -65,14 +65,25 @@ def auth_client(client: TestClient) -> TestClient:
 
 @pytest.fixture()
 def create_sample_org(auth_client: TestClient) -> Callable[..., Dict[str, Any]]:
-    def _create(name: str = "Test Global Org", cloud_env: str = "global") -> Dict[str, Any]:
+    seq = {"n": 0}
+
+    def _create(
+        name: str = "Test Global Org",
+        cloud_env: str = "global",
+        tenant_id: Optional[str] = None,
+        client_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        seq["n"] += 1
+        n = seq["n"]
+        default_tid = "11111111-1111-1111-1111-111111111111" if n == 1 else f"11111111-1111-1111-1111-{n:012d}"
+        default_cid = "22222222-2222-2222-2222-222222222222" if n == 1 else f"22222222-2222-2222-2222-{n:012d}"
         resp = auth_client.post(
             "/api/orgs",
             json={
                 "name": name,
                 "cloud_env": cloud_env,
-                "tenant_id": "11111111-1111-1111-1111-111111111111",
-                "client_id": "22222222-2222-2222-2222-222222222222",
+                "tenant_id": tenant_id or default_tid,
+                "client_id": client_id or default_cid,
                 "client_secret": "super-secret-value-xyz",
                 "notes": "integration test",
             },

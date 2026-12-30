@@ -852,7 +852,11 @@ export function TaskWizard({
                                 />
                                 <span className="truncate">{s.product_name}</span>
                               </span>
-                              <Badge tone={s.available > 0 ? 'success' : 'neutral'}>
+                              <Badge
+                                tone={s.available > 0 ? 'success' : 'neutral'}
+                                className="shrink-0 tabular-nums"
+                                title={`已用 ${s.used.toLocaleString('zh-CN')} / 总计 ${s.total.toLocaleString('zh-CN')} · 剩 ${s.available.toLocaleString('zh-CN')}`}
+                              >
                                 {formatSeatRemaining(s.available, s.total)}
                               </Badge>
                             </label>
@@ -1117,7 +1121,10 @@ export function TaskWizard({
                                   />
                                   <span className="truncate">{s.product_name}</span>
                                 </span>
-                                <span className="text-slate-400 shrink-0 tabular-nums">
+                                <span
+                                  className="text-slate-400 shrink-0 tabular-nums"
+                                  title={`已用 ${s.used.toLocaleString('zh-CN')} / 总计 ${s.total.toLocaleString('zh-CN')} · 剩 ${s.available.toLocaleString('zh-CN')}`}
+                                >
                                   {formatSeatRemaining(s.available, s.total)}
                                 </span>
                               </label>
@@ -1140,7 +1147,10 @@ export function TaskWizard({
                                   />
                                   <span className="truncate">{s.product_name}</span>
                                 </span>
-                                <span className="text-slate-400 shrink-0 tabular-nums">
+                                <span
+                                  className="text-slate-400 shrink-0 tabular-nums"
+                                  title={`已用 ${s.used.toLocaleString('zh-CN')} / 总计 ${s.total.toLocaleString('zh-CN')} · 剩 ${s.available.toLocaleString('zh-CN')}`}
+                                >
                                   {formatSeatRemaining(s.available, s.total)}
                                 </span>
                               </label>

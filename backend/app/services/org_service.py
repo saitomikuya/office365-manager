@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.security import cipher
@@ -83,6 +83,40 @@ def get_alert_settings(db: Session) -> Dict[str, int]:
     }
 
 
+class DuplicateTenantWarningError(ValueError):
+    """Raised when saving another org with the same tenant_id in the same cloud without explicit confirmation."""
+
+
+def _check_duplicate_org_credentials(
+    db: Session,
+    cloud_env: str,
+    tenant_id: str,
+    client_id: str,
+    exclude_org_id: Optional[str] = None,
+    allow_duplicate_tenant: bool = False,
+) -> None:
+    stmt = select(Organization).where(
+        Organization.cloud_env == cloud_env,
+        func.lower(Organization.tenant_id) == tenant_id.strip().lower(),
+    )
+    if exclude_org_id:
+        stmt = stmt.where(Organization.id != exclude_org_id)
+    same_tenant_orgs = list(db.scalars(stmt).all())
+    if not same_tenant_orgs:
+        return
+
+    norm_cid = client_id.strip().lower()
+    for other in same_tenant_orgs:
+        if other.client_id.strip().lower() == norm_cid:
+            raise ValueError(f"相同的 API 配置（Tenant ID + Client ID）已存在于组织「{other.name}」，请勿重复添加")
+
+    if not allow_duplicate_tenant:
+        names = "、".join(o.name for o in same_tenant_orgs[:3])
+        raise DuplicateTenantWarningError(
+            f"相同租户（Tenant ID）已存在于组织「{names}」，如确认需使用不同应用凭证接入请勾选确认后重试"
+        )
+
+
 def create_organization(
     db: Session,
     name: str,
@@ -91,6 +125,7 @@ def create_organization(
     client_id: str,
     client_secret: str,
     notes: str = "",
+    allow_duplicate_tenant: bool = False,
 ) -> Organization:
     name = name.strip()
     tenant_id = tenant_id.strip()
@@ -106,6 +141,14 @@ def create_organization(
     existing = db.scalar(select(Organization).where(Organization.name == name))
     if existing:
         raise ValueError(f"组织名称「{name}」已存在")
+
+    _check_duplicate_org_credentials(
+        db,
+        cloud_env=cloud_env,
+        tenant_id=tenant_id,
+        client_id=client_id,
+        allow_duplicate_tenant=allow_duplicate_tenant,
+    )
 
     org = Organization(
         id=str(uuid.uuid4()),
@@ -132,12 +175,14 @@ def update_organization(
     client_id: Optional[str] = None,
     client_secret: Optional[str] = None,
     notes: Optional[str] = None,
+    allow_duplicate_tenant: bool = False,
 ) -> Organization:
     org = db.get(Organization, org_id)
     if not org:
         raise ValueError("未找到指定组织")
 
     creds_changed = False
+    identity_changed = False
     if name is not None:
         clean_name = name.strip()
         if not clean_name:
@@ -154,6 +199,7 @@ def update_organization(
         if env != org.cloud_env:
             org.cloud_env = env
             creds_changed = True
+            identity_changed = True
     if tenant_id is not None:
         clean_tid = tenant_id.strip()
         if not clean_tid or clean_tid.lower() == "none":
@@ -161,6 +207,7 @@ def update_organization(
         if clean_tid != org.tenant_id:
             org.tenant_id = clean_tid
             creds_changed = True
+            identity_changed = True
     if client_id is not None:
         clean_cid = client_id.strip()
         if not clean_cid:
@@ -168,11 +215,22 @@ def update_organization(
         if clean_cid != org.client_id:
             org.client_id = clean_cid
             creds_changed = True
+            identity_changed = True
     if client_secret is not None and client_secret.strip():
         org.client_secret_enc = cipher.encrypt(client_secret.strip())
         creds_changed = True
     if notes is not None:
         org.notes = notes.strip()
+
+    if identity_changed:
+        _check_duplicate_org_credentials(
+            db,
+            cloud_env=org.cloud_env,
+            tenant_id=org.tenant_id,
+            client_id=org.client_id,
+            exclude_org_id=org.id,
+            allow_duplicate_tenant=allow_duplicate_tenant,
+        )
 
     if creds_changed:
         check_org_tasks(db, org_id)
@@ -569,7 +627,16 @@ def org_csv_template() -> str:
 def _insert_org_records(db: Session, records: List[Dict[str, Any]]) -> Dict[str, Any]:
     added = 0
     errors: List[str] = []
-    existing_names = set(db.scalars(select(Organization.name)).all())
+    existing_rows = list(db.scalars(select(Organization)).all())
+    existing_names = {o.name for o in existing_rows}
+    existing_apis = {
+        (o.cloud_env, o.tenant_id.strip().lower(), o.client_id.strip().lower()): o.name
+        for o in existing_rows
+    }
+    existing_tenants = {
+        (o.cloud_env, o.tenant_id.strip().lower()): o.name
+        for o in existing_rows
+    }
 
     for idx, rec in enumerate(records, start=1):
         label = rec.get("_label") or f"第 {idx} 条"
@@ -593,6 +660,15 @@ def _insert_org_records(db: Session, records: List[Dict[str, Any]]) -> Dict[str,
             errors.append(f"{label}组织名称「{name}」已存在")
             continue
 
+        api_key = (cloud_env, tenant_id.lower(), client_id.lower())
+        tenant_key = (cloud_env, tenant_id.lower())
+        if api_key in existing_apis:
+            errors.append(f"{label}相同的 API 配置已存在于组织「{existing_apis[api_key]}」，已跳过")
+            continue
+        if tenant_key in existing_tenants:
+            errors.append(f"{label}相同租户（Tenant ID）已存在于组织「{existing_tenants[tenant_key]}」，已跳过以防重复添加")
+            continue
+
         db.add(
             Organization(
                 id=str(uuid.uuid4()),
@@ -606,6 +682,8 @@ def _insert_org_records(db: Session, records: List[Dict[str, Any]]) -> Dict[str,
             )
         )
         existing_names.add(name)
+        existing_apis[api_key] = name
+        existing_tenants[tenant_key] = name
         added += 1
 
     if added > 0:

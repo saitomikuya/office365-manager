@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -50,7 +50,14 @@ import {
   Textarea,
   TableSkeleton,
 } from '../ui'
-import { formatDateOnly, formatRelativeTime, formatSeatSummary, isFreeOrViralSku, isUnlimitedSkuCap } from '../utils/format'
+import {
+  classifyLicenseAlerts,
+  formatDateOnly,
+  formatRelativeTime,
+  formatSeatSummary,
+  isFreeOrViralSku,
+  isUpcomingRenewalAlert,
+} from '../utils/format'
 
 interface OrgFormState {
   name: string
@@ -106,13 +113,24 @@ function OrgAlertPill({ orgId }: { orgId: string }) {
     () => api.getOrgSummary(orgId, false),
     { staleTime: 120_000 },
   )
-  if (!data || !data.alerts_count) return null
-  return (
-    <Badge tone="warning">
-      <AlertTriangle className="w-3 h-3" />
-      {data.alerts_count} 预警
-    </Badge>
-  )
+  if (!data) return null
+  const { seriousCount, renewalCount, soonestRenewalDays } = classifyLicenseAlerts(data.licenses)
+  if (seriousCount > 0) {
+    return (
+      <Badge tone="warning">
+        <AlertTriangle className="w-3 h-3" />
+        {seriousCount} 预警
+      </Badge>
+    )
+  }
+  if (renewalCount > 0) {
+    return (
+      <span className="inline-flex items-center text-[12px] text-slate-400 bg-slate-100/80 px-2 py-0.5 rounded-full whitespace-nowrap">
+        {soonestRenewalDays === 0 ? '今日续期' : soonestRenewalDays !== null ? `${soonestRenewalDays} 天后续期` : '近期续期'}
+      </span>
+    )
+  }
+  return null
 }
 
 export function OrganizationsPage() {
@@ -140,6 +158,7 @@ export function OrganizationsPage() {
   const [credTesting, setCredTesting] = useState(false)
   const [credResult, setCredResult] = useState<TestCredentialsResult | null>(null)
   const [showSecret, setShowSecret] = useState(false)
+  const [confirmSameTenant, setConfirmSameTenant] = useState(false)
 
   // Import modal
   const [importOpen, setImportOpen] = useState(false)
@@ -165,6 +184,7 @@ export function OrganizationsPage() {
     setFormErrors({})
     setCredResult(null)
     setShowSecret(false)
+    setConfirmSameTenant(false)
     setModalOpen(true)
   }
 
@@ -181,8 +201,26 @@ export function OrganizationsPage() {
     setFormErrors({})
     setCredResult(null)
     setShowSecret(false)
+    setConfirmSameTenant(false)
     setModalOpen(true)
   }
+
+  const { dupApiOrg, sameTenantOrgs } = useMemo(() => {
+    const tid = form.tenant_id.trim().toLowerCase()
+    const cid = form.client_id.trim().toLowerCase()
+    if (!tid) return { dupApiOrg: null as Organization | null, sameTenantOrgs: [] as Organization[] }
+    const candidates = orgs.filter(
+      (o) =>
+        o.id !== editingOrg?.id &&
+        o.cloud_env === form.cloud_env &&
+        o.tenant_id.trim().toLowerCase() === tid,
+    )
+    const exact = cid ? candidates.find((o) => o.client_id.trim().toLowerCase() === cid) || null : null
+    return {
+      dupApiOrg: exact,
+      sameTenantOrgs: exact ? [] : candidates,
+    }
+  }, [orgs, editingOrg?.id, form.cloud_env, form.tenant_id, form.client_id])
 
   useEffect(() => {
     const qs = new URLSearchParams(location.search)
@@ -207,7 +245,14 @@ export function OrganizationsPage() {
     if (!GUID_RE.test(form.tenant_id.trim())) errs.tenant_id = '请输入有效的 GUID 格式'
     if (!GUID_RE.test(form.client_id.trim())) errs.client_id = '请输入有效的 GUID 格式'
     if (!editingOrg && !form.client_secret.trim()) errs.client_secret = '请填写应用密钥值'
+    if (!forTest && dupApiOrg) {
+      errs.client_id = `该 API 配置已存在于组织「${dupApiOrg.name}」，请勿重复添加`
+    }
     setFormErrors(errs)
+    if (!forTest && !dupApiOrg && sameTenantOrgs.length > 0 && !confirmSameTenant) {
+      showToast('检测到相同租户已存在，请先勾选下方确认后再保存', 'warning')
+      return false
+    }
     return Object.keys(errs).length === 0
   }
 
@@ -236,6 +281,7 @@ export function OrganizationsPage() {
     if (saving || credTesting || !validateForm(false)) return
     setSaving(true)
     try {
+      const allowDupTenant = sameTenantOrgs.length > 0 && confirmSameTenant
       if (editingOrg) {
         const body: Record<string, any> = {
           name: form.name.trim(),
@@ -243,6 +289,7 @@ export function OrganizationsPage() {
           tenant_id: form.tenant_id.trim(),
           client_id: form.client_id.trim(),
           notes: form.notes,
+          allow_duplicate_tenant: allowDupTenant,
         }
         if (form.client_secret.trim()) body.client_secret = form.client_secret.trim()
         await api.updateOrg(editingOrg.id, body)
@@ -256,6 +303,7 @@ export function OrganizationsPage() {
           client_id: form.client_id.trim(),
           client_secret: form.client_secret.trim(),
           notes: form.notes,
+          allow_duplicate_tenant: allowDupTenant,
         })
         setActiveOrgId(created.id)
         showToast('已添加组织', 'success')
@@ -793,7 +841,13 @@ export function OrganizationsPage() {
               <Button variant="secondary" onClick={() => setModalOpen(false)} disabled={saving || credTesting}>
                 取消
               </Button>
-              <Button variant="primary" loading={saving} disabled={credTesting} type="submit" form="org-form">
+              <Button
+                variant="primary"
+                loading={saving}
+                disabled={credTesting || Boolean(dupApiOrg) || (sameTenantOrgs.length > 0 && !confirmSameTenant)}
+                type="submit"
+                form="org-form"
+              >
                 保存
               </Button>
             </div>
@@ -819,6 +873,7 @@ export function OrganizationsPage() {
                 value={form.cloud_env}
                 onChange={(e) => {
                   setForm({ ...form, cloud_env: e.target.value as 'global' | 'china' })
+                  setConfirmSameTenant(false)
                   setCredResult(null)
                 }}
               >
@@ -837,6 +892,7 @@ export function OrganizationsPage() {
               onChange={(e) => {
                 setForm({ ...form, tenant_id: e.target.value.trim() })
                 setFormErrors((prev) => ({ ...prev, tenant_id: undefined }))
+                setConfirmSameTenant(false)
                 setCredResult(null)
               }}
             />
@@ -855,6 +911,23 @@ export function OrganizationsPage() {
               }}
             />
           </Field>
+
+          {dupApiOrg ? (
+            <Notice tone="danger">
+              该 API 配置（Tenant ID + Client ID）已存在于组织「{dupApiOrg.name}」，不允许重复添加。
+            </Notice>
+          ) : sameTenantOrgs.length > 0 ? (
+            <div className="space-y-2">
+              <Notice tone="warning">
+                相同租户（Tenant ID）已存在于组织「{sameTenantOrgs.map((o) => o.name).join('、')}」，请确认是否避免重复添加同一租户。
+              </Notice>
+              <Checkbox
+                checked={confirmSameTenant}
+                onChange={(e) => setConfirmSameTenant(e.target.checked)}
+                label="我已确认该租户已存在，仍要使用不同应用凭证继续保存"
+              />
+            </div>
+          ) : null}
 
           <Field
             label={editingOrg ? '客户端密钥（留空保留原密钥）' : '客户端密钥 (Client Secret)'}
@@ -941,7 +1014,7 @@ export function OrganizationsPage() {
       <Modal
         open={importOpen}
         title="导入组织配置"
-        subtitle="支持 CSV、旧版 config.json 与组织数组，同名组织自动跳过。"
+        subtitle="支持 CSV、旧版 config.json 与组织数组，重复名称、API 配置或同租户将自动跳过。"
         onClose={() => { setImportFile(null); setImportOpen(false) }}
         busy={importing}
         size="md"
@@ -1115,12 +1188,25 @@ export function OrganizationsPage() {
                 <div className="text-xs text-slate-500">地区 / 预警</div>
                 <div className="text-2xl font-semibold text-slate-900 mt-1 flex items-center gap-2">
                   <span>{summaryData.country_code}</span>
-                  {summaryData.alerts_count > 0 && (
-                    <Badge tone="warning">
-                      <AlertTriangle className="w-3 h-3" />
-                      {summaryData.alerts_count}
-                    </Badge>
-                  )}
+                  {(() => {
+                    const { seriousCount, renewalCount } = classifyLicenseAlerts(summaryData.licenses)
+                    if (seriousCount > 0) {
+                      return (
+                        <Badge tone="warning">
+                          <AlertTriangle className="w-3 h-3" />
+                          {seriousCount}
+                        </Badge>
+                      )
+                    }
+                    if (renewalCount > 0) {
+                      return (
+                        <span className="text-xs font-normal text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full">
+                          近期续期
+                        </span>
+                      )
+                    }
+                    return null
+                  })()}
                 </div>
               </div>
             </div>
@@ -1145,12 +1231,16 @@ export function OrganizationsPage() {
                 </div>
               ) : (
                 (() => {
-                  const coreLics = summaryData.licenses.filter((l) => !isFreeOrViralSku(l) || l.alerts.length > 0)
-                  const freeLics = summaryData.licenses.filter((l) => isFreeOrViralSku(l) && l.alerts.length === 0)
+                  const hasSerious = (l: TenantSummary['licenses'][number]) =>
+                    l.alerts.some((a) => !isUpcomingRenewalAlert(a))
+                  const coreLics = summaryData.licenses.filter((l) => !isFreeOrViralSku(l) || hasSerious(l))
+                  const freeLics = summaryData.licenses.filter((l) => isFreeOrViralSku(l) && !hasSerious(l))
                   const renderLicRow = (lic: TenantSummary['licenses'][number]) => {
-                    const unlimited = isUnlimitedSkuCap(lic.total)
+                    const seriousAlerts = lic.alerts.filter((a) => !isUpcomingRenewalAlert(a))
+                    const hasUpcomingRenewal = lic.alerts.some(isUpcomingRenewalAlert)
+                    const hasHighlight = seriousAlerts.length > 0 || lic.suspended > 0 || lic.warning > 0
                     return (
-                      <div key={lic.sku_id} className={`p-3.5 space-y-2 ${lic.alerts.length > 0 ? 'bg-amber-50/40' : ''}`}>
+                      <div key={lic.sku_id} className={`p-3.5 space-y-2 ${hasHighlight ? 'bg-amber-50/35' : ''}`}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="text-sm font-medium text-slate-900">{lic.product_name}</div>
@@ -1171,30 +1261,41 @@ export function OrganizationsPage() {
                             {lic.renewal_date && (
                               <span className="text-[12.5px] text-slate-500 tabular-nums">
                                 {formatDateOnly(lic.renewal_date)}
+                                {hasUpcomingRenewal &&
+                                  lic.days_until_renewal !== null &&
+                                  lic.days_until_renewal >= 0 && (
+                                    <span
+                                      className={
+                                        lic.days_until_renewal <= 3
+                                          ? 'ml-1 text-amber-600/80'
+                                          : 'ml-1 text-slate-400'
+                                      }
+                                    >
+                                      ({lic.days_until_renewal === 0 ? '今日续期' : `${lic.days_until_renewal} 天后续期`})
+                                    </span>
+                                  )}
                               </span>
                             )}
                           </div>
                         </div>
                         <div className="flex items-center gap-3">
-                          {!unlimited && (
-                            <ProgressBar
-                              value={lic.usage_percent}
-                              tone={lic.is_low_stock ? 'warning' : 'primary'}
-                              className="flex-1"
-                            />
-                          )}
+                          <ProgressBar
+                            value={lic.usage_percent}
+                            tone={lic.is_low_stock ? 'warning' : 'primary'}
+                            className="flex-1"
+                          />
                           <span className="text-xs text-slate-600 tabular-nums shrink-0">
                             {formatSeatSummary(lic.used, lic.available, lic.total)}
                           </span>
                         </div>
-                        {(lic.alerts.length > 0 || lic.suspended > 0 || lic.warning > 0) && (
+                        {(seriousAlerts.length > 0 || lic.suspended > 0 || lic.warning > 0) && (
                           <div className="flex flex-wrap gap-1.5">
                             {!!(lic.suspended || lic.warning) && (
                               <Badge tone="warning">
                                 暂停 {lic.suspended} · 警告 {lic.warning}
                               </Badge>
                             )}
-                            {lic.alerts.map((a, i) => (
+                            {seriousAlerts.map((a, i) => (
                               <Badge key={i} tone="warning">
                                 {a}
                               </Badge>

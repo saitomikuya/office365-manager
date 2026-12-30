@@ -222,6 +222,7 @@ export const api = {
     client_id: string
     client_secret: string
     notes?: string
+    allow_duplicate_tenant?: boolean
   }) => request<Organization>('/api/orgs', { method: 'POST', body: JSON.stringify(body) }),
   updateOrg: (
     orgId: string,
@@ -232,6 +233,7 @@ export const api = {
       client_id?: string
       client_secret?: string
       notes?: string
+      allow_duplicate_tenant?: boolean
     },
   ) => request<Organization>(`/api/orgs/${orgId}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteOrg: (orgId: string) => request<{ ok: boolean }>(`/api/orgs/${orgId}`, { method: 'DELETE' }),

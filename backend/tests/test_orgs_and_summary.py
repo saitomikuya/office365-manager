@@ -268,3 +268,98 @@ def test_org_check_permissions_full_and_partial(auth_client, create_sample_org, 
     assert r_all.json()["error"] == 0
 
 
+def test_duplicate_api_and_tenant_checks(auth_client, create_sample_org):
+    org1 = create_sample_org(
+        name="Primary Org",
+        cloud_env="global",
+        tenant_id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        client_id="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    )
+    org2 = create_sample_org(
+        name="Secondary Org",
+        cloud_env="global",
+        tenant_id="cccccccc-cccc-cccc-cccc-cccccccccccc",
+        client_id="dddddddd-dddd-dddd-dddd-dddddddddddd",
+    )
+
+    # 1. Exact duplicate API (case-insensitive GUID) is blocked with 400 on create
+    dup_api = auth_client.post(
+        "/api/orgs",
+        json={
+            "name": "Dup API Org",
+            "cloud_env": "global",
+            "tenant_id": "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
+            "client_id": "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB",
+            "client_secret": "sec",
+        },
+    )
+    assert dup_api.status_code == 400
+    assert "相同的 API 配置" in dup_api.json()["detail"]
+    assert "Primary Org" in dup_api.json()["detail"]
+
+    # 2. Exact duplicate API is also blocked on update
+    dup_upd = auth_client.put(
+        f"/api/orgs/{org2['id']}",
+        json={
+            "tenant_id": org1["tenant_id"].upper(),
+            "client_id": org1["client_id"].upper(),
+        },
+    )
+    assert dup_upd.status_code == 400
+    assert "相同的 API 配置" in dup_upd.json()["detail"]
+
+    # 3. Same tenant with different client_id returns 409 warning unless confirmed
+    dup_tenant = auth_client.post(
+        "/api/orgs",
+        json={
+            "name": "Same Tenant App2",
+            "cloud_env": "global",
+            "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "client_id": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+            "client_secret": "sec",
+        },
+    )
+    assert dup_tenant.status_code == 409
+    assert "相同租户" in dup_tenant.json()["detail"]
+    assert "Primary Org" in dup_tenant.json()["detail"]
+
+    # Confirmed duplicate tenant succeeds
+    dup_tenant_ok = auth_client.post(
+        "/api/orgs",
+        json={
+            "name": "Same Tenant App2",
+            "cloud_env": "global",
+            "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "client_id": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+            "client_secret": "sec",
+            "allow_duplicate_tenant": True,
+        },
+    )
+    assert dup_tenant_ok.status_code == 200
+
+    # Updating org2 to share org1's tenant_id also warns with 409 until confirmed
+    upd_same_tenant = auth_client.put(
+        f"/api/orgs/{org2['id']}",
+        json={
+            "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "client_id": "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        },
+    )
+    assert upd_same_tenant.status_code == 409
+
+    # 4. Batch import skips duplicate API and duplicate tenant with clear errors
+    csv_data = (
+        "name,cloud_env,client_id,tenant_id,client_secret,notes\n"
+        "Imp Dup API,global,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,sec,\n"
+        "Imp Dup Tenant,global,99999999-9999-9999-9999-999999999999,aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa,sec,\n"
+        "Imp Fresh,global,12345678-1234-1234-1234-1234567890ab,87654321-4321-4321-4321-ba0987654321,sec,\n"
+    ).encode("utf-8")
+    imp = auth_client.post("/api/orgs/import", files={"file": ("dups.csv", io.BytesIO(csv_data), "text/csv")})
+    assert imp.status_code == 200
+    body = imp.json()
+    assert body["added"] == 1
+    assert len(body["errors"]) == 2
+    assert any("相同的 API 配置" in e for e in body["errors"])
+    assert any("相同租户" in e for e in body["errors"])
+
+
