@@ -1,21 +1,28 @@
 # Office365 Manager
 
-现代化的 Microsoft 365 / Office 365 多租户管理与批量运维平台（`v2.7.11`），基于 **FastAPI + React 18 + TypeScript + Tailwind CSS** 构建，前后端打包为单容器多架构镜像（`linux/amd64` / `linux/arm64`）。
+在一个管理台中维护多个 Microsoft 365 组织，支持国际版与世纪互联。v2.8.0 使用 FastAPI、React 18、TypeScript 和 SQLite，提供 Linux amd64 与 arm64 单容器镜像。
 
-> 兼容原版 `office365-manager` 的 `config.json` 与 4 列 CSV 凭证一键导入，自动忽略旧密码哈希并使用 Fernet 加密存储租户密钥。
+[版本变更与升级检查](docs/v2.8.0.md) · [Docker Hub](https://hub.docker.com/r/saitomikuya/office365-manager) · [GitHub Releases](https://github.com/saitomikuya/office365-manager/releases)
 
-## 核心功能
+## 从这里开始
 
-- **双云多租户托管**：同时支持 **国际版 (Global)** 与 **世纪互联 (21Vianet)**；`client_secret` Fernet 加密落盘，常规页面永不回显明文；支持 CSV / JSON 批量导入与完整迁移备份导出（含审计记录）；一键并发检测全部租户 API 连通性、延迟与状态预警。
-- **精细化用户与目录管理**：全局组织切换器、按显示名/UPN/邮箱/域名/目录角色/启用状态筛选、列表多选快捷批量操作（启用/禁用并踢下线/撤销会话/分配或回收许可/删除/Excel & CSV 导出）、单用户详情抽屉与 **30 天回收站**（支持批量恢复与彻底清除）。
-- **异步批量任务引擎（6 类）**：规则批量创建、CSV 导入创建（在线校验预览）、批量删除用户（全分页扫描目录角色防误删管理员、白名单与二次核对）、批量重置密码、批量分配/回收许可、批量启用/禁用。支持暂停、继续、终止、服务重启断点续跑与失败原因归类统计。
-- **敏感凭据保护**：常规导出不含密码，需要导出账号密码时需进入任务详情验证管理员密码后领取（支持 TXT 自定义分隔符 / CSV / Excel / 剪贴板），全程记录审计日志。
-- **SKU 映射与审计**：内置 600+ 条 SKU 中文产品名映射，支持编辑、新增、导入 JSON/微软官方 Licensing CSV 与导出备份；可配置余量阈值、百分比阈值与到期预警天数；全量操作审计日志支持筛选与 CSV 导出。
-- **深浅色主题**：支持跟随系统 / 浅色 / 深色模式，自适应桌面与移动端布局。
+1. 在「组织管理」新增组织，或从「更多操作」预览并导入 CSV / JSON。应用密钥加密存储。可以单独检查连接和权限。
+2. 工作台显示需处理事项和常用组织。查看「已统计」了解覆盖范围。需要更新所有组织时，在「更多操作」选择「更新全部概况」。
+3. 在「用户管理」搜索账号，编辑个人资料、直接分配的许可和目录角色。选中用户后可以批量操作。超过 20 人的写入进入任务向导。
+4. 在「自助注册」配置组织、域名、默认许可与注册码。先在设置中配置 Turnstile，再开放入口。遇到待核实记录，先检查账号和许可。
+5. 在「设置」调整首次登录改密策略、SKU 映射与许可预警。审计日志可按条件完整导出。
+
+## 日常操作
+
+- **组织**　按名称、域名、备注或 ID 搜索，固定常用组织。默认每页 25 条，优先显示本地概况，按需补充可见行。
+- **用户**　支持按角色、域名和启用状态筛选。先用前缀搜索，找不到时可扩大搜索。支持导出所选、本页或全部匹配用户。
+- **批量任务**　支持规则创建、CSV 创建、删除、重置密码、许可变更和启停账号。可暂停、继续或终止。服务重启后先核对暂停项和结果待核实项。
+- **删除保护**　管理员身份或角色无法确认时停止删除。删除名单需复核，回收站中的永久清除需单独确认。
+- **备份与密码**　普通组织清单不含密钥。「迁移备份」和任务密码导出均需重新验证管理员身份。迁移备份含明文应用密钥，请加密保存并限制访问。
 
 ## 界面预览
 
-以下截图取自生产环境真实运行界面（敏感租户名称、域名与用户账号信息已脱敏打码）：
+以下截图均来自隔离环境，组织、账号和任务为虚构示例。
 
 | 工作台（深色） | 工作台（浅色） |
 | :---: | :---: |
@@ -29,23 +36,31 @@
 | :---: | :---: |
 | ![批量任务中心](docs/screenshots/batch-tasks.png) | ![组织管理](docs/screenshots/organizations.png) |
 
-| 系统设置 · SKU 映射 |
-| :---: |
-| ![系统设置 SKU 映射](docs/screenshots/settings-sku.png) |
+| 自助注册 | 注册记录 |
+| :---: | :---: |
+| ![自助注册](docs/screenshots/registration.png) | ![注册记录](docs/screenshots/registration-records.png) |
 
-## 快速部署（推荐：Docker Compose + 镜像）
+| 手机组织页 | 手机用户页 | 手机注册记录 |
+| :---: | :---: | :---: |
+| ![手机组织页](docs/screenshots/organizations-mobile.png) | ![手机用户页](docs/screenshots/users-mobile.png) | ![手机注册记录](docs/screenshots/registration-mobile.png) |
+
+[查看系统设置与 SKU 映射](docs/screenshots/settings-sku.png)
+
+## Docker Compose 部署
+
+首次部署前请设置管理员初始密码。以下命令在 Bash 中运行，密码通过终端交互输入。
 
 ```bash
 mkdir -p office365 && cd office365
-curl -fsSL https://raw.githubusercontent.com/saitomikuya/office365-manager/main/docker-compose.yml -o docker-compose.yml
-docker compose up -d
+curl -fsSL https://raw.githubusercontent.com/saitomikuya/office365-manager/v2.8.0/docker-compose.yml -o docker-compose.yml
+read -rsp '管理员初始密码 ' ADMIN_PASSWORD && echo
+ADMIN_PASSWORD="${ADMIN_PASSWORD:?初始密码不能为空}" O365_IMAGE=saitomikuya/office365-manager:2.8.0 docker compose up -d
+unset ADMIN_PASSWORD
 ```
 
-默认镜像地址：
-- GHCR：`ghcr.io/saitomikuya/office365-manager:latest`（同时提供 `:2.7.11`、`:2.7` 标签）
-- Docker Hub：`saitomikuya/office365-manager:latest`（配置 GitHub Secrets `DOCKERHUB_USERNAME` 与 `DOCKERHUB_TOKEN` 后由 Actions 自动同步）
+Compose 支持通过 `O365_IMAGE` 选择镜像。Docker Hub 仓库为 `saitomikuya/office365-manager`，默认 GHCR 仓库为 `ghcr.io/saitomikuya/office365-manager`。持久化固定版本时，将镜像完整引用写入本机 `.env` 的 `O365_IMAGE`，或在 Compose 中指定已核验的 `@sha256` 摘要。可用版本标签为 `2.8.0`、`2.8`、`latest`。
 
-默认端口绑定为 `127.0.0.1:5000`，仅本机可访问，推荐配合 Caddy / Nginx 配置 HTTPS 反向代理：
+默认仅绑定 `127.0.0.1:5000`。通过 HTTPS 反向代理对外服务时，在 Compose 的环境配置中启用 `COOKIE_SECURE=true`，并按实际代理地址设置 `FORWARDED_ALLOW_IPS`。
 
 ```caddyfile
 m365.example.com {
@@ -56,7 +71,7 @@ m365.example.com {
 }
 ```
 
-> 如需直接通过局域网或公网端口访问，请在启动前设置环境变量 `PORT_BIND=0.0.0.0:5000` 并关闭 `COOKIE_SECURE`。新数据库默认账号和密码均为 `admin`，接入真实租户前请务必在「系统设置 → 安全」中修改密码。
+首次初始化若使用默认账号，请在接入租户前进入「设置 → 安全」更改密码。已有数据库使用库内的账号和密码。
 
 ## 环境变量
 
@@ -95,23 +110,24 @@ m365.example.com {
 - **`User Administrator`（用户管理员）** — **必填**：用于应用级重置普通用户密码与管理用户。
 - **`Privileged Role Administrator`（特权角色管理员）** — **推荐**：用于通过平台分配/移除目录角色。
 
-### 3. 关于超长有效期客户端密钥
+### 3. 应用密钥轮换
 
-Microsoft Entra 管理中心网页端创建密钥时最长仅支持 **24 个月**。如需配置更长有效期（具体上限受租户应用管理策略 `appManagementPolicy` 约束），可通过 Microsoft Graph API `POST /v1.0/applications/{objectId}/addPassword` 并传入自定义的 `endDateTime`（例如 `2099-12-31T23:59:59Z` 或 `2299-12-31T23:59:59Z`）创建。建议定期审计并妥善保管密钥（本平台使用 Fernet 加密存储且常规界面永不回显明文）。
+在密钥到期前创建新密钥，更新对应组织并检测连接和权限，确认新凭据可用后再按组织策略停用旧密钥。更新应用凭据后，旧版概况会失效。
 
 ## 本地开发
 
 ```bash
-# 后端
-cd backend && python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
-DATA_DIR=$(pwd)/../data uvicorn app.main:app --reload --port 5000
+# 在仓库根目录运行
+python3 -m venv backend/.venv
+source backend/.venv/bin/activate
+pip install -r backend/requirements-dev.txt
+pytest -q backend/tests
+DATA_DIR="$PWD/data" uvicorn app.main:app --app-dir backend --reload --port 5000
 
-# 测试
-pytest -v backend/tests
-
-# 前端
-cd frontend && npm install && npm run dev
+# 另开终端，在仓库根目录运行
+cd frontend
+npm ci
+npm run dev
 ```
 
 交互式 API 文档位于 `/docs`。
