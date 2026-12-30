@@ -1,10 +1,11 @@
 import csv
-import io
+import tempfile
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -191,8 +192,12 @@ def put_settings(
         validated[key] = _validate_setting(key, val)
 
     now = utcnow()
+    changed = {}
     for key, clean_val in validated.items():
         row = db.get(SystemSetting, key)
+        if row and row.value == clean_val:
+            continue
+        changed[key] = clean_val
         if row:
             row.value = clean_val
             row.updated_at = now
@@ -200,13 +205,13 @@ def put_settings(
             db.add(SystemSetting(key=key, value=clean_val, updated_at=now))
     db.commit()
 
-    if any(k.startswith("license_") for k in validated):
-        expire_inventory()
+    if any(k.startswith("license_") for k in changed):
+        expire_inventory(mappings=False)
     record_audit(
         "settings",
         "更新系统与预警配置",
         actor=admin,
-        detail=", ".join(f"{k}={v}" for k, v in validated.items()),
+        detail=", ".join(f"{k}={v}" for k, v in changed.items()) or "设置未变化",
         ip_address=get_client_ip(request),
         db=db,
     )
@@ -353,6 +358,7 @@ async def import_skus(
 
 @router.get("/audit-logs/export")
 def export_audit_logs(
+    expected_count: Optional[int] = Query(None, ge=0),
     category: Optional[str] = None,
     org_id: Optional[str] = None,
     status: Optional[str] = None,
@@ -360,6 +366,8 @@ def export_audit_logs(
     admin: str = Depends(get_current_admin),
     db: Session = Depends(get_db),
 ) -> Response:
+    # Count and enumerate the same WAL snapshot even if another request writes an audit event.
+    db.connection().exec_driver_sql("BEGIN")
     items, _total = list_audit_logs(
         db,
         category=category or None,
@@ -369,29 +377,51 @@ def export_audit_logs(
         page=1,
         page_size=None,
     )
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(["时间 (UTC)", "操作人", "分类", "操作", "组织", "目标", "详情", "状态", "来源 IP"])
-    for it in items:
-        writer.writerow([
-            sanitize_spreadsheet_cell(v)
-            for v in (
-                to_utc_iso(it.timestamp) or "",
-                it.actor,
-                it.category,
-                it.action,
-                it.org_name or "",
-                masked_target(it) or "",
-                masked_detail(it) or "",
-                it.status,
-                it.ip_address or "",
-            )
-        ])
-    return Response(
-        content=("\ufeff" + buf.getvalue()).encode("utf-8"),
-        media_type="text/csv; charset=utf-8",
+    if expected_count is not None and expected_count != _total:
+        raise HTTPException(409, "匹配条数已变化，请刷新后重新导出")
+    # Small reports stay in memory. Large exports spill to an anonymous, short-lived file.
+    buf = tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+", encoding="utf-8", newline="")
+    try:
+        buf.write("\ufeff")
+        writer = csv.writer(buf)
+        writer.writerow(["时间 (UTC)", "操作人", "分类", "操作", "组织", "目标", "详情", "状态", "来源 IP"])
+        count = 0
+        for it in items:
+            count += 1
+            writer.writerow([
+                sanitize_spreadsheet_cell(v)
+                for v in (
+                    to_utc_iso(it.timestamp) or "",
+                    it.actor,
+                    it.category,
+                    it.action,
+                    it.org_name or "",
+                    masked_target(it) or "",
+                    masked_detail(it) or "",
+                    it.status,
+                    it.ip_address or "",
+                )
+            ])
+        if count != _total:
+            raise HTTPException(409, "记录数不一致，导出已中止")
+        db.rollback()  # Release the read transaction before the client begins downloading.
+        buf.seek(0)
+    except BaseException:
+        buf.close()
+        raise
+
+    def chunks():
+        try:
+            while chunk := buf.read(64 * 1024):
+                yield chunk.encode("utf-8")
+        finally:
+            buf.close()
+
+    return StreamingResponse(
+        chunks(), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": build_content_disposition("audit_logs.csv"),
-                 "X-Record-Count": str(_total)},
+                 "X-Record-Count": str(count)},
+        background=BackgroundTask(buf.close),
     )
 
 

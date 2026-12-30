@@ -15,7 +15,9 @@ export function LeaveGuard({ children }: { children: React.ReactNode }) {
   const bypass = useRef(false)
   const [next, setNext] = useState<Deferred | null>(null)
   const blocker = useBlocker(useCallback<BlockerFunction>(({ currentLocation, nextLocation }) =>
-    !bypass.current && editing.current > 0 && currentLocation.pathname !== nextLocation.pathname, []))
+    !bypass.current && editing.current > 0 &&
+    (currentLocation.pathname !== nextLocation.pathname ||
+      (currentLocation.pathname === '/settings' && currentLocation.search !== nextLocation.search)), []))
   const track = useCallback(() => {
     editing.current++
     return () => { editing.current-- }

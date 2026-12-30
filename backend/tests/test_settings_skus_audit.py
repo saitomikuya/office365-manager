@@ -64,11 +64,13 @@ def test_full_audit_export_redacts_legacy_codes(auth_client):
     from app.db.models import AuditLog
 
     with db_session() as db:
-        db.bulk_save_objects([AuditLog(category="self_register", action=f"模拟 {i}") for i in range(5010)])
+        db.bulk_save_objects([AuditLog(category="self_register", action=f"模拟 {i}", detail="测试" * 64) for i in range(5010)])
         db.add(AuditLog(category="self_register", action="创建通用注册口令", target="OLD-PASSCODE"))
         db.add(AuditLog(category="self_register", action="用户自助注册成功", actor="public",
                         detail="入口: 甲 | 注册码: OLD-PASSCODE | 已登记"))
-    export = auth_client.get("/api/audit-logs/export?category=self_register")
+    assert not auth_client.get("/api/audit-logs?search=OLD-PASSCODE").json()["total"]
+    assert auth_client.get("/api/audit-logs/export?category=self_register&expected_count=5011").status_code == 409
+    export = auth_client.get("/api/audit-logs/export?category=self_register&expected_count=5012")
     rows = list(csv.reader(io.StringIO(export.content.decode("utf-8-sig"))))
     assert len(rows) == 5013 and int(export.headers["X-Record-Count"]) == 5012
     assert "OLD-PASSCODE" not in export.text

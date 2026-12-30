@@ -126,13 +126,14 @@ org_cache = TTLCache(max_entries=6000)
 user_cache = TTLCache(max_entries=800)
 
 
-def expire_inventory():
+def expire_inventory(*, mappings=True):
     """Only derived labels, thresholds and display rows depend on these settings."""
-    user_cache.clear()
+    if mappings:
+        user_cache.clear()
     with org_cache._lock:
         keys = list(org_cache._data) + [flight[1] for flight in org_cache._inflight]
         for key in keys:
-            if key.endswith((":skus", ":sku_names", ":summary")):
+            if key.endswith((":skus", ":summary")) or (mappings and key.endswith(":sku_names")):
                 org_cache.delete(key)
 
 

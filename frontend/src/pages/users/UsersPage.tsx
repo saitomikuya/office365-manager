@@ -47,7 +47,7 @@ function TenantUsers() {
   )
 
   const { data: meta, error: metaError, loading: metaLoading, refetch: refetchMeta } = useQuery<OrgMeta>(
-    activeOrgId ? `meta:${activeOrgId}` : null,
+    activeOrgId && activeTab === 'active' ? `meta:${activeOrgId}` : null,
     (signal, refresh) => api.getOrgMeta(activeOrgId, refresh, signal),
     { staleTime: 300_000, keepPrevious: false },
   )
@@ -143,7 +143,7 @@ function TenantUsers() {
       />
 
 
-      {(metaError || metaErrNames.length > 0 || (!metaLoading && !defaultDomain)) && (
+      {activeTab === 'active' && (metaError || metaErrNames.length > 0 || (!metaLoading && !defaultDomain)) && (
         <Notice
           tone="warning"
           action={

@@ -6,7 +6,8 @@ import type { AuditLogItem, SkuMappingItem } from '../api/types'
 import { useToast } from '../components/Toast'
 import { useAuth } from '../context/AuthContext'
 import { useOrg } from '../context/OrgContext'
-import { useDebouncedValue } from '../lib/hooks'
+import { useUnsaved } from '../context/LeaveGuard'
+import { useDebouncedValue, useMedia } from '../lib/hooks'
 import { invalidate, setQueryData, useQuery } from '../lib/query'
 import {
   Badge,
@@ -62,7 +63,7 @@ export function SettingsPage() {
   const { showToast } = useToast()
 
   const tab = normalizeTab(searchParams.get('tab'))
-  const [pendingTab, setPendingTab] = useState<TabKey | null>(null)
+  const compact = useMedia('(max-width: 850px)')
 
   // General settings
   const { data: remoteSettings, error: settingsQueryError, refetch: refetchSettings } = useQuery<Record<string, string>>(
@@ -75,6 +76,7 @@ export function SettingsPage() {
     license_low_percent: '10',
     license_expiry_warning_days: '30',
     default_concurrency: '8',
+    password_change_policy: 'preserve',
     timezone: 'Asia/Shanghai',
   })
   const [saved, setSaved] = useState<Record<string, string> | null>(null)
@@ -85,22 +87,19 @@ export function SettingsPage() {
   const [savingSettings, setSavingSettings] = useState(false)
 
   useEffect(() => {
-    if (!remoteSettings) return
-    setSysSettings((prev) => (dirty ? prev : remoteSettings))
+    if (!remoteSettings || dirty) return
+    setSysSettings(remoteSettings)
     setSaved(remoteSettings)
-    if (!dirty) {
-      setCustomTzMode(Boolean(remoteSettings.timezone && !COMMON_TIMEZONES.includes(remoteSettings.timezone)))
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remoteSettings])
+    setCustomTzMode(Boolean(remoteSettings.timezone && !COMMON_TIMEZONES.includes(remoteSettings.timezone)))
+  }, [remoteSettings, dirty])
 
+  useEffect(() => {
+    if (tab === 'general' || !saved) return
+    setSysSettings(saved)
+    setCustomTzMode(!COMMON_TIMEZONES.includes(saved.timezone))
+  }, [tab, saved])
   const switchTab = (next: TabKey) => {
-    if (next === tab) return
-    if (tab === 'general' && dirty) {
-      setPendingTab(next)
-      return
-    }
-    setSearchParams({ tab: next })
+    if (next !== tab) setSearchParams({ tab: next })
   }
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -108,14 +107,17 @@ export function SettingsPage() {
     if (!loaded || !dirty || savingSettings || configError) return
     setSavingSettings(true)
     try {
-      const updated = await api.updateSettings(sysSettings)
+      const changes = Object.fromEntries(Object.entries(sysSettings).filter(([key, value]) => saved?.[key] !== value))
+      const updated = await api.updateSettings(changes)
       setSysSettings(updated)
       setSaved(updated)
       setQueryData('settings', updated)
-      invalidate('summary:')
-      invalidate('meta:')
+      if (Object.keys(changes).some(k => k.startsWith('license_'))) {
+        for (const prefix of ['summary:', 'meta:', 'dashboard:', 'overview:']) invalidate(prefix)
+      }
+      invalidate('audit:')
       if (updated.timezone) setDefaultTimeZone(updated.timezone)
-      await refreshMe()
+      if (changes.timezone) await refreshMe()
       showToast('已保存', 'success')
     } catch (err: any) {
       showToast(err.message || '保存失败', 'error')
@@ -135,12 +137,19 @@ export function SettingsPage() {
   const [turnstileLoaded, setTurnstileLoaded] = useState(false)
   const [turnstileError, setTurnstileError] = useState('')
   const [savingTurnstile, setSavingTurnstile] = useState(false)
+  const [clearSecret, setClearSecret] = useState(false)
+  const [savedSite, setSavedSite] = useState('')
+  const verificationDirty = turnstileLoaded && (savedSite !== turnstileSiteKey || !!turnstileSecretInput)
+  useUnsaved((tab === 'general' && dirty) || (tab === 'security' &&
+    (verificationDirty || Object.values(pwForm).some(Boolean))))
+
   const loadTurnstileSettings = React.useCallback(() => {
     setTurnstileLoaded(false)
     setTurnstileError('')
     return api
       .getTurnstileSettings()
       .then((res) => {
+        setSavedSite(res.site_key || '')
         setTurnstileSiteKey(res.site_key || '')
         setTurnstileSecretConfigured(Boolean(res.secret_configured))
         setTurnstileError('')
@@ -171,7 +180,10 @@ export function SettingsPage() {
         secret_key: turnstileSecretInput.trim() || undefined,
       })
       setTurnstileSiteKey(res.site_key || '')
+      setSavedSite(res.site_key || '')
       setTurnstileSecretConfigured(Boolean(res.secret_configured))
+      invalidate('sr:campaigns')
+      invalidate('audit:')
       setTurnstileSecretInput('')
       showToast('Turnstile 配置已保存', 'success')
     } catch (err: any) {
@@ -188,9 +200,13 @@ export function SettingsPage() {
         site_key: turnstileSiteKey.trim(),
         clear_secret: true,
       })
+      setSavedSite(res.site_key || '')
       setTurnstileSecretConfigured(Boolean(res.secret_configured))
+      invalidate('sr:campaigns')
+      invalidate('audit:')
       setTurnstileSecretInput('')
-      showToast('Turnstile Secret Key 已清除', 'success')
+      setClearSecret(false)
+      showToast('验证密钥已清除', 'success')
     } catch (err: any) {
       showToast(err.message || '清除失败', 'error')
     } finally {
@@ -202,7 +218,7 @@ export function SettingsPage() {
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (pwMismatch) return
+    if (pwMismatch || savingPw) return
     setSavingPw(true)
     try {
       await api.changePassword(pwForm.current_password, pwForm.new_password, pwForm.confirm_password)
@@ -225,8 +241,9 @@ export function SettingsPage() {
   const auditSearch = useDebouncedValue(auditSearchInput.trim(), 250)
   const [selectedAudit, setSelectedAudit] = useState<AuditLogItem | null>(null)
 
+  const auditWaiting = auditSearchInput.trim() !== auditSearch
   const auditKey =
-    tab === 'audit' ? `audit:${auditCategory}:${auditStatus}:${auditOrgId}:${auditSearch}:${auditPage}` : null
+    tab === 'audit' && !auditWaiting ? `audit:${auditCategory}:${auditStatus}:${auditOrgId}:${auditSearch}:${auditPage}` : null
   const { data: auditData, error: auditError, refetch: reloadAudit, loading: auditLoading, fetching: auditFetching } = useQuery<{
     items: AuditLogItem[]
     total: number
@@ -243,7 +260,7 @@ export function SettingsPage() {
         },
         signal,
       ),
-    { staleTime: 10_000, keepPrevious: true },
+    { staleTime: 10_000 },
   )
 
   // Advanced / SKU tab
@@ -259,7 +276,10 @@ export function SettingsPage() {
   const [deletingSkuBusy, setDeletingSkuBusy] = useState(false)
   const skuFileRef = useRef<HTMLInputElement>(null)
 
-  const skuKey = tab === 'advanced' ? `skus:${skuSearch}:${skuCustomOnly}:${skuPage}` : null
+  const [skuDirty, setSkuDirty] = useState(false)
+  const closeSku = useUnsaved(skuModalOpen && skuDirty, () => setSkuModalOpen(false))
+  const skuWaiting = skuSearchInput.trim() !== skuSearch
+  const skuKey = tab === 'advanced' && !skuWaiting ? `skus:${skuSearch}:${skuCustomOnly}:${skuPage}` : null
   const {
     data: skuData,
     error: skuError,
@@ -270,7 +290,7 @@ export function SettingsPage() {
     skuKey,
     (signal) =>
       api.listSkuMappings({ search: skuSearch, custom_only: skuCustomOnly, page: skuPage, page_size: 50 }, signal),
-    { staleTime: 30_000, keepPrevious: true },
+    { staleTime: 30_000 },
   )
 
   useEffect(() => {
@@ -334,14 +354,30 @@ export function SettingsPage() {
     }
   }
 
-  const handleExportAudit = () => {
-    const qs = new URLSearchParams()
+  const [exportAudit, setExportAudit] = useState<{ key: string; count: number }>()
+  const [exporting, setExporting] = useState(false)
+  const exportLocked = !auditKey || !auditData?.total || !!auditError || auditFetching || exporting
+  const handleExportAudit = async () => {
+    if (!exportAudit || exportLocked || auditKey !== exportAudit.key || auditData?.total !== exportAudit.count) return
+    setExporting(true)
+    const qs = new URLSearchParams({ expected_count: String(exportAudit.count) })
     if (auditCategory) qs.set('category', auditCategory)
     if (auditStatus) qs.set('status', auditStatus)
     if (auditOrgId) qs.set('org_id', auditOrgId)
     if (auditSearch) qs.set('search', auditSearch)
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
-    downloadFile(`/api/audit-logs/export${suffix}`, 'audit_logs.csv').catch((e) => showToast(e.message, 'error'))
+    try {
+      const headers = await downloadFile(`/api/audit-logs/export${suffix}`, 'audit_logs.csv')
+      const n = Number(headers.get('X-Record-Count'))
+      if (n !== exportAudit.count) throw new Error('导出条数未核实，请刷新后重试')
+      showToast(`已导出 ${n} 条审计记录`, 'success')
+    } catch (e) {
+      showToast((e as Error).message || '导出失败，请重试', 'error')
+      void reloadAudit()
+    } finally {
+      setExporting(false)
+      setExportAudit(undefined)
+    }
   }
 
   return (
@@ -378,7 +414,10 @@ export function SettingsPage() {
           <Card>
             <form onSubmit={handleSaveSettings}>
               <fieldset className="min-w-0 space-y-5" disabled={!loaded || savingSettings || configError}>
-                <h2 className="font-semibold text-base text-slate-900">许可预警与任务设置</h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-semibold text-base text-slate-900">常规设置</h2>
+                  <span role="status" className="text-xs text-slate-500">{savingSettings ? '保存中…' : dirty ? '有未保存的修改' : loaded ? '已保存' : configError ? '读取失败' : '读取中…'}</span>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <Field label="许可余量预警阈值（个）" hint="剩余席位 ≤ 此数值时预警">
                     <Input
@@ -405,7 +444,7 @@ export function SettingsPage() {
                       onChange={(e) => setSysSettings({ ...sysSettings, license_expiry_warning_days: e.target.value })}
                     />
                   </Field>
-                  <Field label="默认批量并发数（1-20）" hint="新建批量任务的初始线程数">
+                  <Field label="批量任务并发上限（1–20）" hint="遇到限流或高延迟会自动降低">
                     <Input
                       type="number" required
                       min={1}
@@ -416,7 +455,16 @@ export function SettingsPage() {
                   </Field>
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Field label="首次登录改密" hint="用于新建和重置密码。自助注册按入口设置执行。">
+                    <Select value={sysSettings.password_change_policy || 'preserve'}
+                      onChange={e => setSysSettings({ ...sysSettings, password_change_policy: e.target.value })}>
+                      <option value="preserve">沿用原规则（单个要求，批量不要求）</option>
+                      <option value="always">默认要求改密</option>
+                      <option value="never">默认不要求改密</option>
+                    </Select>
+                  </Field>
+                  <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label className="text-sm font-medium text-slate-700">显示时区</label>
                     <button
@@ -439,12 +487,14 @@ export function SettingsPage() {
                   {customTzMode ? (
                     <Input
                       className="font-mono"
+                      aria-label="显示时区"
                       value={sysSettings.timezone ?? 'Asia/Shanghai'}
                       onChange={(e) => setSysSettings({ ...sysSettings, timezone: e.target.value })}
                       placeholder="例如：Asia/Shanghai"
                     />
                   ) : (
                     <Select
+                      aria-label="显示时区"
                       value={sysSettings.timezone ?? 'Asia/Shanghai'}
                       onChange={(e) => setSysSettings({ ...sysSettings, timezone: e.target.value })}
                     >
@@ -455,6 +505,7 @@ export function SettingsPage() {
                       ))}
                     </Select>
                   )}
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap gap-3 items-center pt-1">
@@ -612,7 +663,7 @@ export function SettingsPage() {
               </Field>
 
               <div className="flex flex-wrap items-center gap-2.5">
-                <Button type="submit" variant="primary" size="sm" loading={savingTurnstile} disabled={!turnstileLoaded}>
+                <Button type="submit" variant="primary" size="sm" loading={savingTurnstile} disabled={!verificationDirty}>
                   保存配置
                 </Button>
                 {turnstileSecretConfigured && (
@@ -621,7 +672,7 @@ export function SettingsPage() {
                     variant="secondary"
                     size="sm"
                     disabled={savingTurnstile || !turnstileLoaded}
-                    onClick={handleClearTurnstileSecret}
+                    onClick={() => setClearSecret(true)}
                   >
                     清除密钥
                   </Button>
@@ -640,7 +691,7 @@ export function SettingsPage() {
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <Input
                 data-search-input="true"
-                value={auditSearchInput}
+                aria-label="搜索操作、目标或详情" value={auditSearchInput}
                 onChange={(e) => {
                   setAuditSearchInput(e.target.value)
                   setAuditPage(1)
@@ -651,7 +702,7 @@ export function SettingsPage() {
             </div>
             <div className={`grid gap-1.5 sm:flex sm:items-center sm:gap-2 ${orgs.length > 0 ? 'grid-cols-3' : 'grid-cols-2'}`}>
               <Select
-                value={auditCategory}
+                aria-label="审计分类" value={auditCategory}
                 onChange={(e) => {
                   setAuditPage(1)
                   setAuditCategory(e.target.value)
@@ -666,7 +717,7 @@ export function SettingsPage() {
                 ))}
               </Select>
               <Select
-                value={auditStatus}
+                aria-label="审计结果" value={auditStatus}
                 onChange={(e) => {
                   setAuditPage(1)
                   setAuditStatus(e.target.value)
@@ -680,7 +731,7 @@ export function SettingsPage() {
               </Select>
               {orgs.length > 0 && (
                 <Select
-                  value={auditOrgId}
+                  aria-label="审计组织" value={auditOrgId}
                   onChange={(e) => {
                     setAuditPage(1)
                     setAuditOrgId(e.target.value)
@@ -700,21 +751,22 @@ export function SettingsPage() {
               <IconButton label="刷新" size="sm" variant="secondary" disabled={auditFetching} onClick={() => reloadAudit(true)}>
                 <RefreshCw className={`w-3.5 h-3.5 ${auditFetching ? 'animate-spin' : ''}`} />
               </IconButton>
-              <Button size="xs" variant="secondary" icon={<Download className="w-3.5 h-3.5" />} onClick={handleExportAudit}>
-                导出 CSV
+              <Button size="xs" variant="secondary" icon={<Download className="w-3.5 h-3.5" />} disabled={exportLocked}
+                onClick={() => auditData && auditKey && setExportAudit({ key: auditKey, count: auditData.total })}>
+                导出 CSV{auditData ? ` · ${auditData.total} 条` : ''}
               </Button>
             </div>
           </div>
 
           {auditError ? <Notice tone="danger" action={<Button onClick={() => reloadAudit()}>重试</Button>}>{auditError}</Notice>
-            : auditLoading && !auditData ? (
+            : auditWaiting || (auditLoading && !auditData) ? (
             <TableSkeleton rows={6} cols={6} />
           ) : !auditData || auditData.items.length === 0 ? (
             <EmptyState icon={<Search className="w-5 h-5" />} title="暂无匹配的审计记录" />
           ) : (
             <>
-              {/* Mobile compact 2-line audit rows */}
-              <div className="md:hidden divide-y divide-slate-100">
+              {compact ? (
+              <div className="divide-y divide-slate-100">
                 {auditData.items.map((l) => (
                   <button
                     key={l.id}
@@ -744,9 +796,8 @@ export function SettingsPage() {
                   </button>
                 ))}
               </div>
-
-              {/* PC / Tablet dense table */}
-              <div className="hidden md:block tbl-wrap" key={auditKey}>
+              ) : (
+              <div className="tbl-wrap" key={auditKey}>
                 <table className="tbl">
                   <thead>
                     <tr>
@@ -796,6 +847,7 @@ export function SettingsPage() {
                   </tbody>
                 </table>
               </div>
+              )}
             </>
           )}
 
@@ -838,7 +890,7 @@ export function SettingsPage() {
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <Input
                   data-search-input="true"
-                  value={skuSearchInput}
+                  aria-label="搜索 SKU 或中文产品名" value={skuSearchInput}
                   onChange={(e) => {
                     setSkuSearchInput(e.target.value)
                     setSkuPage(1)
@@ -887,7 +939,7 @@ export function SettingsPage() {
                 onClick={() => {
                   setEditingSkuKey(null)
                   setSkuForm({ sku_part_number: '', product_name: '' })
-                  setSkuModalOpen(true)
+                  setSkuDirty(false); setSkuModalOpen(true)
                 }}
               >
                 新增
@@ -896,14 +948,14 @@ export function SettingsPage() {
           </div>
 
           {skuError ? <Notice tone="danger" action={<Button onClick={() => refetchSkus()}>重试</Button>}>{skuError}</Notice>
-            : skuLoading && !skuData ? (
+            : skuWaiting || (skuLoading && !skuData) ? (
             <TableSkeleton rows={6} cols={4} />
           ) : !skuData || skuData.items.length === 0 ? (
             <EmptyState icon={<Search className="w-5 h-5" />} title="未找到匹配的 SKU 映射" />
           ) : (
             <>
-              {/* Mobile compact 2-line SKU rows */}
-              <div className="sm:hidden divide-y divide-slate-100">
+              {compact ? (
+              <div className="divide-y divide-slate-100">
                 {skuData.items.map((it) => (
                   <div key={it.sku_part_number} className="px-3 py-2 flex items-center gap-2">
                     <div className="flex-1 min-w-0">
@@ -920,7 +972,7 @@ export function SettingsPage() {
                         onClick={() => {
                           setEditingSkuKey(it.sku_part_number)
                           setSkuForm({ sku_part_number: it.sku_part_number, product_name: it.product_name })
-                          setSkuModalOpen(true)
+                          setSkuDirty(false); setSkuModalOpen(true)
                         }}
                       >
                         编辑
@@ -939,9 +991,8 @@ export function SettingsPage() {
                   </div>
                 ))}
               </div>
-
-              {/* PC / Tablet dense table */}
-              <div className="hidden sm:block tbl-wrap" key={skuKey}>
+              ) : (
+              <div className="tbl-wrap" key={skuKey}>
                 <table className="tbl">
                   <thead>
                     <tr>
@@ -973,7 +1024,7 @@ export function SettingsPage() {
                               onClick={() => {
                                 setEditingSkuKey(it.sku_part_number)
                                 setSkuForm({ sku_part_number: it.sku_part_number, product_name: it.product_name })
-                                setSkuModalOpen(true)
+                                setSkuDirty(false); setSkuModalOpen(true)
                               }}
                             >
                               编辑
@@ -1001,6 +1052,7 @@ export function SettingsPage() {
                   </tbody>
                 </table>
               </div>
+              )}
             </>
           )}
 
@@ -1038,11 +1090,11 @@ export function SettingsPage() {
         open={skuModalOpen}
         title={editingSkuKey ? '编辑 SKU 映射' : '新增 SKU 映射'}
         busy={savingSku}
-        onClose={() => setSkuModalOpen(false)}
+        onClose={closeSku}
         size="sm"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setSkuModalOpen(false)} disabled={savingSku}>
+            <Button variant="secondary" onClick={closeSku} disabled={savingSku}>
               取消
             </Button>
             <Button variant="primary" type="submit" form="sku-form" loading={savingSku}>
@@ -1051,7 +1103,7 @@ export function SettingsPage() {
           </>
         }
       >
-        <form id="sku-form" onSubmit={handleSaveSku} className="space-y-4">
+        <form id="sku-form" onChangeCapture={() => setSkuDirty(true)} onSubmit={handleSaveSku} className="space-y-4">
           <Field label="SKU 标识 (skuPartNumber)" required>
             <Input
               required
@@ -1176,23 +1228,20 @@ export function SettingsPage() {
           </button>
         </div>
       </Modal>
-      <ConfirmDialog
-        open={Boolean(pendingTab)}
-        title="放弃未保存的修改？"
-        message="常规设置中有未保存的更改，切换标签页后会丢失。"
-        confirmText="放弃修改"
-        danger
-        onCancel={() => setPendingTab(null)}
-        onConfirm={() => {
-          const next = pendingTab
-          setPendingTab(null)
-          if (saved) {
-            setSysSettings(saved)
-            setCustomTzMode(!COMMON_TIMEZONES.includes(saved.timezone))
-          }
-          if (next) setSearchParams({ tab: next })
-        }}
-      />
+      <ConfirmDialog open={clearSecret} title="清除验证密钥？" danger
+        message="依赖 Turnstile 的入口将暂停注册，重新配置后才能恢复。"
+        confirmText="清除密钥" loading={savingTurnstile}
+        onConfirm={handleClearTurnstileSecret} onCancel={() => setClearSecret(false)} />
+      <ConfirmDialog open={!!exportAudit} title={`导出 ${exportAudit?.count || 0} 条审计记录？`}
+        message={<div className="break-all space-y-2">
+          <p>{orgs.find(o => o.id === auditOrgId)?.name || '全部组织'} · {AUDIT_CATEGORY_LABELS[auditCategory] || '全部分类'} · {AUDIT_STATUS_LABELS[auditStatus] || '全部结果'}</p>
+          {auditSearch && <p>关键词　{auditSearch}</p>}
+          <p>包含所有匹配页，可能含账号和来源 IP，请妥善保管。</p>
+          {exportAudit && (exportAudit.key !== auditKey || exportAudit.count !== auditData?.total) &&
+            <p role="alert">名单已更新，请重新选择导出范围。</p>}
+        </div>}
+        disabled={exportLocked || exportAudit?.key !== auditKey || exportAudit?.count !== auditData?.total}
+        loading={exporting} confirmText="导出 CSV" onConfirm={handleExportAudit} onCancel={() => setExportAudit(undefined)} />
       <ConfirmDialog
         open={!!deletingSku}
         title={deletingSku?.is_builtin ? '恢复默认 SKU 映射' : '删除 SKU 映射'}

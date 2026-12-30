@@ -1,6 +1,6 @@
 from typing import Iterable, Optional, Tuple
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.database import db_session
@@ -77,8 +77,11 @@ def list_audit_logs(
         pattern = f"%{search.strip()}%"
         cond = (
             AuditLog.action.ilike(pattern)
-            | AuditLog.target.ilike(pattern)
-            | AuditLog.detail.ilike(pattern)
+            | and_(or_(AuditLog.category != "self_register", AuditLog.action != "创建通用注册口令"),
+                   AuditLog.target.ilike(pattern))
+            | and_(or_(AuditLog.category != "self_register", AuditLog.actor != "public",
+                       and_(~AuditLog.detail.contains("注册码:"), ~AuditLog.detail.contains("注册码："))),
+                   AuditLog.detail.ilike(pattern))
             | AuditLog.org_name.ilike(pattern)
         )
         stmt = stmt.where(cond)
