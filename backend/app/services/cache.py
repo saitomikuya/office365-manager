@@ -11,6 +11,9 @@ class TTLCache:
         self._data: Dict[str, Tuple[float, Any]] = {}
         self._lock = threading.RLock()
         self._max_entries = max_entries
+        self.hits = 0
+        self.misses = 0
+        self._forced = set()
         self._inflight: Dict[Tuple[asyncio.AbstractEventLoop, str], asyncio.Future] = {}
 
     def _prune_expired_locked(self, now: float) -> None:
@@ -23,11 +26,14 @@ class TTLCache:
         with self._lock:
             entry = self._data.get(key)
             if entry is None:
+                self.misses += 1
                 return None
             exp, value = entry
             if exp <= now:
                 self._data.pop(key, None)
+                self.misses += 1
                 return None
+            self.hits += 1
             return value
 
     def set(self, key: str, value: Any, ttl_seconds: float = 60.0) -> None:
@@ -84,8 +90,10 @@ async def get_or_load_async(
             if cached is not None:
                 return cached
         existing = cache._inflight.get(flight_key)
-        if existing is None or force_refresh:
+        if existing is None or (force_refresh and existing not in cache._forced):
             fut = loop.create_future()
+            if force_refresh:
+                cache._forced.add(fut)
             cache._inflight[flight_key] = fut
         else:
             fut = existing
@@ -109,6 +117,7 @@ async def get_or_load_async(
         raise
     finally:
         with cache._lock:
+            cache._forced.discard(fut)
             if cache._inflight.get(flight_key) is fut:
                 cache._inflight.pop(flight_key, None)
 

@@ -164,7 +164,7 @@ async def test_batch_request_chunking_retry_and_partial_failure():
 
 
 @pytest.mark.asyncio
-async def test_batch_request_fallback_when_non_batch_mock(monkeypatch):
+async def test_missing_batch_result_must_not_replay_deletion(monkeypatch):
     gc = GraphClient()
     called = []
 
@@ -176,8 +176,9 @@ async def test_batch_request_fallback_when_non_batch_mock(monkeypatch):
 
     monkeypatch.setattr(gc, "request", fake_req)
     res = await gc.batch_request(_creds(), [{"id": "0", "method": "DELETE", "url": "/users/a"}])
-    assert res["0"][0] == 200
-    assert ("DELETE", "/users/a") in called
+    assert res["0"][0] == 500
+    assert res["0"][1]["error"]["code"] == "WriteUncertain"
+    assert called == [("POST", "/$batch")]
 
 
 @pytest.mark.asyncio

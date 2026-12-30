@@ -1,4 +1,8 @@
 import asyncio
+import hashlib
+import math
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 import random
 import re
 import time
@@ -6,6 +10,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
+
+from app.services.graph_gate import GraphGate
 
 CLOUD_ENDPOINTS: Dict[str, Dict[str, str]] = {
     "global": {
@@ -71,6 +77,15 @@ class GraphCredentials:
     client_id: str
     client_secret: str
 
+    @property
+    def tenant_key(self) -> str:
+        return f"tenant:{self.cloud_env.lower()}:{self.tenant_id.strip().lower()}"
+
+    @property
+    def version(self) -> str:
+        # Never put the actual credential into a cache key.
+        return hashlib.sha256(self.client_secret.encode()).hexdigest()
+
 
 class GraphAPIError(Exception):
     def __init__(
@@ -119,8 +134,7 @@ class GraphClient:
         self._token_cache: Dict[str, Tuple[str, float]] = {}
         self._token_locks: Dict[str, asyncio.Lock] = {}
         self._tenant_cooldown_until: Dict[str, float] = {}
-        self._tenant_semaphores: Dict[str, asyncio.Semaphore] = {}
-        self._max_concurrent_per_tenant: int = 16
+        self.gate = GraphGate()
         self._max_retries = max_retries
 
     def start(self) -> None:
@@ -147,38 +161,52 @@ class GraphClient:
             self._token_locks[cache_key] = lock
         return lock
 
-    def _get_tenant_semaphore(self, org_id: str) -> asyncio.Semaphore:
-        sem = self._tenant_semaphores.get(org_id)
-        if sem is None:
-            sem = asyncio.Semaphore(self._max_concurrent_per_tenant)
-            self._tenant_semaphores[org_id] = sem
-        return sem
+    def _note_tenant_cooldown(self, key: str, wait_s: float) -> None:
+        until = time.monotonic() + max(0.0, wait_s)
+        self._tenant_cooldown_until[key] = max(self._tenant_cooldown_until.get(key, 0), until)
+        self.gate.throttled(key)
 
-    def _note_tenant_cooldown(self, org_id: str, wait_s: float) -> None:
-        clamped = max(0.0, min(float(wait_s or 0.0), 60.0))
-        if clamped <= 0:
-            return
-        until = time.monotonic() + clamped
-        prev = self._tenant_cooldown_until.get(org_id, 0.0)
-        if until > prev:
-            self._tenant_cooldown_until[org_id] = until
+    def cooldown(self, creds: GraphCredentials) -> float:
+        return max(0.0, max(self._tenant_cooldown_until.get(k, 0.0)
+                            for k in (creds.tenant_key, creds.org_id)) - time.monotonic())
 
-    async def _wait_tenant_cooldown(self, org_id: str) -> None:
+    def _rate_error(self, seconds: float) -> GraphAPIError:
+        return GraphAPIError(
+            f"微软要求稍后再试。此组织将在 {math.ceil(seconds)} 秒后恢复，其他组织可继续使用。",
+            status_code=429, error_code="TooManyRequests",
+        )
+
+    async def _send(self, creds, method, url, kind, attempt=0, **kwargs):
         while True:
-            remaining = self._tenant_cooldown_until.get(org_id, 0.0) - time.monotonic()
-            if remaining <= 0:
-                return
-            await asyncio.sleep(min(remaining, 60.0))
+            remaining = self.cooldown(creds)
+            if remaining > 10:
+                raise self._rate_error(remaining)
+            if remaining:
+                await asyncio.sleep(remaining)
+                continue
+            async with self.gate.slot(creds.tenant_key, kind):
+                if self.cooldown(creds):
+                    continue
+                try:
+                    response = await self._client().request(method, url, **kwargs)
+                except httpx.TimeoutException:
+                    self.gate.note("timeouts")
+                    raise
+                # Register cooldown before a queued sibling can start.
+                if response.status_code == 429 or (
+                    response.status_code == 503 and "retry-after" in response.headers
+                ):
+                    self._note_tenant_cooldown(creds.tenant_key, self._parse_retry_after(response, attempt))
+                return response
 
     def invalidate_org_token(self, org_id: str) -> None:
         keys_to_drop = [k for k in self._token_cache.keys() if k == org_id or k.startswith(f"{org_id}:")]
         for k in keys_to_drop:
             self._token_cache.pop(k, None)
-        self._tenant_cooldown_until.pop(org_id, None)
-        self._tenant_semaphores.pop(org_id, None)
+
 
     def _cache_key(self, creds: GraphCredentials) -> str:
-        return f"{creds.org_id}:{creds.cloud_env}:{creds.tenant_id}:{creds.client_id}"
+        return f"{creds.org_id}:{creds.tenant_key}:{creds.client_id}:{creds.version}"
 
     async def get_access_token(self, creds: GraphCredentials, force_refresh: bool = False) -> str:
         if not creds.tenant_id or creds.tenant_id.strip().lower() == "none":
@@ -189,18 +217,16 @@ class GraphClient:
         cache_key = self._cache_key(creds)
         now = time.monotonic()
 
-        if not force_refresh:
-            cached = self._token_cache.get(cache_key)
-            if cached and cached[1] > now + 120:
-                return cached[0]
+        previous = self._token_cache.get(cache_key)
+        if not force_refresh and previous and previous[1] > now + 120:
+            return previous[0]
 
         lock = self._get_lock(cache_key)
         async with lock:
             now = time.monotonic()
-            if not force_refresh:
-                cached = self._token_cache.get(cache_key)
-                if cached and cached[1] > now + 120:
-                    return cached[0]
+            cached = self._token_cache.get(cache_key)
+            if cached and cached[1] > now + 120 and (not force_refresh or cached is not previous):
+                return cached[0]
 
             cloud = get_cloud_config(creds.cloud_env)
             token_url = f"{cloud['authority']}/{creds.tenant_id.strip()}/oauth2/v2.0/token"
@@ -211,10 +237,12 @@ class GraphClient:
                 "grant_type": "client_credentials",
             }
             try:
-                resp = await self._client().post(token_url, data=form_data)
+                resp = await self._send(creds, "POST", token_url, "token", data=form_data)
             except httpx.HTTPError as exc:
                 raise GraphAPIError(f"获取访问令牌网络异常: {exc}", error_code="NetworkError") from exc
 
+            if resp.status_code == 429:
+                raise self._rate_error(self.cooldown(creds))
             if resp.status_code != 200:
                 err_code = None
                 err_msg = resp.text
@@ -232,22 +260,35 @@ class GraphClient:
                     raw_body=raw,
                 )
 
-            payload = resp.json()
-            access_token = payload.get("access_token")
+            try:
+                payload = resp.json()
+                access_token = payload.get("access_token")
+                expires_in = int(payload.get("expires_in", 3600))
+            except (AttributeError, ValueError, TypeError) as exc:
+                raise GraphAPIError("令牌响应格式异常，请稍后再试") from exc
             if not access_token:
                 raise GraphAPIError("令牌响应中未包含 access_token", status_code=resp.status_code)
-            expires_in = int(payload.get("expires_in", 3600))
-            self._token_cache[cache_key] = (access_token, time.monotonic() + max(expires_in, 180))
+            self._token_cache[cache_key] = (access_token, time.monotonic() + max(expires_in, 0))
             return access_token
 
     def _parse_retry_after(self, resp: httpx.Response, attempt: int) -> float:
-        retry_after = resp.headers.get("Retry-After") or resp.headers.get("retry-after")
-        if retry_after:
+        return self._retry_seconds(resp.headers.get("retry-after"), attempt)
+
+    @staticmethod
+    def _retry_seconds(value: Any, attempt: int) -> float:
+        if value is not None:
             try:
-                val = float(retry_after.strip())
-                return max(0.05, min(val, 60.0))
-            except ValueError:
-                pass
+                delay = float(value)
+                if math.isfinite(delay):
+                    return max(0.05, delay)
+            except (ValueError, TypeError):
+                try:
+                    at = parsedate_to_datetime(str(value))
+                    if at.tzinfo is None:
+                        at = at.replace(tzinfo=timezone.utc)
+                    return max(0.05, at.timestamp() - time.time())
+                except (ValueError, TypeError, OverflowError):
+                    pass
         return min(2.0 ** attempt, 30.0) + random.uniform(0.05, 0.5)
 
     def _extract_error(self, resp: httpx.Response) -> Tuple[Optional[str], str, Any]:
@@ -287,11 +328,14 @@ class GraphClient:
             path = endpoint if endpoint.startswith("/") else f"/{endpoint}"
             url = f"{cloud['graph_base']}{path}"
 
+        read = method.upper() in ("GET", "HEAD")
         token_refreshed = False
         last_exc: Optional[Exception] = None
 
         for attempt in range(self._max_retries + 1):
             token = await self.get_access_token(creds, force_refresh=False)
+            token_key = self._cache_key(creds)
+            token_entry = self._token_cache.get(token_key)
             headers: Dict[str, str] = {
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json",
@@ -302,17 +346,14 @@ class GraphClient:
                 headers.update(extra_headers)
 
             try:
-                await self._wait_tenant_cooldown(creds.org_id)
-                async with self._get_tenant_semaphore(creds.org_id):
-                    resp = await self._client().request(
-                        method.upper(),
-                        url,
-                        headers=headers,
-                        params=params if not endpoint.startswith("http") else None,
-                        json=json_body,
-                    )
+                resp = await self._send(
+                    creds, method.upper(), url, "read" if read else "write", attempt,
+                    headers=headers, params=params if not endpoint.startswith("http") else None,
+                    json=json_body,
+                )
             except httpx.HTTPError as exc:
-                if method.upper() not in ("GET", "HEAD"):
+                if not read:
+                    self.gate.note("uncertain")
                     raise GraphAPIError("写入结果待核实，请先核对目录状态", error_code="WriteUncertain") from exc
                 last_exc = exc
                 if attempt < self._max_retries:
@@ -323,21 +364,26 @@ class GraphClient:
             # Handle expired/revoked token once
             if resp.status_code == 401 and not token_refreshed:
                 token_refreshed = True
-                self.invalidate_org_token(creds.org_id)
-                await self.get_access_token(creds, force_refresh=True)
+                # Discard only the generation that actually failed. Concurrent 401s
+                # must not discard a token just refreshed by another request.
+                if token_entry and self._token_cache.get(token_key) is token_entry:
+                    self._token_cache.pop(token_key, None)
                 continue
 
-            # Retry on throttling / transient server errors
-            if method.upper() not in ("GET", "HEAD") and resp.status_code >= 500:
+            if not read and (resp.status_code >= 500 or resp.status_code in (202, 408) or resp.is_redirect):
+                self.gate.note("uncertain")
                 raise GraphAPIError("写入结果待核实，请先核对目录状态", status_code=resp.status_code, error_code="WriteUncertain")
             if resp.status_code == 429:
+                wait_s = self.cooldown(creds)
+                if wait_s > 10 or attempt >= self._max_retries:
+                    raise self._rate_error(wait_s)
+                continue
+            if read and resp.status_code in _RETRYABLE_STATUS_CODES and attempt < self._max_retries:
                 wait_s = self._parse_retry_after(resp, attempt)
-                self._note_tenant_cooldown(creds.org_id, wait_s)
-                if attempt < self._max_retries:
-                    await asyncio.sleep(wait_s)
-                    continue
-            if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < self._max_retries:
-                wait_s = self._parse_retry_after(resp, attempt)
+                if wait_s > 10:
+                    if not self.cooldown(creds):
+                        self._note_tenant_cooldown(creds.tenant_key, wait_s)
+                    raise self._rate_error(wait_s)
                 await asyncio.sleep(wait_s)
                 continue
 
@@ -354,13 +400,13 @@ class GraphClient:
             if endpoint.endswith("/$count") or endpoint.endswith("$count"):
                 return resp.text.strip()
 
-            content_type = resp.headers.get("content-type", "")
-            if "application/json" in content_type.lower():
-                return resp.json()
             try:
                 return resp.json()
-            except Exception:
-                return resp.text
+            except ValueError as exc:
+                if not read:
+                    self.gate.note("uncertain")
+                    raise GraphAPIError("写入结果待核实，请先核对目录状态", error_code="WriteUncertain") from exc
+                raise GraphAPIError("目录响应格式异常，请稍后再试") from exc
 
         raise GraphAPIError(f"Graph API 请求重试耗尽: {last_exc}")
 
@@ -418,23 +464,13 @@ class GraphClient:
         sem = asyncio.Semaphore(max_concurrency)
         results: Dict[str, Tuple[int, Any]] = {}
 
-        async def _fallback_individual(pending: List[Dict[str, Any]]) -> None:
-            for spec in pending:
-                sub_id = str(spec["id"])
-                try:
-                    body = await self.request(
-                        creds,
-                        spec["method"],
-                        spec["url"],
-                        json_body=spec.get("body"),
-                        extra_headers=spec.get("headers"),
-                    )
-                    results[sub_id] = (200, body)
-                except GraphAPIError as exc:
-                    results[sub_id] = (
-                        exc.status_code or 400,
-                        {"error": {"code": exc.error_code or "Error", "message": exc.message}},
-                    )
+        identifiers = [str(spec["id"]) for spec in requests_spec]
+        if len(set(identifiers)) != len(identifiers):
+            raise ValueError("批次中的操作标识必须唯一")
+
+        def uncertain(sid):
+            self.gate.note("uncertain")
+            results[sid] = (500, {"error": {"code": "WriteUncertain", "message": "写入结果待核实，请先核对目录状态"}})
 
         async def _run_chunk(chunk: List[Dict[str, Any]]) -> None:
             async with sem:
@@ -446,64 +482,50 @@ class GraphClient:
                     except GraphAPIError as exc:
                         for spec in pending:
                             results[str(spec["id"])] = (
-                                exc.status_code or 500,
+                                500 if exc.error_code == "WriteUncertain" else exc.status_code or 400,
                                 {"error": {"code": exc.error_code or "BatchError", "message": exc.message}},
                             )
                         return
 
-                    if not isinstance(resp, dict) or not isinstance(resp.get("responses"), list):
-                        await _fallback_individual(pending)
-                        return
-
-                    pending_by_id = {str(spec["id"]): spec for spec in pending}
-                    throttled: List[Dict[str, Any]] = []
+                    # A 200 envelope can contain missing, malformed or duplicate entries.
+                    # Never replay a mutation just because its outcome was unreadable.
+                    grouped: Dict[str, List[Dict[str, Any]]] = {}
+                    entries = resp.get("responses") if isinstance(resp, dict) else None
+                    if isinstance(entries, list):
+                        for sub in entries:
+                            if isinstance(sub, dict):
+                                grouped.setdefault(str(sub.get("id")), []).append(sub)
+                    throttled = []
                     max_wait = 0.0
-
-                    for sub in resp["responses"]:
-                        if not isinstance(sub, dict):
-                            continue
-                        sub_id = str(sub.get("id", ""))
-                        status = int(sub.get("status") or 500)
-                        body = sub.get("body")
-                        is_retryable_404 = status == 404 and attempt < retry_404_attempts
-                        if (status == 429 or is_retryable_404) and attempt < max_batch_retries and sub_id in pending_by_id:
-                            throttled.append(pending_by_id[sub_id])
-                            wait_s = min(2.0 ** attempt, 15.0) + random.uniform(0.1, 0.4)
-                            if status == 429:
-                                sub_headers = sub.get("headers") or {}
-                                retry_raw = None
-                                if isinstance(sub_headers, dict):
-                                    for hk, hv in sub_headers.items():
-                                        if hk.lower() == "retry-after":
-                                            retry_raw = hv
-                                            break
-                                if retry_raw is not None:
-                                    try:
-                                        wait_s = max(0.5, min(float(str(retry_raw).strip()), 30.0))
-                                    except ValueError:
-                                        pass
-                            else:
-                                wait_s = (2.0 if attempt == 0 else 3.0) + random.uniform(0.1, 0.4)
-                            if wait_s > max_wait:
-                                max_wait = wait_s
-                        else:
-                            results[sub_id] = (status, body)
-
-                    # Mark any missing IDs as uncertain
-                    seen_ids = {str(sub.get("id", "")) for sub in resp["responses"] if isinstance(sub, dict)}
                     for spec in pending:
                         sid = str(spec["id"])
-                        if sid not in seen_ids:
-                            results[sid] = (500, {"error": {"code": "WriteUncertain", "message": "写入结果待核实，请先核对目录状态"}})
+                        matches = grouped.get(sid, [])
+                        sub = matches[0] if len(matches) == 1 else {}
+                        status = sub.get("status")
+                        if (type(status) is not int or not 200 <= status < 500
+                                or status in (202, 408) or 300 <= status < 400):
+                            uncertain(sid)
+                            continue
+                        if status == 429:
+                            headers = sub.get("headers")
+                            delay = next((v for k, v in headers.items()
+                                          if str(k).lower() == "retry-after"), None) if isinstance(headers, dict) else None
+                            wait_s = self._retry_seconds(delay, attempt)
+                            self._note_tenant_cooldown(creds.tenant_key, wait_s)
+                        elif status == 404 and attempt < retry_404_attempts:
+                            wait_s = (2.0 if attempt == 0 else 3.0) + random.uniform(0.1, 0.4)
+                        else:
+                            results[sid] = (status, sub.get("body"))
+                            continue
+                        if attempt < max_batch_retries and wait_s <= 10:
+                            throttled.append(spec)
+                            max_wait = max(max_wait, wait_s)
+                        else:
+                            message = self._rate_error(wait_s).message if status == 429 else "未找到对象"
+                            results[sid] = (status, {"error": {"message": message}})
 
                     if not throttled:
                         return
-                    if any(
-                        int(sub.get("status") or 0) == 429
-                        for sub in resp["responses"]
-                        if isinstance(sub, dict)
-                    ):
-                        self._note_tenant_cooldown(creds.org_id, max_wait)
                     pending = throttled
                     await asyncio.sleep(max_wait)
 
