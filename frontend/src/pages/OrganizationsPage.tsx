@@ -904,14 +904,12 @@ export function OrganizationsPage() {
           {credResult && (
             <Notice tone={credResult.ok ? 'success' : 'danger'}>
               {credResult.ok ? (
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span className="font-medium">
                   连接测试通过{credResult.latency_ms ? `（延迟 ${credResult.latency_ms}ms）` : ''}
                 </span>
               ) : (
-                <span className="inline-flex items-start gap-1.5 break-words">
-                  <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{credResult.error || '连接失败，请核对凭证与云环境'}</span>
+                <span className="break-words">
+                  {credResult.error || '连接失败，请核对凭证与云环境'}
                 </span>
               )}
             </Notice>
