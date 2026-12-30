@@ -237,7 +237,7 @@ export function TasksPage() {
               <Select aria-label="按组织筛选" value={orgFilter} onChange={(e) => { setPage(1); setOrgFilter(e.target.value) }} className="w-auto text-xs">
                 <option value="">全部组织</option>
                 {orgs.map((o) => (
-                  <option key={o.id} value={o.id}>
+                  <option key={o.id} value={o.id} data-search={[o.default_domain, o.notes, o.tenant_id, o.client_id].join(' ')}>
                     {o.name}
                   </option>
                 ))}

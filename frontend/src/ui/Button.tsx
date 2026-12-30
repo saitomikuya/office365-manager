@@ -52,7 +52,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       disabled={disabled || loading}
       aria-busy={loading}
       className={cn(
-        'inline-flex items-center justify-center font-medium whitespace-nowrap transition-all active:scale-[0.985] select-none cursor-pointer disabled:cursor-not-allowed disabled:active:scale-100',
+        'action-button inline-flex items-center justify-center font-medium whitespace-nowrap transition-all active:scale-[0.985] select-none cursor-pointer disabled:cursor-not-allowed disabled:active:scale-100',
         VARIANT_CLASSES[variant],
         SIZE_CLASSES[size],
         className,
@@ -86,7 +86,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
       disabled={disabled || loading}
       aria-busy={loading}
       className={cn(
-        'inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
+        'icon-button inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed',
         size === 'sm' ? 'w-8 h-8 rounded-lg' : 'w-9 h-9 rounded-lg',
         variant === 'ghost' && 'text-slate-500 hover:bg-slate-100 hover:text-slate-900',
         variant === 'secondary' &&

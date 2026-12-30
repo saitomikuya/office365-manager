@@ -16,6 +16,7 @@ export interface MenuItem {
 
 export function Menu({
   trigger,
+  ariaLabel,
   label,
   icon,
   items,
@@ -25,6 +26,7 @@ export function Menu({
   className,
 }: {
   trigger?: React.ReactNode
+  ariaLabel?: string
   label?: React.ReactNode
   icon?: React.ReactNode
   items: MenuItem[]
@@ -79,6 +81,7 @@ export function Menu({
       close()
     }
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') { close(); return }
       if (e.key === 'Escape') {
         e.preventDefault()
         close()
@@ -86,7 +89,7 @@ export function Menu({
         return
       }
       const actionable = items
-        .map((it, idx) => (!it.disabled && !it.header ? idx : -1))
+        .map((it, idx) => (!it.disabled && !it.header && it.onClick ? idx : -1))
         .filter((idx) => idx >= 0)
       if (!actionable.length) return
       if (e.key === 'ArrowDown') {
@@ -96,8 +99,11 @@ export function Menu({
       } else if (e.key === 'ArrowUp') {
         e.preventDefault()
         const curPos = actionable.indexOf(focusIdx)
-        setFocusIdx(actionable[(curPos - 1 + actionable.length) % actionable.length])
-      } else if (e.key === 'Enter' && focusIdx >= 0) {
+        setFocusIdx(actionable[curPos < 0 ? actionable.length - 1 : (curPos - 1 + actionable.length) % actionable.length])
+      } else if (e.key === 'Home' || e.key === 'End') {
+        e.preventDefault()
+        setFocusIdx(actionable[e.key === 'Home' ? 0 : actionable.length - 1])
+      } else if ((e.key === 'Enter' || e.key === ' ') && focusIdx >= 0) {
         e.preventDefault()
         const item = items[focusIdx]
         if (item && !item.disabled && item.onClick) {
@@ -122,6 +128,14 @@ export function Menu({
     }
   }, [open, close, items, focusIdx])
 
+  useLayoutEffect(() => {
+    if (open && focusIdx >= 0) {
+      const item = panelRef.current?.querySelector<HTMLButtonElement>(`[data-menu-index="${focusIdx}"]`)
+      item?.focus({ preventScroll: true })
+      item?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [focusIdx, open])
+
   const host =
     open && typeof document !== 'undefined'
       ? ([...document.querySelectorAll('dialog[open]')].pop() as HTMLElement | undefined) || document.body
@@ -133,8 +147,18 @@ export function Menu({
         ref={triggerRef}
         type="button"
         disabled={disabled}
-        aria-label={React.isValidElement<{ label?: string }>(trigger) ? trigger.props.label || '更多操作' : undefined}
+        aria-label={ariaLabel || (React.isValidElement<{ label?: string }>(trigger) ? trigger.props.label || '更多操作' : undefined)}
         aria-haspopup="menu"
+        onKeyDown={e => {
+          if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault()
+            // Avoid handling the opening key twice when the window listener mounts.
+            e.stopPropagation()
+            const choices = items.map((it, i) => !it.disabled && it.onClick ? i : -1).filter(i => i >= 0)
+            setOpen(true)
+            setFocusIdx(choices[e.key === 'ArrowUp' ? choices.length - 1 : 0] ?? -1)
+          }
+        }}
         aria-expanded={open}
         onClick={(e) => {
           e.stopPropagation()
@@ -186,9 +210,11 @@ export function Menu({
                   <button
                     type="button"
                     role="menuitem"
+                    data-menu-index={idx}
+                    tabIndex={-1}
                     disabled={item.disabled}
                     title={item.hint}
-                    onMouseEnter={() => setFocusIdx(idx)}
+                    onMouseMove={() => !item.disabled && setFocusIdx(idx)}
                     onClick={() => {
                       if (item.disabled) return
                       close()

@@ -141,10 +141,15 @@ export function CampaignModal({
   const { orgs, activeOrgId } = useOrg()
   const { showToast } = useToast()
 
-  const [form, setForm] = useState<CampaignFormState>(() =>
+  const [form, updateForm] = useState<CampaignFormState>(() =>
     editing ? campaignToForm(editing) : emptyCampaignForm(activeOrgId || orgs[0]?.id || ''))
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
+  const setForm: React.Dispatch<React.SetStateAction<CampaignFormState>> = changes => {
+    setDirty(true)
+    setSaveError('')
+    updateForm(changes)
+  }
   const close = useUnsaved(dirty, onClose)
   const [saveError, setSaveError] = useState('')
   const { data: orgMeta, error, fetching: metaLoading, refetch } = useQuery<OrgMeta>(
@@ -160,7 +165,7 @@ export function CampaignModal({
     if (initialized.current === form.org_id || !verifiedDomains.length || orgMeta?.errors?.domains) return
     initialized.current = form.org_id
     const domain = (verifiedDomains.find(d => d.id === orgMeta?.default_domain) || verifiedDomains[0]).id.toLowerCase()
-    setForm(prev => prev.org_id !== form.org_id || prev.allowed_domains.length ? prev :
+    updateForm(prev => prev.org_id !== form.org_id || prev.allowed_domains.length ? prev :
       { ...prev, allowed_domains: [domain], default_domain: domain })
   }, [form.org_id, orgMeta, verifiedDomains])
   const invalidDomains = form.allowed_domains.filter(d => !verifiedDomains.some(item => item.id.toLowerCase() === d))
@@ -298,7 +303,7 @@ export function CampaignModal({
         </div>
       }
     >
-      <form id="campaign-modal-form" onSubmit={handleSubmit} onChangeCapture={() => { setDirty(true); setSaveError('') }}>
+      <form id="campaign-modal-form" onSubmit={handleSubmit}>
         <fieldset disabled={saving} className="min-w-0 space-y-4">
 
         <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -318,7 +323,7 @@ export function CampaignModal({
               >
                 <option value="">请选择组织</option>
                 {orgs.map((o) => (
-                  <option key={o.id} value={o.id}>
+                  <option key={o.id} value={o.id} data-search={[o.default_domain, o.notes, o.tenant_id, o.client_id].join(' ')}>
                     {o.name}（{o.cloud_env === 'china' ? '世纪互联' : '国际版'}）
                   </option>
                 ))}

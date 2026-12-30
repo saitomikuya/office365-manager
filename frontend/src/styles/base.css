@@ -680,3 +680,35 @@ button.metric:hover { border-color: rgb(var(--blue-300)); box-shadow: 0 4px 15px
 @media (max-width: 380px) {
   [role=tablist] > button { padding-inline: 8px; }
 }
+
+/* The visible check stays small, while the surrounding label handles touch input. */
+.row-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin: -6px -9px -6px -12px;
+  cursor: pointer;
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .action-button, .icon-button, [role=menuitem], [role=option],
+  button[aria-haspopup=menu], button[aria-haspopup=listbox], button[role=tab] { min-height: 44px; }
+  .icon-button, button[aria-haspopup=menu]:has(> span:only-child) { min-width: 44px; }
+  label:has(> input[type=checkbox]), label:has(> input[type=radio]) { min-height: 40px; }
+  input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]) { min-height: 44px; }
+  input[type=checkbox], input[type=radio] { width: 19px; height: 19px; }
+  button[aria-label*="显示密码"],button[aria-label*="隐藏密码"],
+  button[aria-label*="显示密钥"],button[aria-label*="隐藏密钥"] {
+    right: 0;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+  }
+  .sr-page [role=tablist] > button { flex: 1 0 auto; justify-content: center; gap: 5px; }
+}
+@media (max-width: 380px) {
+  .sr-page [role=tablist] > button > svg { display: none; }
+  [role=tablist] > button { padding-inline: 6px; }
+}

@@ -217,13 +217,13 @@ export function DeletedUsers({
                   key={u.id}
                   className={`px-3 py-2 flex items-start gap-2.5 ${selected.includes(u.id) ? 'bg-blue-50/55' : ''}`}
                 >
-                  <div className="pt-1 shrink-0">
+                  <label className="row-check shrink-0">
                     <Checkbox
                       aria-label={u.user_principal_name}
                       checked={selected.includes(u.id)}
                       onChange={() => toggleOne(u.id)}
                     />
-                  </div>
+                  </label>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-sm font-semibold text-slate-900 truncate">
@@ -233,7 +233,7 @@ export function DeletedUsers({
                         <Badge tone={u.days_remaining <= 5 ? 'danger' : 'warning'}>剩 {u.days_remaining} 天</Badge>
                       )}
                     </div>
-                    <div className="text-[12.5px] font-mono text-slate-500 truncate mt-0.5">
+                    <div className="text-[12.5px] font-mono text-slate-500 break-all mt-0.5">
                       {u.user_principal_name}
                     </div>
                     <div className="text-[12.5px] text-slate-400 tabular-nums mt-0.5">

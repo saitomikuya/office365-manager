@@ -3,15 +3,15 @@ import plugin from 'tailwindcss/plugin.js'
 // RGB channels preserve Tailwind opacity modifiers for light and dark themes.
 const palette = {
   slate: [
-    'f8fafc f1f5f9 e2e8f0 cbd5e1 8190a6 5e6c84 45536b 334155 1e293b 0f172a 020617',
-    '0b0f17 171e2e 263045 384561 64748b 94a3b8 b8c4d9 d5deed eaf0fa f5f8ff ffffff',
+    'f8fafc f1f5f9 e2e8f0 cbd5e1 5f6e84 53647d 45536b 334155 1e293b 0f172a 020617',
+    '0b0f17 171e2e 263045 384561 8698b2 a1b1c8 b8c4d9 d5deed eaf0fa f5f8ff ffffff',
   ],
   blue: [
     'eff6ff dbeafe bfdbfe 93c5fd 60a5fa 3b82f6 315de6 244ac6 1e40af 1e3a8a 172554',
     '131e36 1a2a4a 243b67 2f5494 4b7ce0 3b82f6 3b82f6 60a5fa 93c5fd bfdbfe e6f0ff',
   ],
   emerald: [
-    'ecfdf5 d1fae5 a7f3d0 6ee7b7 34d399 10b981 059669 047857 065f46 064e3b 022c22',
+    'ecfdf5 d1fae5 a7f3d0 6ee7b7 34d399 10b981 057953 046549 065f46 064e3b 022c22',
     '0e2420 14332c 1d4d42 296d5c 399e82 34d399 4ee3ae 74ecc2 a2f3d6 c9f8e7 e6fcf4',
   ],
   amber: [

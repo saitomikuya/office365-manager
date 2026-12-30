@@ -23,6 +23,16 @@ export function Tabs<T extends string>({
     <div
       className={cn('flex items-center gap-1 border-b border-slate-200 overflow-x-auto overflow-y-hidden no-scrollbar', className)}
       role="tablist"
+      onKeyDown={event => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+        const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+        const index = tabs.indexOf(event.target as HTMLButtonElement)
+        if (index < 0) return
+        event.preventDefault()
+        const target = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+          (index + tabs.length + (event.key === 'ArrowLeft' ? -1 : 1)) % tabs.length
+        tabs[target]?.focus()
+      }}
     >
       {items.map((item) => {
         const active = item.key === value
@@ -31,6 +41,7 @@ export function Tabs<T extends string>({
             key={item.key}
             type="button"
             role="tab"
+            tabIndex={active ? 0 : -1}
             aria-selected={active}
             onClick={() => onChange(item.key)}
             className={cn(

@@ -554,17 +554,17 @@ export function UserList({
                         isSelected ? 'bg-blue-50/55' : 'active:bg-slate-50'
                       }`}
                     >
-                      <div className="pt-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <label className="row-check shrink-0" onClick={(e) => e.stopPropagation()}>
                         <Checkbox
                           aria-label={u.user_principal_name}
                           checked={isSelected}
                           onChange={() => toggleOne(u.id)}
                         />
-                      </div>
+                      </label>
                       <UserAvatar name={u.display_name} upn={u.user_principal_name} size="md" className="mt-0.5" />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-sm font-semibold text-slate-900 truncate">{u.display_name}</span>
+                          <button type="button" className="text-sm text-left font-semibold text-slate-900 truncate" aria-label={`打开 ${u.user_principal_name}`}>{u.display_name || u.user_principal_name}</button>
                           {prependedIds.has(u.id) && <Badge tone="primary">同步中</Badge>}
                           {u.account_enabled ? (
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" title="已启用" />
@@ -580,7 +580,7 @@ export function UserList({
                           ) : null}
                           {u.roles.length > 1 && <span className="text-[12.5px] text-slate-400">+{u.roles.length - 1}</span>}
                         </div>
-                        <div className="text-[12.5px] font-mono text-slate-500 truncate leading-tight mt-0.5">
+                        <div className="text-[12.5px] font-mono text-slate-500 break-all leading-tight mt-0.5">
                           {u.user_principal_name}
                         </div>
                         {u.licenses_unknown && <Badge tone="warning">许可待核实</Badge>}
@@ -705,7 +705,7 @@ export function UserList({
                             <UserAvatar name={u.display_name} upn={u.user_principal_name} />
                             <div className="min-w-0 leading-tight">
                               <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="text-sm font-semibold text-slate-900 truncate">{u.display_name}</span>
+                                <button type="button" className="text-sm text-left font-semibold text-slate-900 truncate" aria-label={`打开 ${u.user_principal_name}`}>{u.display_name || u.user_principal_name}</button>
                                 {prependedIds.has(u.id) && <Badge tone="primary">同步中</Badge>}
                               </div>
                               <div className="inline-flex items-center gap-1 max-w-full mt-0.5">

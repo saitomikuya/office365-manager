@@ -193,6 +193,7 @@ export function Layout() {
           </NavLink>
 
           <Menu
+            ariaLabel="管理员菜单"
             align="left"
             className={cn(
               'w-full flex items-center gap-2.5 p-1.5 rounded-lg hover:bg-slate-100 transition-colors',

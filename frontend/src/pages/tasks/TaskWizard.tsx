@@ -725,7 +725,7 @@ export function TaskWizard({
                   }}
                 >
                   {orgs.map((o) => (
-                    <option key={o.id} value={o.id}>
+                    <option key={o.id} value={o.id} data-search={[o.default_domain, o.notes, o.tenant_id, o.client_id].join(' ')}>
                       {o.name} ({o.cloud_env_label})
                     </option>
                   ))}
