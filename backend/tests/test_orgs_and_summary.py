@@ -314,6 +314,10 @@ def test_org_check_permissions_full_and_partial(auth_client, create_sample_org, 
     assert "Organization.Read.All" in r_part.json()["missing_required"]
     assert r_part.json()["has_active_core_licenses"] is False
     assert r_part.json()["active_core_licenses"] == []
+    stored = {o["id"]: o for o in auth_client.get("/api/orgs").json()}
+    assert stored[org_partial["id"]]["permission_status"] == "partial"
+    assert stored[org_partial["id"]]["permission_checked_at"]
+    assert stored[org_full["id"]]["permission_status"] == "full"
 
     r_all = auth_client.post("/api/orgs/check-permissions-all")
     assert r_all.status_code == 200

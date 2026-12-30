@@ -57,8 +57,9 @@ export function DashboardPage() {
   const byId = new Map<string, Overview>(items.map(o => [o.id, o]))
   const verified = items.filter(o => !o.stale && o.total_users != null)
   const connections = orgs.filter(o => o.api_status === 'error').length
-  const alerts = items.filter(o => o.alerts).length
-  const renewals = items.filter(o => o.renewal_days != null).length
+  const inventoried = items.filter(o => o.checked_at && !o.stale)
+  const alerts = inventoried.filter(o => o.alerts).length
+  const renewals = inventoried.filter(o => o.renewal_days != null).length
   const pending = items.reduce((n, row) => n + (row.pending || 0), 0)
   const issues = orgs.filter(o => needsAttention(o, byId.get(o.id)))
   const focused = Array.from(new Set([...issues, ...shortcuts]))
@@ -102,8 +103,8 @@ export function DashboardPage() {
             icon={<Building2 className="metric-icon" />} click={() => navigate('/orgs')} />
           <Metric label="用户总数" value={verified.length ? verified.reduce((sum, o) => sum + o.total_users!, 0) : null}
             hint={`已统计 ${verified.length} / ${orgs.length}`} icon={<Users className="metric-icon bg-blue-50 text-blue-700" />} click={() => change('all')} />
-          <Metric label="许可预警" value={items.some(o => o.checked_at) ? alerts : null}
-            hint={renewals ? `近期续期 ${renewals} 个组织` : '按组织统计'} icon={<CreditCard className="metric-icon bg-amber-50 text-amber-700" />} click={() => change('issues')} />
+          <Metric label="许可预警" value={inventoried.length ? alerts : null}
+            hint={renewals ? `近期续期 ${renewals} 个组织` : `已统计 ${inventoried.length} / ${orgs.length}`} icon={<CreditCard className="metric-icon bg-amber-50 text-amber-700" />} click={() => change('issues')} />
           <Metric label="注册待核实" value={pending} hint={pending ? '查看记录' : '自助注册'}
             icon={<UserRoundCheck className="metric-icon bg-emerald-50 text-emerald-700" />} click={() => navigate(pending ? reviewUrl : '/self-register')} />
         </div>

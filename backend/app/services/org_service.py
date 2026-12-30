@@ -45,6 +45,8 @@ def serialize_org(org: Organization) -> Dict[str, Any]:
         "api_last_error": org.api_last_error,
         "api_latency_ms": org.api_latency_ms,
         "api_checked_at": to_utc_iso(org.api_checked_at),
+        "permission_status": org.permission_status,
+        "permission_checked_at": to_utc_iso(org.permission_checked_at),
         "created_at": to_utc_iso(org.created_at),
         "updated_at": to_utc_iso(org.updated_at),
     }
@@ -247,6 +249,8 @@ def update_organization(
         org.api_last_error = None
         org.api_latency_ms = None
         org.api_checked_at = None
+        org.permission_status = None
+        org.permission_checked_at = None
         db.execute(delete(OrganizationSnapshot).where(OrganizationSnapshot.org_id == org_id))
 
     org.updated_at = utcnow()
@@ -582,10 +586,12 @@ async def check_organization_permissions(org_id: str) -> Dict[str, Any]:
             org.api_last_error = err_msg
             org.api_latency_ms = latency_ms
             org.api_checked_at = utcnow()
+            org.permission_status = status_key
+            org.permission_checked_at = org.api_checked_at
             db.flush()
             org_serialized = serialize_org(org)
         else:
-            org_serialized = None
+            raise ValueError("组织配置已变化，请重新检测权限")
 
     return {
         "org_id": org_id,

@@ -48,16 +48,37 @@ def _compute(totals, cfg, now):
 def save_snapshot(db, org, summary):
     row = db.get(OrganizationSnapshot, org.id)
     version = config_version(org)
+    previous = {}
     if not row:
         row = OrganizationSnapshot(org_id=org.id, config_version=version)
         db.add(row)
+    elif row.config_version == version:
+        try:
+            previous = json.loads(row.totals_json)
+            if not isinstance(previous, dict):
+                previous = {}
+        except (ValueError, TypeError):
+            pass
+    old_time = to_utc_iso(row.checked_at) if row.checked_at else None
     domains = summary["verified_domains"]
+    old_domain = row.default_domain if previous else None
     row.default_domain = (next((d["id"] for d in domains if d["is_default"]), None)
-                          or (domains[0]["id"] if domains else None))
+                          or (domains[0]["id"] if domains else old_domain))
     row.checked_at = utcnow()
     row.stale = False
     row.config_version = version
     totals = {k: summary[k] for k in ("total_users", "global_admin_count", "roles_unknown", "incomplete")}
+    # Never let the last good value count towards a current total when a field is missing.
+    last_known = {}
+    for field in ("total_users", "global_admin_count"):
+        if totals[field] is None:
+            if previous.get(field) is not None:
+                last_known[field] = {"value": previous[field], "at": old_time}
+            elif field in (previous.get("last_known") or {}):
+                last_known[field] = previous["last_known"][field]
+    if not domains and old_domain:
+        last_known["domain_at"] = previous.get("last_known", {}).get("domain_at") or old_time
+    totals["last_known"] = last_known
     totals["inventory"] = [
         {k: item.get(k) for k in ("sku_part_number", "capability_status", "total", "available", "renewal_date")}
         for item in summary["licenses"] if not item.get("is_free_or_viral")
@@ -72,7 +93,7 @@ def _project(org_id, row, totals, cfg, now):
         "id": org_id, "checked_at": to_utc_iso(row.checked_at), "stale": stale,
         "default_domain": row.default_domain, "total_users": totals["total_users"],
         "global_admin_count": totals["global_admin_count"], "roles_unknown": totals["roles_unknown"],
-        "incomplete": totals["incomplete"], **_compute(totals, cfg, now),
+        "last_known": totals.get("last_known", {}), "incomplete": totals["incomplete"], **_compute(totals, cfg, now),
     }
 
 

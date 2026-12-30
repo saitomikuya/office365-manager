@@ -113,9 +113,11 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
       const cur = prev[idx]
       const nextChecked = updated.api_checked_at || ''
       const curChecked = cur.api_checked_at || ''
-      if (nextChecked < curChecked) return prev
+      if (nextChecked < curChecked || updated.cloud_env !== cur.cloud_env || updated.client_id !== cur.client_id ||
+          updated.tenant_id !== cur.tenant_id || (updated.updated_at || '') < (cur.updated_at || '')) return prev
       if (
         cur.api_status === updated.api_status &&
+        cur.permission_checked_at === updated.permission_checked_at &&
         cur.api_latency_ms === updated.api_latency_ms &&
         cur.api_checked_at === updated.api_checked_at &&
         cur.default_domain === updated.default_domain

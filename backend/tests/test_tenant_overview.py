@@ -58,6 +58,22 @@ def test_snapshot_overview_is_local_and_respects_dirty_and_credential_changes(
         payload = db.get(OrganizationSnapshot, oid).totals_json
         assert "secret" not in payload and "client_id" not in payload and "token" not in payload
         assert len(json.loads(payload)["inventory"]) == 1
+    async def unreadable(*args, **kwargs):
+        raise GraphAPIError("权限不足", 403)
+
+    async def partial(creds, path, **kwargs):
+        if path == "/domains":
+            raise GraphAPIError("权限不足", 403)
+        return await pages(creds, path, **kwargs)
+
+    monkeypatch.setattr(graph_client, "request", unreadable)
+    monkeypatch.setattr(graph_client, "get_all_pages", partial)
+    for _ in range(2):
+        latest = auth_client.get(f"/api/orgs/{oid}/summary?refresh=true").json()["overview"]
+        assert latest["total_users"] is None and "用户数" in latest["incomplete"]
+        assert latest["last_known"]["total_users"] == {"value": 22, "at": item["checked_at"]}
+        assert latest["default_domain"] == "sample.example"
+        assert latest["last_known"]["domain_at"] == item["checked_at"]
     invalidate_org_user_cache(oid)
     assert auth_client.get(url).json()["items"][0]["stale"]
     auth_client.put(f"/api/orgs/{oid}", json={"client_secret": "rotated"})

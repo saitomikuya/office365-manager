@@ -60,6 +60,8 @@ class Organization(Base):
     api_last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     api_latency_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     api_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    permission_status: Mapped[Optional[str]] = mapped_column(String(16))
+    permission_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

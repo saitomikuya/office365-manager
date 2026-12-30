@@ -9,6 +9,11 @@ export interface Overview {
   id: string
   checked_at: string | null
   stale: boolean
+  last_known?: {
+    total_users?: { value: number; at: string }
+    global_admin_count?: { value: number; at: string }
+    domain_at?: string
+  }
   incomplete: string[]
   default_domain?: string | null
   total_users?: number | null
@@ -45,6 +50,8 @@ export interface Organization {
   api_last_error: string | null
   api_latency_ms: number | null
   api_checked_at: string | null
+  permission_status?: 'full' | 'partial' | 'error' | null
+  permission_checked_at?: string | null
   created_at: string | null
   updated_at: string | null
 }

@@ -25,6 +25,12 @@ def init_db() -> None:
 
     # Ensure composite indexes exist on pre-existing databases
     with database.engine.begin() as conn:
+        # Nullable and additive so a v2.7 container can still read the same database.
+        columns = {row[1] for row in conn.execute(text("PRAGMA table_info(organizations)"))}
+        if "permission_status" not in columns:
+            conn.execute(text("ALTER TABLE organizations ADD COLUMN permission_status VARCHAR(16)"))
+        if "permission_checked_at" not in columns:
+            conn.execute(text("ALTER TABLE organizations ADD COLUMN permission_checked_at DATETIME"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_codes_campaign_created "
                           "ON registration_codes (campaign_id, created_at DESC, id DESC)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_records_campaign_status "

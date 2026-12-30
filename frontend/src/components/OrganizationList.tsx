@@ -13,33 +13,49 @@ import '../styles/inventory.css'
 export const reviewUrl = '/self-register?tab=records&status=review'
 
 export function needsAttention(org: Organization, item?: Overview) {
-  return org.api_status === 'error' || !!(item?.alerts || item?.pending || item?.incomplete.length)
+  return org.api_status === 'error' || org.permission_status === 'partial' || org.permission_status === 'error' || !!(item?.alerts || item?.pending || item?.incomplete.length)
 }
 
 function Reading({ org, item, status }: { org: Organization; item?: Overview; status?: string }) {
   const failed = status && status !== '更新中'
   const unknown = item?.incomplete.join('、')
+  const permissions = org.permission_status === 'partial' ? '权限不完整' : org.permission_status === 'error' ? '权限待复核' : ''
   const alert = item?.first_alert
   const issue = org.api_status === 'error' || failed
   return <div className="inventory-reading min-w-0 text-xs leading-5">
     <div className="flex gap-x-2 items-center">
-      <StatusDot status={issue ? 'error' : alert || unknown ? 'warning' : org.api_status} />
-      <span className={cn('break-all font-medium', issue ? 'text-rose-700' : alert || unknown ? 'text-amber-800' : 'text-slate-700')}
+      <StatusDot status={issue ? 'error' : alert || unknown || permissions ? 'warning' : org.api_status} />
+      <span className={cn('break-all font-medium', issue ? 'text-rose-700' : alert || unknown || permissions ? 'text-amber-800' : 'text-slate-700')}
         title={failed ? status : org.api_last_error || alert || unknown || undefined}>
-        {failed ? '更新失败' : org.api_status === 'error' ? '连接异常' : alert ?
+        {failed ? '更新失败' : org.api_status === 'error' ? '连接异常' : permissions || (alert ?
           alert + ((item.alerts || 0) > 1 ? ' 等 ' + item.alerts + ' 项' : '') : unknown ? '部分未核实' :
           !item?.checked_at ? (org.api_status === 'ok' ? '连接正常' : '待检测') :
           item.stale ? '待更新' : item.renewal_days != null ? item.renewal_days + ' 天后续期' :
-          item.products ? '许可正常' : '无付费许可'}
+          item.products ? '许可正常' : '无付费许可')}
       </span>
     </div>
     <div title={failed ? status : item?.checked_at ? formatDateTime(item.checked_at) : undefined}
       className="text-slate-500 break-words">
-      {status === '更新中' ? '更新中…' : failed ? status : item?.checked_at ?
+      {permissions && org.permission_checked_at && <span className="block" title={formatDateTime(org.permission_checked_at)}>
+        权限检测 · {formatRelativeTime(org.permission_checked_at)}{alert && ` · ${alert}`}
+      </span>}
+      {status === '更新中' ? '更新中…' : failed ? <>{status}{item?.checked_at && ' · 上次 ' + formatRelativeTime(item.checked_at)}</> : item?.checked_at ?
         (item.stale ? '上次 ' : '') + formatRelativeTime(item.checked_at) + (unknown ? ' · ' + unknown + '未核实' : '') :
         '尚无概况'}
     </div>
   </div>
+}
+
+function LastCount({ item, field, label }: {
+  item?: Overview; field: 'total_users' | 'global_admin_count'; label: string
+}) {
+  const previous = item?.last_known?.[field]
+  const value = item?.[field]
+  if (previous && value == null) return <div title={formatDateTime(previous.at)} className="text-amber-800">
+    上次 {previous.value.toLocaleString()} {label} · {formatRelativeTime(previous.at)}
+  </div>
+  const count = value?.toLocaleString() ?? '—'
+  return <div>{field === 'total_users' ? <strong className="font-semibold text-sm text-slate-800">{count}</strong> : count} {label}</div>
 }
 
 export function OrganizationList({ orgs, byId, tools, onDelete, onTask }: {
@@ -71,13 +87,13 @@ export function OrganizationList({ orgs, byId, tools, onDelete, onTask }: {
           <OrgMark org={org} small />
           <span className="min-w-0">
             <span className="block text-sm text-slate-900 font-semibold truncate hover:text-blue-700">{org.name}</span>
-            <span className="block text-xs text-slate-500 truncate mt-1">{org.cloud_env_label}{domain && ' · ' + domain}</span>
+            <span className="block text-xs text-slate-500 truncate mt-1">{org.cloud_env_label}{domain && (item?.last_known?.domain_at ? ' · 上次 ' : ' · ') + domain}</span>
           </span>
         </button>
         <div className="inventory-count flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
           <div className="text-xs tabular-nums leading-5 text-slate-500">
-            <div><strong className="font-semibold text-sm text-slate-800">{item?.total_users?.toLocaleString() ?? '—'}</strong> 用户</div>
-            <div>{item?.global_admin_count ?? '—'} 全局管理员</div>
+            <LastCount item={item} field="total_users" label="用户" />
+            <LastCount item={item} field="global_admin_count" label="全局管理员" />
           </div>
           {!!item?.pending && <button type="button" onClick={() => navigate(reviewUrl)}><Badge tone="warning">待核实 {item.pending}</Badge></button>}
         </div>
