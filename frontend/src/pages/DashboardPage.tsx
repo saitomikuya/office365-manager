@@ -22,10 +22,13 @@ import { api } from '../api/client'
 import type { DashboardData, Organization, TenantSummary } from '../api/types'
 import { OrgMark } from '../components/OrgMark'
 import { CloudArt } from '../components/CloudArt'
+import { OrgFormModal, OrgImportModal, OrgPermissionModal, OrgSummaryModal } from '../components/OrgModals'
 import { useToast } from '../components/Toast'
 import { useOrg } from '../context/OrgContext'
 import { useOrgOptimistic } from '../lib/optimistic'
 import { invalidate, prefetchQuery, useQuery } from '../lib/query'
+import { TaskWizard } from './tasks/TaskWizard'
+import type { BatchTaskType, OrgPermissionCheckResult } from '../api/types'
 import {
   Badge,
   Button,
@@ -59,9 +62,13 @@ const STATUS_TONE: Record<string, 'neutral' | 'primary' | 'warning' | 'success' 
 function OrgSummaryCard({
   org,
   onSummary,
+  onOpenSummary,
+  onNewTask,
 }: {
   org: Organization
   onSummary: (orgId: string, summary: TenantSummary | null) => void
+  onOpenSummary: (org: Organization) => void
+  onNewTask: (org: Organization) => void
 }) {
   const navigate = useNavigate()
   const { setActiveOrgId, mergeOrgStatus } = useOrg()
@@ -117,7 +124,7 @@ function OrgSummaryCard({
   const primaryDomain =
     summary?.verified_domains?.find((d) => d.is_default)?.id || summary?.verified_domains?.[0]?.id
 
-  const openDetail = () => navigate(`/orgs?summary=${encodeURIComponent(org.id)}`)
+  const openDetail = () => onOpenSummary(org)
   const hoverTimerRef = useRef<number | null>(null)
   const clearHover = () => {
     if (hoverTimerRef.current !== null) {
@@ -250,7 +257,7 @@ function OrgSummaryCard({
           size="xs"
           variant="secondary"
           className="flex-1"
-          onClick={() => navigate(`/orgs?summary=${encodeURIComponent(org.id)}`)}
+          onClick={openDetail}
         >
           租户概况
         </Button>
@@ -260,7 +267,7 @@ function OrgSummaryCard({
           title="为该组织新建批量任务"
           aria-label={`为 ${org.name} 新建批量任务`}
           className="px-2.5 shrink-0"
-          onClick={() => navigate(`/tasks?new=1&org=${encodeURIComponent(org.id)}`)}
+          onClick={() => onNewTask(org)}
         >
           <Plus className="w-3.5 h-3.5" />
         </Button>
@@ -290,10 +297,51 @@ function Metric({ label, value, detail, icon, onClick }: {
 export function DashboardPage() {
   const navigate = useNavigate()
   const { showToast } = useToast()
-  const { orgs, activeOrg, refreshOrgs } = useOrg()
+  const { orgs, activeOrg, setActiveOrgId, refreshOrgs } = useOrg()
   const [testingAll, setTestingAll] = useState(false)
   const [summaries, setSummaries] = useState<Partial<Record<string, TenantSummary | null>>>({})
   const [alertsOnly, setAlertsOnly] = useState(false)
+
+  // In-place modals (closing returns right back to Dashboard)
+  const [summaryOrg, setSummaryOrg] = useState<Organization | null>(null)
+  const [checkingPermId, setCheckingPermId] = useState<string | null>(null)
+  const [permModal, setPermModal] = useState<{ open: boolean; title: string; results: OrgPermissionCheckResult[] }>({
+    open: false,
+    title: '连接与权限检测结果',
+    results: [],
+  })
+  const [orgFormOpen, setOrgFormOpen] = useState(false)
+  const [orgImportOpen, setOrgImportOpen] = useState(false)
+  const [taskWizard, setTaskWizard] = useState<{
+    open: boolean
+    orgId: string
+    kind?: BatchTaskType
+    step?: 1 | 2
+  }>({ open: false, orgId: '' })
+
+  const handleCheckOrgPermissions = async (org: Organization) => {
+    setCheckingPermId(org.id)
+    try {
+      const res = await api.checkOrgPermissions(org.id)
+      setPermModal({
+        open: true,
+        title: `${org.name} · 连接与权限检测`,
+        results: [res],
+      })
+      const nextStatus = res.ok ? 'ok' : 'error'
+      if (org.api_status !== nextStatus) {
+        invalidate('dashboard:')
+        invalidate(`summary:${org.id}`)
+      } else {
+        invalidate('dashboard:', false, true)
+      }
+      await refreshOrgs()
+    } catch (err: any) {
+      showToast(err.message || '权限检测失败', 'error')
+    } finally {
+      setCheckingPermId(null)
+    }
+  }
 
   const handleSummary = useCallback((orgId: string, summary: TenantSummary | null) => {
     setSummaries((prev) => (prev[orgId] === summary ? prev : { ...prev, [orgId]: summary }))
@@ -311,9 +359,14 @@ export function DashboardPage() {
   const handleTestAll = async () => {
     setTestingAll(true)
     try {
+      const prevStatusById = new Map(orgs.map((o) => [o.id, o.api_status]))
       const res = await api.testAllOrgs()
       showToast(`检测完成：可用 ${res.ok}，异常 ${res.error}`, res.error > 0 ? 'warning' : 'success')
-      invalidate('summary:')
+      for (const item of res.results || []) {
+        if (prevStatusById.get(item.id) !== item.api_status) {
+          invalidate(`summary:${item.id}`)
+        }
+      }
       await Promise.all([refetch(true), refreshOrgs()])
     } catch (err: any) {
       showToast(err.message || '检测失败', 'error')
@@ -423,7 +476,7 @@ export function DashboardPage() {
                 size="sm"
                 variant="primary"
                 icon={<Plus className="w-3.5 h-3.5" />}
-                onClick={() => navigate('/orgs?add=1')}
+                onClick={() => setOrgFormOpen(true)}
               >
                 新增组织
               </Button>
@@ -455,10 +508,10 @@ export function DashboardPage() {
                 连接租户后即可管理用户、许可与批量任务，支持国际版与世纪互联。
               </p>
               <div className="flex flex-wrap gap-2 pt-1">
-                <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => navigate('/orgs?add=1')}>
+                <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => setOrgFormOpen(true)}>
                   新增组织
                 </Button>
-                <Button size="sm" variant="secondary" icon={<Upload className="w-3.5 h-3.5" />} onClick={() => navigate('/orgs?import=1')}>
+                <Button size="sm" variant="secondary" icon={<Upload className="w-3.5 h-3.5" />} onClick={() => setOrgImportOpen(true)}>
                   导入配置
                 </Button>
               </div>
@@ -538,7 +591,12 @@ export function DashboardPage() {
                   : false
                 return (
                   <div className={hiddenByFilter ? 'hidden' : 'contents'} key={org.id}>
-                    <OrgSummaryCard org={org} onSummary={handleSummary} />
+                    <OrgSummaryCard
+                      org={org}
+                      onSummary={handleSummary}
+                      onOpenSummary={(target) => setSummaryOrg(target)}
+                      onNewTask={(target) => setTaskWizard({ open: true, orgId: target.id, step: 1 })}
+                    />
                   </div>
                 )
               })}
@@ -571,7 +629,17 @@ export function DashboardPage() {
                     { label: '重置密码', icon: KeyRound, type: 'batch_reset_password' },
                     { label: '分配许可', icon: CreditCard, type: 'batch_license' },
                   ].map(({ label, icon: Icon, type }) => (
-                    <button key={type} type="button" onClick={() => navigate('/tasks?new=' + type)}
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() =>
+                        setTaskWizard({
+                          open: true,
+                          orgId: activeOrg?.id || orgs[0]?.id || '',
+                          kind: type as BatchTaskType,
+                          step: 2,
+                        })
+                      }
                       className="flex flex-col gap-1.5 items-center bg-slate-50 hover:bg-blue-50 text-sm rounded-lg py-2.5 hover:text-blue-700 transition-colors">
                       <Icon className="w-4 h-4 text-blue-600" />{label}
                     </button>
@@ -670,6 +738,73 @@ export function DashboardPage() {
           )}
         </Card>
       </div>
+
+      <OrgSummaryModal
+        open={Boolean(summaryOrg)}
+        org={summaryOrg}
+        initialData={summaryOrg ? summaries[summaryOrg.id] : null}
+        checkingPermissions={Boolean(summaryOrg && checkingPermId === summaryOrg.id)}
+        onClose={() => setSummaryOrg(null)}
+        onCheckPermissions={(target) => void handleCheckOrgPermissions(target)}
+        onRefreshed={(target, next) => handleSummary(target.id, next)}
+        onManageUsers={(target) => {
+          setActiveOrgId(target.id)
+          setSummaryOrg(null)
+          navigate('/users')
+        }}
+      />
+
+      <OrgPermissionModal
+        open={permModal.open}
+        title={permModal.title}
+        results={permModal.results}
+        onClose={() => setPermModal((prev) => ({ ...prev, open: false }))}
+      />
+
+      <OrgFormModal
+        open={orgFormOpen}
+        editingOrg={null}
+        orgs={orgs}
+        onClose={() => setOrgFormOpen(false)}
+        onSaved={(saved, { isCreate, testAfter }) => {
+          void refetch(true)
+          if (isCreate && testAfter) {
+            void api
+              .testOrg(saved.id)
+              .then((updated) => {
+                if (updated.api_status === 'ok') {
+                  showToast(`${saved.name} 正常 (${updated.api_latency_ms}ms)`, 'success')
+                } else {
+                  showToast(`${saved.name} 异常：${updated.api_last_error}`, 'error')
+                }
+                invalidate(`summary:${saved.id}`)
+                return Promise.all([refetch(true), refreshOrgs()])
+              })
+              .catch(() => {})
+          }
+        }}
+      />
+
+      <OrgImportModal
+        open={orgImportOpen}
+        onClose={() => setOrgImportOpen(false)}
+        onImported={() => void refetch(true)}
+      />
+
+      <TaskWizard
+        open={taskWizard.open}
+        orgs={orgs}
+        initialOrgId={taskWizard.orgId}
+        initialType={taskWizard.kind}
+        initialStep={taskWizard.step}
+        onClose={() => setTaskWizard((prev) => ({ ...prev, open: false }))}
+        onCreated={(created) => {
+          setTaskWizard((prev) => ({ ...prev, open: false }))
+          invalidate('tasks:')
+          invalidate('dashboard:')
+          navigate(`/tasks/${created.id}`)
+        }}
+      />
     </div>
   )
 }

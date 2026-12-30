@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Building2, Plus, Upload } from 'lucide-react'
 import { api } from '../../api/client'
 import type { DeletedUser, OrgMeta, RoleSummary, UserRow } from '../../api/types'
+import { OrgFormModal, OrgImportModal } from '../../components/OrgModals'
 import { useToast } from '../../components/Toast'
 import { useOrg } from '../../context/OrgContext'
 import { markUserCreated, useOrgOptimistic } from '../../lib/optimistic'
@@ -23,10 +24,12 @@ export function UsersPage() {
 }
 
 function TenantUsers() {
-  const { activeOrgId, activeOrg } = useOrg()
+  const { activeOrgId, activeOrg, orgs } = useOrg()
   const { showToast } = useToast()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
+  const [orgFormOpen, setOrgFormOpen] = useState(false)
+  const [orgImportOpen, setOrgImportOpen] = useState(false)
 
   const activeTab: 'active' | 'deleted' = searchParams.get('tab') === 'deleted' ? 'deleted' : 'active'
   const setTab = (next: 'active' | 'deleted') => {
@@ -103,16 +106,18 @@ function TenantUsers() {
             description="连接 Microsoft 365 后即可管理用户与许可。"
             actions={
               <>
-                <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => navigate('/orgs?add=1')}>
+                <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setOrgFormOpen(true)}>
                   新增组织
                 </Button>
-                <Button variant="secondary" icon={<Upload className="w-4 h-4" />} onClick={() => navigate('/orgs?import=1')}>
+                <Button variant="secondary" icon={<Upload className="w-4 h-4" />} onClick={() => setOrgImportOpen(true)}>
                   导入配置
                 </Button>
               </>
             }
           />
         </Card>
+        <OrgFormModal open={orgFormOpen} editingOrg={null} orgs={orgs} onClose={() => setOrgFormOpen(false)} />
+        <OrgImportModal open={orgImportOpen} onClose={() => setOrgImportOpen(false)} />
       </div>
     )
   }

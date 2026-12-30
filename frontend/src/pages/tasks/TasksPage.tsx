@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { api, downloadFile } from '../../api/client'
 import type { BatchTask, BatchTaskType, PaginatedResponse } from '../../api/types'
+import { OrgFormModal, OrgImportModal } from '../../components/OrgModals'
 import { ReviewDeletion } from '../../components/ReviewDeletion'
 import { useToast } from '../../components/Toast'
 import { useOrg } from '../../context/OrgContext'
@@ -82,6 +83,8 @@ export function TasksPage() {
   const [wizardType, setWizardType] = useState<BatchTaskType | undefined>(undefined)
   const [wizardStep, setWizardStep] = useState<1 | 2>(1)
   const [wizardUpns, setWizardUpns] = useState<string | undefined>(undefined)
+  const [orgFormOpen, setOrgFormOpen] = useState(false)
+  const [orgImportOpen, setOrgImportOpen] = useState(false)
 
   useEffect(() => {
     setPage(1)
@@ -287,10 +290,10 @@ export function TasksPage() {
               description="连接 Microsoft 365 后即可批量创建用户、改密或分配许可。"
               actions={
                 <>
-                  <Button size="sm" variant="primary" onClick={() => navigate('/orgs?add=1')}>
+                  <Button size="sm" variant="primary" onClick={() => setOrgFormOpen(true)}>
                     新增组织
                   </Button>
-                  <Button size="sm" variant="secondary" onClick={() => navigate('/orgs?import=1')}>
+                  <Button size="sm" variant="secondary" onClick={() => setOrgImportOpen(true)}>
                     导入配置
                   </Button>
                 </>
@@ -601,6 +604,17 @@ export function TasksPage() {
           </div>
         )}
       </Card>
+
+      <OrgFormModal
+        open={orgFormOpen}
+        editingOrg={null}
+        orgs={orgs}
+        onClose={() => setOrgFormOpen(false)}
+      />
+      <OrgImportModal
+        open={orgImportOpen}
+        onClose={() => setOrgImportOpen(false)}
+      />
 
       <TaskWizard
         open={wizardOpen}
