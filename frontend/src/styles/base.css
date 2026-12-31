@@ -671,11 +671,12 @@ button.metric:hover { border-color: rgb(var(--blue-300)); box-shadow: 0 4px 15px
 
 
 @media (max-width: 639px) {
+  dialog.ui-dialog { max-height: calc(100dvh - 1rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); }
   .selection-items { flex-wrap: wrap; justify-content: space-between; padding: 10px; }
   .selection-items > .w-px { display: none; }
   .selection-commands { flex-wrap: wrap; flex: 1 0 100%; order: 2; }
-  .selection-commands > button { flex: 1; padding-inline: 10px; font-size: 14px; }
-  main:has([aria-label="批量操作"]) { padding-bottom: 120px; }
+  .selection-commands > button { flex: 1; min-width: calc(33% - 4px); padding-inline: 10px; font-size: 14px; }
+  main:has([aria-label="批量操作"]) { padding-bottom: calc(140px + env(safe-area-inset-bottom, 0px)); }
 }
 @media (max-width: 380px) {
   [role=tablist] > button { padding-inline: 8px; }

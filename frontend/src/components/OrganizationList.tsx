@@ -218,16 +218,16 @@ function LastCount({
 function CardStatusBadge({ org, item, status }: { org: Organization; item?: Overview; status?: string }) {
   const failed = status && status !== '更新中'
   if (org.api_status === 'error' || failed) {
-    return <Badge tone="danger">连接异常</Badge>
+    return <Badge tone="danger" className="shrink-0">连接异常</Badge>
   }
   if (org.permission_status === 'partial' || org.permission_status === 'error') {
-    return <Badge tone="warning">{org.permission_status === 'partial' ? '权限不完整' : '权限待复核'}</Badge>
+    return <Badge tone="warning" className="shrink-0">{org.permission_status === 'partial' ? '权限不完整' : '权限待复核'}</Badge>
   }
   if (item?.alerts) {
-    return <Badge tone="warning">{item.alerts} 项预警</Badge>
+    return <Badge tone="warning" className="shrink-0">{item.alerts} 项预警</Badge>
   }
   if (item?.incomplete?.length) {
-    return <Badge tone="warning">部分未核实</Badge>
+    return <Badge tone="warning" className="shrink-0">部分未核实</Badge>
   }
   if (item?.renewal_days != null) {
     return (
@@ -237,12 +237,12 @@ function CardStatusBadge({ org, item, status }: { org: Organization; item?: Over
     )
   }
   if (org.permission_status === 'full') {
-    return <Badge tone="success">授权完整</Badge>
+    return <Badge tone="success" className="shrink-0">授权完整</Badge>
   }
   if (org.api_status === 'ok') {
-    return <Badge tone="success">连接正常</Badge>
+    return <Badge tone="success" className="shrink-0">连接正常</Badge>
   }
-  return <Badge tone="neutral">待检测</Badge>
+  return <Badge tone="neutral" className="shrink-0">待检测</Badge>
 }
 
 export function OrganizationCardGrid({
@@ -261,7 +261,7 @@ export function OrganizationCardGrid({
   const { root, status } = useVisibleSummaries(rows, !tools.scanning)
 
   return (
-    <div ref={root} className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 p-3.5 sm:p-4" role="list" aria-label="组织概况列表">
+    <div ref={root} className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-3.5 p-3 sm:p-4" role="list" aria-label="组织概况列表">
       {orgs.map((org) => {
         const item = byId.get(org.id)
         const domain = item?.default_domain || org.default_domain
@@ -285,7 +285,7 @@ export function OrganizationCardGrid({
         return (
           <div key={org.id} data-overview-id={org.id} role="listitem" className="min-w-0 flex">
           <Card
-            className="flex flex-col flex-1 gap-3 min-w-0 border-slate-200/90 hover:border-slate-300 transition-colors p-4"
+            className="flex flex-col flex-1 gap-3 min-w-0 border-slate-200/90 hover:border-slate-300 transition-colors p-3.5 sm:p-4"
           >
             <div className="flex items-start gap-2.5 min-w-0">
               <OrgMark org={org} />
@@ -312,23 +312,25 @@ export function OrganizationCardGrid({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-slate-500 tabular-nums">
-              <span className="inline-flex items-baseline gap-1">
-                <strong className="text-[22px] leading-none font-semibold text-slate-900">
-                  {userCount != null ? userCount.toLocaleString('zh-CN') : prevUsers ? prevUsers.value.toLocaleString('zh-CN') : '—'}
-                </strong>
-                <span>{userCount == null && prevUsers ? '用户 (上次)' : '用户'}</span>
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <ShieldCheck size={13} className="text-slate-400" />
-                全局管理员 {adminCount != null ? adminCount.toLocaleString('zh-CN') : '—'}
-              </span>
-              {!!item?.pending && (
-                <button type="button" onClick={() => navigate(reviewUrl)}>
-                  <Badge tone="warning">待核实 {item.pending}</Badge>
-                </button>
-              )}
-              <span className="ml-auto text-[11.5px] text-slate-400" title={item?.checked_at ? formatDateTime(item.checked_at) : undefined}>
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
+                <span className="inline-flex items-baseline gap-1">
+                  <strong className="text-[22px] leading-none font-semibold text-slate-900">
+                    {userCount != null ? userCount.toLocaleString('zh-CN') : prevUsers ? prevUsers.value.toLocaleString('zh-CN') : '—'}
+                  </strong>
+                  <span>{userCount == null && prevUsers ? '用户 (上次)' : '用户'}</span>
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <ShieldCheck size={13} className="text-slate-400" />
+                  全局管理员 {adminCount != null ? adminCount.toLocaleString('zh-CN') : '—'}
+                </span>
+                {!!item?.pending && (
+                  <button type="button" onClick={() => navigate(reviewUrl)}>
+                    <Badge tone="warning">待核实 {item.pending}</Badge>
+                  </button>
+                )}
+              </div>
+              <span className="text-[11.5px] text-slate-400 shrink-0" title={item?.checked_at ? formatDateTime(item.checked_at) : undefined}>
                 {rowStatus === '更新中'
                   ? '更新中…'
                   : item?.checked_at
@@ -357,10 +359,10 @@ export function OrganizationCardGrid({
             ) : null}
 
             <div className="flex items-center gap-2 pt-2.5 mt-auto border-t border-slate-100">
-              <Button size="xs" className="tinted-button flex-1 h-8" onClick={() => tools.manage(org)}>
+              <Button size="xs" className="tinted-button flex-1 sm:h-8" onClick={() => tools.manage(org)}>
                 用户管理
               </Button>
-              <Button size="xs" variant="secondary" className="flex-1 h-8" onClick={() => tools.setSummary(org)}>
+              <Button size="xs" variant="secondary" className="flex-1 sm:h-8" onClick={() => tools.setSummary(org)}>
                 租户概况
               </Button>
               {onTask && (

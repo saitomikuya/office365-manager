@@ -272,8 +272,8 @@ export function TaskDetailPage() {
             <ArrowLeft className="w-4 h-4" />
           </IconButton>
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-semibold text-slate-900 truncate">
+            <div className="flex flex-wrap items-center justify-end gap-2 w-full sm:w-auto">
+              <h1 className="text-xl font-semibold text-slate-900 line-clamp-2 sm:truncate">
                 <span className="text-slate-400 font-mono text-base mr-1.5">#{task.id}</span>
                 {task.name}
               </h1>
@@ -287,7 +287,7 @@ export function TaskDetailPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2 w-full sm:w-auto">
           {task.status === 'pending' && (
             <Button
               variant="primary"
@@ -486,19 +486,41 @@ export function TaskDetailPage() {
             <span className="text-sm font-semibold text-slate-800">
               最近 100 条{itemFilter === 'review' ? '待核实' : itemFilter === 'failed' ? '失败' : itemFilter === 'success' ? '成功' : ''}记录
             </span>
-            <Segmented
-              size="sm"
-              options={[
-                { value: 'all', label: '全部' },
-                { value: 'success', label: '成功' },
-                { value: 'failed', label: '失败' },
-                ...(task.pending_review ? [{ value: 'review', label: '待核实' }] : []),
-              ]}
-              value={itemFilter}
-              onChange={(v) => setItemFilter(v as 'all' | 'success' | 'failed' | 'review')}
-            />
+            <div className="w-full sm:w-auto overflow-x-auto no-scrollbar">
+              <Segmented
+                size="sm"
+                options={[
+                  { value: 'all', label: '全部' },
+                  { value: 'success', label: '成功' },
+                  { value: 'failed', label: '失败' },
+                  ...(task.pending_review ? [{ value: 'review', label: '待核实' }] : []),
+                ]}
+                value={itemFilter}
+                onChange={(v) => setItemFilter(v as 'all' | 'success' | 'failed' | 'review')}
+              />
+            </div>
           </div>
-          <div className="max-h-96 overflow-auto scrollbar-thin">
+          <div className="sm:hidden divide-y divide-slate-100 max-h-[60dvh] overflow-y-auto scrollbar-thin">
+            {filteredItems.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400">暂无记录</div>
+            ) : (
+              filteredItems.map((it) => (
+                <div key={it.id} className="px-3.5 py-2.5 space-y-1 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-mono text-slate-700 break-all min-w-0 flex-1">{it.target_upn}</span>
+                    <Badge
+                      className="shrink-0"
+                      tone={it.pending_review ? 'warning' : it.status === 'success' ? 'success' : 'danger'}
+                    >
+                      {it.pending_review ? '待核实' : it.status === 'success' ? '成功' : '失败'}
+                    </Badge>
+                  </div>
+                  {it.message && <div className="text-slate-500 break-all leading-relaxed">{it.message}</div>}
+                </div>
+              ))
+            )}
+          </div>
+          <div className="hidden sm:block max-h-96 overflow-auto scrollbar-thin">
             <table className="tbl text-xs">
               <thead>
                 <tr>

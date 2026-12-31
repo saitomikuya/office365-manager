@@ -382,7 +382,7 @@ export function SettingsPage() {
 
   return (
     <div className="space-y-3.5 animate-fade-in">
-      <PageHeader title="系统设置" meta={`已托管 ${orgs.length} 个租户 · v${user?.version || '2.8.1'}`} />
+      <PageHeader title="系统设置" meta={`已托管 ${orgs.length} 个租户 · v${user?.version || '2.8.2'}`} />
       <div className="border-b border-slate-200">
         <Tabs
           value={tab}
@@ -700,7 +700,7 @@ export function SettingsPage() {
                 className="pl-8 text-xs"
               />
             </div>
-            <div className={`grid gap-1.5 sm:flex sm:items-center sm:gap-2 ${orgs.length > 0 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+            <div className="grid grid-cols-2 gap-1.5 sm:flex sm:items-center sm:gap-2">
               <Select
                 aria-label="审计分类" value={auditCategory}
                 onChange={(e) => {
@@ -736,7 +736,7 @@ export function SettingsPage() {
                     setAuditPage(1)
                     setAuditOrgId(e.target.value)
                   }}
-                  className="sm:w-auto text-xs"
+                  className="col-span-2 sm:col-span-1 sm:w-auto text-xs"
                 >
                   <option value="">全部组织</option>
                   {orgs.map((o) => (
@@ -747,11 +747,11 @@ export function SettingsPage() {
                 </Select>
               )}
             </div>
-            <div className="flex items-center gap-1.5 sm:ml-auto">
+            <div className="flex items-center justify-end gap-1.5 sm:ml-auto">
               <IconButton label="刷新" size="sm" variant="secondary" disabled={auditFetching} onClick={() => reloadAudit(true)}>
                 <RefreshCw className={`w-3.5 h-3.5 ${auditFetching ? 'animate-spin' : ''}`} />
               </IconButton>
-              <Button size="xs" variant="secondary" icon={<Download className="w-3.5 h-3.5" />} disabled={exportLocked}
+              <Button size="xs" variant="secondary" className="flex-1 sm:flex-initial" icon={<Download className="w-3.5 h-3.5" />} disabled={exportLocked}
                 onClick={() => auditData && auditKey && setExportAudit({ key: auditKey, count: auditData.total })}>
                 导出 CSV{auditData ? ` · ${auditData.total} 条` : ''}
               </Button>
@@ -908,7 +908,7 @@ export function SettingsPage() {
                 label={<span className="text-xs text-slate-600">仅自定义</span>}
               />
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto">
               <Button
                 size="xs"
                 variant="secondary"

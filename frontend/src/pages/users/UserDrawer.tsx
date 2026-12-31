@@ -360,10 +360,11 @@ export function UserDrawer({
         }
         headerExtra={
           detail && !loading && !isDirty && !conflict && (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid grid-cols-3 sm:flex sm:flex-wrap sm:items-center gap-1.5 sm:gap-2">
               <Button
                 size="sm"
                 variant="secondary"
+                className="px-2 sm:px-3"
                 icon={<KeyRound className="w-3.5 h-3.5" />}
                 onClick={() => onResetPassword(detail)}
               >
@@ -373,6 +374,7 @@ export function UserDrawer({
                 <Button
                   size="sm"
                   variant="secondary"
+                  className="px-2 sm:px-3"
                   disabled={saving}
                   icon={<UserX className="w-3.5 h-3.5" />}
                   onClick={() => {
@@ -386,6 +388,7 @@ export function UserDrawer({
                 <Button
                   size="sm"
                   variant="secondary"
+                  className="px-2 sm:px-3"
                   loading={saving}
                   icon={<UserCheck className="w-3.5 h-3.5" />}
                   onClick={() => setEnableOpen(true)}
@@ -396,6 +399,7 @@ export function UserDrawer({
               <Button
                 size="sm"
                 variant="ghost"
+                className="px-2 sm:px-3"
                 disabled={saving}
                 icon={<LogOut className="w-3.5 h-3.5" />}
                 onClick={() => setRevokeOpen(true)}
@@ -541,7 +545,7 @@ export function UserDrawer({
                     aria-label="搜索许可" value={licSearch}
                     onChange={(e) => setLicSearch(e.target.value)}
                     placeholder="搜索许可证…"
-                    className="pl-8 h-8 text-xs"
+                    className="pl-8 sm:h-8 text-xs"
                   />
                 </div>
                 {(() => {
@@ -559,7 +563,7 @@ export function UserDrawer({
                     return (
                       <label
                         key={s.sku_id}
-                        className={`flex items-center justify-between px-3 py-2.5 text-sm gap-2 ${
+                        className={`flex flex-col sm:flex-row sm:items-center sm:justify-between px-3 py-2.5 text-sm gap-1.5 sm:gap-2 ${
                           disabled
                             ? 'opacity-55 cursor-not-allowed'
                             : checked
@@ -586,7 +590,7 @@ export function UserDrawer({
                             <div className="text-[12.5px] font-mono text-slate-400 truncate">{s.sku_part_number}</div>
                           </div>
                         </div>
-                        <Badge tone={s.available > 0 ? 'success' : 'neutral'} className="shrink-0">
+                        <Badge tone={s.available > 0 ? 'success' : 'neutral'} className="self-end sm:self-auto shrink-0">
                           {formatSeatSummary(s.used, s.available, s.total)}
                         </Badge>
                       </label>
@@ -628,7 +632,7 @@ export function UserDrawer({
                     aria-label="搜索目录角色" value={roleSearch}
                     onChange={(e) => setRoleSearch(e.target.value)}
                     placeholder="搜索目录角色…"
-                    className="pl-8 h-8 text-xs"
+                    className="pl-8 sm:h-8 text-xs"
                   />
                 </div>
                 <div className="border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-2 gap-1 p-2 max-h-[58vh] overflow-y-auto scrollbar-thin">

@@ -32,17 +32,24 @@
   }
   .inventory-name { grid-column: 1 / -1; }
   .inventory-count { padding-left: 0; }
-  .inventory-licenses { grid-column: 1 / -1; padding-left: 0; }
+  .inventory-licenses {
+    grid-column: 1 / -1;
+    padding: 8px 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
   .inventory-actions {
     grid-column: 1 / -1;
     grid-row: 4;
     justify-content: flex-start;
+    gap: 8px;
     padding-top: 3px;
   }
-  .inventory-actions > button:nth-child(3) { margin-left: auto; }
+  .inventory-actions > button:nth-child(3) { margin-left: 0; flex: 0 0 auto; }
   .inventory-actions button { min-width: 40px; min-height: 40px; }
   .inventory-actions > button:first-child,
-  .inventory-actions > button:nth-child(2) { background: var(--surface-2); padding-inline: 14px; }
+  .inventory-actions > button:nth-child(2) { flex: 1; background: var(--surface-2); padding-inline: 14px; }
   .inventory-reading { text-align: right; }
   .inventory-reading > div { justify-content: flex-end; }
   .inventory-name span > span:last-child { white-space: normal; overflow-wrap: anywhere; }

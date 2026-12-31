@@ -223,7 +223,7 @@ export function TasksPage() {
         <InlineProgress active={fetching} />
         {showFilters && (
           <div className="p-3 sm:p-4 border-b border-slate-200/80 bg-surface flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[160px] max-w-xs">
+            <div className="relative w-full sm:flex-1 sm:min-w-[160px] sm:max-w-xs">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <Input
                 aria-label="搜索任务或组织" data-search-input="true"
@@ -233,42 +233,46 @@ export function TasksPage() {
                 className="pl-8 text-xs"
               />
             </div>
-            {orgs.length > 1 && (
-              <Select aria-label="按组织筛选" value={orgFilter} onChange={(e) => { setPage(1); setOrgFilter(e.target.value) }} className="w-auto text-xs">
-                <option value="">全部组织</option>
-                {orgs.map((o) => (
-                  <option key={o.id} value={o.id} data-search={[o.default_domain, o.notes, o.tenant_id, o.client_id].join(' ')}>
-                    {o.name}
+            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
+              {orgs.length > 1 && (
+                <Select aria-label="按组织筛选" value={orgFilter} onChange={(e) => { setPage(1); setOrgFilter(e.target.value) }} className="col-span-2 sm:col-span-1 w-full sm:w-auto text-xs">
+                  <option value="">全部组织</option>
+                  {orgs.map((o) => (
+                    <option key={o.id} value={o.id} data-search={[o.default_domain, o.notes, o.tenant_id, o.client_id].join(' ')}>
+                      {o.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+              <Select aria-label="按状态筛选" value={statusFilter} onChange={(e) => { setPage(1); setStatusFilter(e.target.value) }} className="w-full sm:w-auto text-xs">
+                <option value="">全部状态</option>
+                <option value="pending">未启动</option>
+                <option value="running">运行中</option>
+                <option value="paused">暂停中</option>
+                <option value="completed">已完成</option>
+                <option value="cancelled">已终止</option>
+                <option value="failed">失败</option>
+                <option value="review">待核实</option>
+              </Select>
+              <Select aria-label="按类型筛选" value={typeFilter} onChange={(e) => { setPage(1); setTypeFilter(e.target.value) }} className="w-full sm:w-auto text-xs">
+                <option value="">全部类型</option>
+                {TASK_TYPES.map((t) => (
+                  <option key={t.value} value={t.value}>
+                    {t.label}
                   </option>
                 ))}
               </Select>
-            )}
-            <Select aria-label="按状态筛选" value={statusFilter} onChange={(e) => { setPage(1); setStatusFilter(e.target.value) }} className="w-auto text-xs">
-              <option value="">全部状态</option>
-              <option value="pending">未启动</option>
-              <option value="running">运行中</option>
-              <option value="paused">暂停中</option>
-              <option value="completed">已完成</option>
-              <option value="cancelled">已终止</option>
-              <option value="failed">失败</option>
-              <option value="review">待核实</option>
-            </Select>
-            <Select aria-label="按类型筛选" value={typeFilter} onChange={(e) => { setPage(1); setTypeFilter(e.target.value) }} className="w-auto text-xs">
-              <option value="">全部类型</option>
-              {TASK_TYPES.map((t) => (
-                <option key={t.value} value={t.value}>
-                  {t.label}
-                </option>
-              ))}
-            </Select>
-            {hasFilters && (
-              <Button size="xs" variant="ghost" onClick={clearFilters}>
-                清除
-              </Button>
-            )}
-            <IconButton label="刷新" disabled={fetching} size="sm" variant="secondary" className="ml-auto" onClick={() => refetch(true)}>
-              <RefreshCw className={`w-3.5 h-3.5 ${fetching ? 'animate-spin' : ''}`} />
-            </IconButton>
+            </div>
+            <div className="flex items-center justify-end gap-2 w-full sm:w-auto sm:ml-auto">
+              {hasFilters && (
+                <Button size="xs" variant="ghost" onClick={clearFilters}>
+                  清除
+                </Button>
+              )}
+              <IconButton label="刷新" disabled={fetching} size="sm" variant="secondary" onClick={() => refetch(true)}>
+                <RefreshCw className={`w-3.5 h-3.5 ${fetching ? 'animate-spin' : ''}`} />
+              </IconButton>
+            </div>
           </div>
         )}
 

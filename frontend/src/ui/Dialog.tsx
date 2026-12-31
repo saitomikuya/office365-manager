@@ -8,10 +8,10 @@ import { Badge } from './Display'
 import { Checkbox, Field, Input } from './Field'
 
 const MODAL_WIDTHS = {
-  sm: 'w-[min(474px,calc(100vw-2rem))]',
-  md: 'w-[min(600px,calc(100vw-2rem))]',
-  lg: 'w-[min(740px,calc(100vw-2rem))]',
-  xl: 'w-[min(920px,calc(100vw-2rem))]',
+  sm: 'w-[min(474px,calc(100vw-1rem))]',
+  md: 'w-[min(600px,calc(100vw-1rem))]',
+  lg: 'w-[min(740px,calc(100vw-1rem))]',
+  xl: 'w-[min(920px,calc(100vw-1rem))]',
 }
 
 const DRAWER_WIDTHS = {
@@ -82,7 +82,7 @@ export function Modal({
         if (pressed.current && e.target === e.currentTarget && closeOnBackdrop) requestClose()
       }}
     >
-      <div className="flex items-start justify-between gap-3 px-4 sm:px-6 py-5 border-b border-slate-200 shrink-0">
+      <div className="flex items-start justify-between gap-3 px-4 sm:px-6 py-3.5 sm:py-5 border-b border-slate-200 shrink-0">
         <div className="min-w-0">
           <h3 id={titleId} className="text-lg font-semibold text-slate-900 break-words">
             {title}
@@ -100,9 +100,9 @@ export function Modal({
           <X className="w-4 h-4" />
         </button>
       </div>
-      <div className="px-4 sm:px-6 py-5 overflow-y-auto overscroll-contain scrollbar-thin min-h-0 flex-1">{children}</div>
+      <div className="px-4 sm:px-6 py-4 sm:py-5 overflow-y-auto overscroll-contain scrollbar-thin min-h-0 flex-1">{children}</div>
       {footer && (
-        <div className="px-4 sm:px-6 py-4 border-t border-slate-200 bg-slate-50/70 rounded-b-2xl flex flex-wrap items-center justify-end gap-2 shrink-0">
+        <div className="px-4 sm:px-6 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:py-4 border-t border-slate-200 bg-slate-50/70 rounded-b-2xl flex flex-wrap items-center justify-end gap-2 shrink-0">
           {footer}
         </div>
       )}
@@ -175,7 +175,7 @@ export function Drawer({
         if (pressed.current && e.target === e.currentTarget && closeOnBackdrop) requestClose()
       }}
     >
-      <div className="px-4 sm:px-6 py-5 border-b border-slate-200 shrink-0 space-y-2.5">
+      <div className="px-4 sm:px-6 py-3.5 sm:py-5 border-b border-slate-200 shrink-0 space-y-2.5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <h3 id={titleId} className="text-lg font-semibold text-slate-900 break-words">
@@ -196,9 +196,9 @@ export function Drawer({
         </div>
         {headerExtra}
       </div>
-      <div className="px-4 sm:px-6 py-5 overflow-y-auto overscroll-contain scrollbar-thin min-h-0 flex-1">{children}</div>
+      <div className="px-4 sm:px-6 py-4 sm:py-5 overflow-y-auto overscroll-contain scrollbar-thin min-h-0 flex-1">{children}</div>
       {footer && (
-        <div className="px-4 sm:px-6 py-4 border-t border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="px-4 sm:px-6 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:py-4 border-t border-slate-200 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
           {footer}
         </div>
       )}

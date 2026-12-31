@@ -565,8 +565,8 @@ export function UserList({
                       </label>
                       <UserAvatar name={u.display_name} upn={u.user_principal_name} size="md" className="mt-0.5" />
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <button type="button" className="text-sm text-left font-semibold text-slate-900 truncate" aria-label={`打开 ${u.user_principal_name}`}>{u.display_name || u.user_principal_name}</button>
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <button type="button" className="text-sm text-left font-semibold text-slate-900 truncate max-w-full" aria-label={`打开 ${u.user_principal_name}`}>{u.display_name || u.user_principal_name}</button>
                           {prependedIds.has(u.id) && <Badge tone="primary">同步中</Badge>}
                           {u.account_enabled == null ? <Badge tone="warning">状态未核实</Badge> : u.account_enabled ? (
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" title="已启用" />
@@ -855,7 +855,7 @@ export function UserList({
               <Select
                 value={pageSize}
                 onChange={(e) => { setPage(1); setPageSize(Number(e.target.value)) }}
-                className="h-7 w-auto text-xs py-0.5"
+                className="sm:h-7 w-auto text-xs py-0.5"
                 aria-label="每页条数"
               >
                 <option value={25}>25 / 页</option>

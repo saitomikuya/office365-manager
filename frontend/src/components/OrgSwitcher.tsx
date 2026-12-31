@@ -84,7 +84,7 @@ export function OrgSwitcher() {
         <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
       </button>
       {open && (
-        <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-[min(348px,calc(100vw-4.5rem))] bg-white border border-slate-200 rounded-xl shadow-lg p-1.5">
+        <div className="fixed left-3 right-3 top-[calc(var(--topbar-h)+env(safe-area-inset-top,0px)+6px)] sm:absolute sm:left-0 sm:right-auto sm:top-[calc(100%+6px)] sm:w-[348px] z-50 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5">
           <div className="flex items-center gap-2 px-2.5 my-1 h-10 border-b border-slate-100">
             <Search className="w-4 h-4 text-slate-500" />
             <input
@@ -108,7 +108,7 @@ export function OrgSwitcher() {
             <span className="text-xs text-slate-500 tabular-nums">{filtered.length}</span>
           </div>
           <div ref={list} id="org-options" role="listbox" aria-label="组织列表"
-            className="max-h-[min(42vh,300px)] overflow-y-auto overscroll-contain scrollbar-thin"
+            className="max-h-[min(56dvh,360px)] sm:max-h-[min(42vh,300px)] overflow-y-auto overscroll-contain scrollbar-thin"
             onScroll={e => {
               const t = e.currentTarget
               if (limit < filtered.length && t.scrollHeight - t.scrollTop - t.clientHeight < 60) setLimit(n => n + 40)

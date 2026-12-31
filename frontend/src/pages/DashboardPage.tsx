@@ -266,13 +266,13 @@ export function DashboardPage() {
                       ))}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 ml-auto">
+                  <div className="w-full sm:w-auto flex items-center gap-2 sm:ml-auto">
                     {orgs.length > 6 && (
-                      <div className="relative w-44 sm:w-56">
+                      <div className="relative flex-1 sm:w-56">
                         <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                         <Input
                           type="search"
-                          className="pl-8 h-8 text-xs"
+                          className="pl-8 sm:h-8 text-xs"
                           placeholder="筛选组织或域名…"
                           aria-label="筛选组织或域名"
                           value={query}
@@ -344,13 +344,14 @@ export function DashboardPage() {
                       onClick={() => navigate('/tasks/' + t.id)}
                       className="w-full hover:bg-slate-50 text-left space-y-2 rounded-lg p-1"
                     >
-                      <div className="flex items-center gap-2 text-sm">
+                      <div className="flex items-center gap-2 text-sm min-w-0">
                         <ListChecks size={16} className="text-slate-500 shrink-0" />
                         <span className="truncate flex-1">{t.name}</span>
-                        <span className="text-xs text-slate-500">
+                        <span className="text-xs text-slate-500 shrink-0 tabular-nums">
                           {t.processed_count} / {t.total_count}
                         </span>
                         <Badge
+                          className="shrink-0"
                           tone={t.fail_count ? 'warning' : t.status === 'completed' ? 'success' : 'primary'}
                         >
                           {t.status_label}
@@ -373,21 +374,37 @@ export function DashboardPage() {
                 </div>
                 {!data.recent_logs.length && <p className="text-sm text-slate-500">暂无活动</p>}
                 {logs.slice(0, 5).map(({ event: log, count }) => (
-                  <div key={log.id} className="flex items-center gap-2 py-2 text-xs">
-                    <Activity size={15} className="text-slate-500 shrink-0" />
-                    <span className="flex-1 truncate text-slate-800 text-sm">
-                      {log.action}
-                      {count > 1 && ' × ' + count}
-                      {log.org_name && <span className="text-slate-500 text-xs ml-2">{log.org_name}</span>}
-                    </span>
-                    <Badge
-                      tone={log.status === 'success' ? 'success' : log.status === 'warning' ? 'warning' : 'danger'}
-                    >
-                      {AUDIT_STATUS_LABELS[log.status] || log.status}
-                    </Badge>
-                    <time title={formatDateTime(log.timestamp)} className="text-slate-500">
-                      {formatRelativeTime(log.timestamp)}
-                    </time>
+                  <div key={log.id} className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 py-2.5 sm:py-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <Activity size={15} className="text-slate-500 shrink-0" />
+                      <span className="flex-1 truncate text-slate-800 text-sm">
+                        {log.action}
+                        {count > 1 && ' × ' + count}
+                        {log.org_name && <span className="hidden sm:inline text-slate-500 text-xs ml-2">{log.org_name}</span>}
+                      </span>
+                      <Badge
+                        className="shrink-0 sm:hidden"
+                        tone={log.status === 'success' ? 'success' : log.status === 'warning' ? 'warning' : 'danger'}
+                      >
+                        {AUDIT_STATUS_LABELS[log.status] || log.status}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pl-[23px] sm:pl-0 shrink-0">
+                      {log.org_name ? (
+                        <span className="sm:hidden text-slate-500 text-xs truncate">{log.org_name}</span>
+                      ) : (
+                        <span className="sm:hidden" />
+                      )}
+                      <Badge
+                        className="hidden sm:inline-flex shrink-0"
+                        tone={log.status === 'success' ? 'success' : log.status === 'warning' ? 'warning' : 'danger'}
+                      >
+                        {AUDIT_STATUS_LABELS[log.status] || log.status}
+                      </Badge>
+                      <time title={formatDateTime(log.timestamp)} className="text-slate-500 tabular-nums whitespace-nowrap shrink-0">
+                        {formatRelativeTime(log.timestamp)}
+                      </time>
+                    </div>
                   </div>
                 ))}
               </Card>

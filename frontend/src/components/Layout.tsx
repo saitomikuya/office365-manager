@@ -144,7 +144,7 @@ export function Layout() {
           ))}
         </nav>
 
-        <div className="shrink-0 border-t border-slate-100 px-3 py-3 space-y-1.5">
+        <div className={cn('shrink-0 border-t border-slate-100 px-3 py-3 space-y-1.5', mobile && 'pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]')}>
           {mobile && <div className="flex items-center justify-between px-3 sm:hidden text-sm text-slate-600">外观 <Appearance /></div>}
           <NavLink
             to="/settings"
@@ -204,7 +204,7 @@ export function Layout() {
                 },
               },
               {
-                label: `版本 v${user?.version || '2.8.1'}`,
+                label: `版本 v${user?.version || '2.8.2'}`,
                 disabled: true,
                 divider: true,
               },
@@ -251,11 +251,11 @@ export function Layout() {
       {/* Workspace */}
       <div
         className={cn(
-          'flex-1 flex flex-col min-w-0 transition-[padding] duration-150',
+          'flex-1 flex flex-col min-w-0 overflow-x-clip transition-[padding] duration-150',
           folded ? 'lg:pl-[var(--sidebar-collapsed-w)]' : 'lg:pl-[var(--sidebar-w)]',
         )}
       >
-        <header className="sticky top-0 z-20 h-[var(--topbar-h)] bg-white/95 backdrop-blur border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2">
+        <header className="sticky top-0 z-20 pt-[env(safe-area-inset-top,0px)] min-h-[calc(var(--topbar-h)+env(safe-area-inset-top,0px))] bg-white/95 backdrop-blur border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <IconButton
               label={folded ? '展开侧栏' : '收起侧栏'}
@@ -282,7 +282,7 @@ export function Layout() {
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-[2000px] mx-auto px-4 sm:px-5 xl:px-7 py-4 sm:py-5 space-y-4">
+        <main className="flex-1 w-full max-w-[2000px] mx-auto px-3 sm:px-5 xl:px-7 py-3.5 sm:py-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] space-y-4">
           {error && (
             <Notice
               tone="danger"
