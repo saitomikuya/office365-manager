@@ -120,11 +120,13 @@ function Reading({ org, item, status }: { org: Organization; item?: Overview; st
 
   return (
     <div className="inventory-reading min-w-0 text-xs leading-5">
-      <div className="flex flex-wrap gap-x-2 gap-y-0.5 items-center">
-        <StatusDot status={issue ? 'error' : alert || unknown || permIssue ? 'warning' : org.api_status} />
+      <div className="flex items-center gap-1.5 min-w-0">
+        <span className="shrink-0 flex items-center">
+          <StatusDot status={issue ? 'error' : alert || unknown || permIssue ? 'warning' : org.api_status} />
+        </span>
         <span
           className={cn(
-            'break-all font-medium',
+            'truncate font-medium min-w-0',
             issue ? 'text-rose-700' : alert || unknown || permIssue ? 'text-amber-800' : 'text-slate-700',
           )}
           title={failed ? status : org.api_last_error || alert || unknown || undefined}
@@ -152,33 +154,21 @@ function Reading({ org, item, status }: { org: Organization; item?: Overview; st
       </div>
       <div
         title={failed ? status : item?.checked_at ? formatDateTime(item.checked_at) : undefined}
-        className="text-slate-500 break-words tabular-nums"
+        className="text-slate-500 truncate tabular-nums mt-0.5"
       >
-        {permIssue && org.permission_checked_at && (
-          <span className="block" title={formatDateTime(org.permission_checked_at)}>
-            权限检测 · {formatRelativeTime(org.permission_checked_at)}
-            {alert ? ` · ${alert}` : ''}
-          </span>
-        )}
-        {status === '更新中' ? (
-          '更新中…'
-        ) : failed ? (
-          <>
-            {status}
-            {item?.checked_at && ' · 上次 ' + formatRelativeTime(item.checked_at)}
-          </>
-        ) : item?.checked_at ? (
-          <>
-            {item.stale ? '上次 ' : ''}
-            {formatRelativeTime(item.checked_at)}
-            {latencyText ? ` · ${latencyText}` : ''}
-            {unknown ? ` · ${unknown}未核实` : ''}
-          </>
-        ) : latencyText ? (
-          `尚无概况 · ${latencyText}`
-        ) : (
-          '尚无概况'
-        )}
+        {status === '更新中'
+          ? '更新中…'
+          : failed
+            ? [status, item?.checked_at ? '上次 ' + formatRelativeTime(item.checked_at) : ''].filter(Boolean).join(' · ')
+            : [
+                permIssue && org.permission_checked_at ? `权限检测 ${formatRelativeTime(org.permission_checked_at)}` : '',
+                item?.checked_at ? `${item.stale ? '上次 ' : ''}${formatRelativeTime(item.checked_at)}` : !latencyText ? '尚无概况' : '',
+                latencyText,
+                unknown ? `${unknown}未核实` : '',
+                permIssue && alert ? alert : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
       </div>
     </div>
   )
@@ -411,6 +401,13 @@ export function OrganizationList({
   const { root, status } = useVisibleSummaries(rows, !tools.scanning)
   return (
     <div ref={root} className="inventory-list divide-y divide-slate-100" role="list" aria-label="组织列表">
+      <div className="inventory-head" aria-hidden="true">
+        <span>组织</span>
+        <span>规模</span>
+        <span>订阅与席位</span>
+        <span>状态</span>
+        <span className="text-right">操作</span>
+      </div>
       {orgs.map((org) => {
         const item = byId.get(org.id)
         const domain = item?.default_domain || org.default_domain
@@ -474,7 +471,7 @@ export function OrganizationList({
               <LicenseSummary item={item} status={status[org.id]} />
             </div>
             <Reading org={org} status={status[org.id]} item={item} />
-            <div className="inventory-actions flex flex-wrap items-center justify-end gap-1">
+            <div className="inventory-actions flex items-center justify-end gap-1 whitespace-nowrap">
               <Button size="sm" variant="ghost" className="text-blue-700" onClick={() => tools.manage(org)}>
                 用户
               </Button>

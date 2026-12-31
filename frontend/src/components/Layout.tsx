@@ -19,10 +19,11 @@ import {
 import { api } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import { useOrg } from '../context/OrgContext'
+import { OrgMark } from './OrgMark'
 import { OrgSwitcher } from './OrgSwitcher'
 import { useLeaveGuard } from '../context/LeaveGuard'
 import { prefetchRoute } from '../lib/routes'
-import { Button, cn, IconButton, Menu, Notice, TopProgress } from '../ui'
+import { Button, cn, IconButton, Menu, Notice, StatusDot, TopProgress } from '../ui'
 import { Appearance, Brand } from './Appearance'
 
 const MAIN_NAV = [
@@ -36,7 +37,7 @@ const MAIN_NAV = [
 export function Layout() {
   const { user, logout } = useAuth()
   const leave = useLeaveGuard()
-  const { error, refreshOrgs } = useOrg()
+  const { orgs, activeOrgId, setActiveOrgId, error, refreshOrgs } = useOrg()
   const navigate = useNavigate()
   const { pathname } = useLocation()
   useEffect(() => { window.scrollTo(0, 0) }, [pathname])
@@ -142,6 +143,49 @@ export function Layout() {
               {!compact && <span className="truncate">{name}</span>}
             </NavLink>
           ))}
+          {!compact && orgs.length > 0 && (
+            <section className="pt-3.5" aria-label="组织快捷入口">
+              <div className="mx-2 border-t border-slate-100 pt-3.5 pb-2 px-1 flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+                <span>组织快捷入口</span>
+                <span className="text-[11.5px] tabular-nums text-slate-400">{orgs.length}</span>
+              </div>
+              <div className="max-h-[42vh] overflow-y-auto scrollbar-thin space-y-0.5 pr-0.5">
+                {orgs.slice(0, 12).map((org) => (
+                  <button
+                    type="button"
+                    key={org.id}
+                    title={org.name}
+                    onClick={() => {
+                      closeMobile()
+                      leave(() => {
+                        setActiveOrgId(org.id)
+                        if (pathname !== '/users') navigate('/users')
+                      })
+                    }}
+                    className={cn(
+                      'flex items-center gap-2 w-full text-left rounded-lg px-2 py-1.5 text-xs transition-colors',
+                      activeOrgId === org.id
+                        ? 'bg-blue-50/80 text-blue-700 font-semibold'
+                        : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900',
+                    )}
+                  >
+                    <OrgMark org={org} small />
+                    <span className="truncate flex-1">{org.name}</span>
+                    <StatusDot status={org.api_status} />
+                  </button>
+                ))}
+                {orgs.length > 12 && (
+                  <Link
+                    to="/orgs"
+                    onClick={closeMobile}
+                    className="block rounded-lg px-2 py-1.5 text-xs text-blue-600 hover:bg-blue-50/70 transition-colors"
+                  >
+                    查看全部组织 →
+                  </Link>
+                )}
+              </div>
+            </section>
+          )}
         </nav>
 
         <div className={cn('shrink-0 border-t border-slate-100 px-3 py-3 space-y-1.5', mobile && 'pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]')}>
@@ -204,7 +248,7 @@ export function Layout() {
                 },
               },
               {
-                label: `版本 v${user?.version || '2.8.2'}`,
+                label: `版本 v${user?.version || '2.8.3'}`,
                 disabled: true,
                 divider: true,
               },
