@@ -51,6 +51,9 @@ def test_snapshot_overview_is_local_and_respects_dirty_and_credential_changes(
     org_cache.clear()
     item = auth_client.get(url).json()["items"][0]
     assert item["total_users"] == 22 and item["alerts"] == 1 and item["stale"] is False
+    assert item["country_code"] == "HK"
+    assert item["seats_used"] == 2 and item["seats_total"] == 10 and item["seats_available"] == 8
+    assert len(item["licenses"]) == 1 and item["licenses"][0]["sku_part_number"] == "SPE_E3"
     assert auth_client.get("/api/orgs").json()[0]["default_domain"] == "sample.example"
     assert auth_client.get("/api/dashboard").json()["overview"] == [item]
     assert calls == before

@@ -918,30 +918,33 @@ def export_codes(
     rows = db.scalars(_filtered_codes(db, campaign_id, status_filter, code_type, search).execution_options(yield_per=500))
     safe_slug = re.sub(r"[^a-zA-Z0-9_-]", "_", campaign.slug)
 
-    if fmt == "txt":
-        content = "\n".join(r.code for r in rows)
-        return content, "text/plain; charset=utf-8", f"codes-{safe_slug}.txt"
+    try:
+        if fmt == "txt":
+            content = "\n".join(r.code for r in rows)
+            return content, "text/plain; charset=utf-8", f"codes-{safe_slug}.txt"
 
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(["注册码", "类型", "状态", "已用次数", "上限", "过期时间", "批次备注", "创建时间", "最近使用时间"])
-    for r in rows:
-        st = _compute_code_status(r)
-        writer.writerow([
-            sanitize_spreadsheet_cell(v)
-            for v in (
-                r.code,
-                "通用口令" if r.code_type == "shared" else "独立邀请码",
-                _CODE_STATUS_LABELS.get(st, st),
-                r.used_count,
-                "" if r.max_uses is None else r.max_uses,
-                to_utc_iso(r.expires_at) or "",
-                r.batch_note or "",
-                to_utc_iso(r.created_at) or "",
-                to_utc_iso(r.last_used_at) or "",
-            )
-        ])
-    return "\ufeff" + buf.getvalue(), "text/csv; charset=utf-8", f"codes-{safe_slug}.csv"
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["注册码", "类型", "状态", "已用次数", "上限", "过期时间", "批次备注", "创建时间", "最近使用时间"])
+        for r in rows:
+            st = _compute_code_status(r)
+            writer.writerow([
+                sanitize_spreadsheet_cell(v)
+                for v in (
+                    r.code,
+                    "通用口令" if r.code_type == "shared" else "独立邀请码",
+                    _CODE_STATUS_LABELS.get(st, st),
+                    r.used_count,
+                    "" if r.max_uses is None else r.max_uses,
+                    to_utc_iso(r.expires_at) or "",
+                    r.batch_note or "",
+                    to_utc_iso(r.created_at) or "",
+                    to_utc_iso(r.last_used_at) or "",
+                )
+            ])
+        return "\ufeff" + buf.getvalue(), "text/csv; charset=utf-8", f"codes-{safe_slug}.csv"
+    finally:
+        rows.close()
 
 
 def _query_records(

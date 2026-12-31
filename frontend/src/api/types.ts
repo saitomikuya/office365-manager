@@ -5,6 +5,15 @@ export interface AuthUser {
   version?: string
 }
 
+export interface OverviewLicense {
+  sku_part_number: string
+  product_name: string
+  used: number
+  total: number
+  available: number
+  capability_status: string
+}
+
 export interface Overview {
   id: string
   checked_at: string | null
@@ -17,6 +26,7 @@ export interface Overview {
   }
   incomplete: string[]
   default_domain?: string | null
+  country_code?: string | null
   total_users?: number | null
   global_admin_count?: number | null
   roles_unknown?: boolean
@@ -25,6 +35,10 @@ export interface Overview {
   first_alert?: string | null
   renewal_days?: number | null
   products?: number
+  seats_used?: number
+  seats_total?: number
+  seats_available?: number
+  licenses?: OverviewLicense[]
 }
 
 export type ScanKind = 'connection' | 'permissions' | 'summary'

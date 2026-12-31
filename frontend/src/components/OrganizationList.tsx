@@ -1,10 +1,19 @@
 import React from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChevronLeft, ChevronRight, Edit3, ListPlus, MoreHorizontal, Pin, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Edit3,
+  ListPlus,
+  MoreHorizontal,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react'
 import type { Organization, Overview } from '../api/types'
-import { useOrg } from '../context/OrgContext'
 import { useVisibleSummaries } from '../lib/inventory'
-import { Badge, Button, IconButton, Menu, StatusDot, cn, type MenuItem } from '../ui'
+import { Badge, Button, Card, IconButton, Menu, ProgressBar, StatusDot, cn, type MenuItem } from '../ui'
 import { formatDateTime, formatRelativeTime } from '../utils/format'
 import { OrgMark } from './OrgMark'
 import type { useOrgTools } from './OrganizationTools'
@@ -13,118 +22,511 @@ import '../styles/inventory.css'
 export const reviewUrl = '/self-register?tab=records&status=review'
 
 export function needsAttention(org: Organization, item?: Overview) {
-  return org.api_status === 'error' || org.permission_status === 'partial' || org.permission_status === 'error' || !!(item?.retry_at || item?.alerts || item?.pending || item?.incomplete.length)
+  return (
+    org.api_status === 'error' ||
+    org.permission_status === 'partial' ||
+    org.permission_status === 'error' ||
+    !!(item?.retry_at || item?.alerts || item?.pending || item?.incomplete.length)
+  )
+}
+
+function getLicenseMeta(item?: Overview) {
+  const list = item?.licenses || []
+  const used = typeof item?.seats_used === 'number' ? item.seats_used : list.reduce((n, l) => n + (l.used || 0), 0)
+  const total = typeof item?.seats_total === 'number' ? item.seats_total : list.reduce((n, l) => n + (l.total || 0), 0)
+  const available =
+    typeof item?.seats_available === 'number'
+      ? item.seats_available
+      : list.reduce((n, l) => n + (l.available || 0), 0)
+  const percent = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0
+  const primaryLabel = list.length
+    ? list.slice(0, 2).map((l) => l.product_name).join('、') + (list.length > 2 ? ` +${list.length - 2}` : '')
+    : ''
+  const extraCount = (item?.products || 0) > list.length ? (item?.products || 0) - list.length : 0
+  const fullLabel = extraCount > 0 ? `${primaryLabel} +${extraCount}` : primaryLabel
+  return { list, used, total, available, percent, label: fullLabel }
+}
+
+function LicenseSummary({ item, status, compact = false }: { item?: Overview; status?: string; compact?: boolean }) {
+  const meta = getLicenseMeta(item)
+  if (meta.list.length > 0 && meta.total > 0) {
+    const tone = meta.percent >= 90 || item?.alerts ? 'warning' : 'primary'
+    const tip = meta.list
+      .map(
+        (l) =>
+          `${l.product_name}：已用 ${l.used.toLocaleString('zh-CN')} / 总计 ${l.total.toLocaleString('zh-CN')} · 剩 ${l.available.toLocaleString('zh-CN')}`,
+      )
+      .join('\n')
+    return (
+      <div
+        className={cn(
+          'min-w-0 space-y-1',
+          compact && 'rounded-lg bg-slate-50/90 border border-slate-100 px-2.5 py-2',
+        )}
+        title={tip}
+      >
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-slate-700 truncate">{meta.label}</span>
+          <span className="text-slate-500 tabular-nums shrink-0">{meta.percent}%</span>
+        </div>
+        <ProgressBar value={meta.percent} tone={tone} />
+        <div className="flex items-center justify-between gap-2 text-[11.5px] text-slate-500 tabular-nums">
+          <span className="truncate">
+            已用 {meta.used.toLocaleString('zh-CN')} / {meta.total.toLocaleString('zh-CN')}
+          </span>
+          <span className="shrink-0">剩 {meta.available.toLocaleString('zh-CN')}</span>
+        </div>
+      </div>
+    )
+  }
+
+  const text =
+    status === '更新中'
+      ? '正在读取订阅…'
+      : item?.checked_at
+        ? item.products
+          ? `${item.products} 项活跃订阅`
+          : '暂无活跃正式订阅'
+        : '尚无订阅概况'
+
+  return (
+    <div
+      className={cn(
+        'text-xs text-slate-500',
+        compact && 'rounded-lg bg-slate-50/90 border border-slate-100 px-2.5 py-2.5 min-h-[54px] flex items-center',
+      )}
+    >
+      {text}
+    </div>
+  )
 }
 
 function Reading({ org, item, status }: { org: Organization; item?: Overview; status?: string }) {
   status ||= item?.retry_at ? '请稍后刷新概况' : ''
   const failed = status && status !== '更新中'
   const unknown = item?.incomplete.join('、')
-  const permissions = org.permission_status === 'partial' ? '权限不完整' : org.permission_status === 'error' ? '权限待复核' : ''
+  const permissions =
+    org.permission_status === 'partial'
+      ? '权限不完整'
+      : org.permission_status === 'error'
+        ? '权限待复核'
+        : org.permission_status === 'full'
+          ? '授权完整'
+          : ''
+  const permIssue = org.permission_status === 'partial' || org.permission_status === 'error'
   const alert = item?.first_alert
   const issue = org.api_status === 'error' || failed
-  return <div className="inventory-reading min-w-0 text-xs leading-5">
-    <div className="flex gap-x-2 items-center">
-      <StatusDot status={issue ? 'error' : alert || unknown || permissions ? 'warning' : org.api_status} />
-      <span className={cn('break-all font-medium', issue ? 'text-rose-700' : alert || unknown || permissions ? 'text-amber-800' : 'text-slate-700')}
-        title={failed ? status : org.api_last_error || alert || unknown || undefined}>
-        {failed ? '更新失败' : org.api_status === 'error' ? '连接异常' : permissions || (alert ?
-          alert + ((item.alerts || 0) > 1 ? ' 等 ' + item.alerts + ' 项' : '') : unknown ? '部分未核实' :
-          !item?.checked_at ? (org.api_status === 'ok' ? '连接正常' : '待检测') :
-          item.stale ? '待更新' : item.renewal_days != null ? item.renewal_days + ' 天后续期' :
-          item.products ? '许可正常' : '无付费许可')}
-      </span>
+  const latencyText = org.api_status === 'ok' && org.api_latency_ms ? `${org.api_latency_ms} ms` : ''
+
+  return (
+    <div className="inventory-reading min-w-0 text-xs leading-5">
+      <div className="flex flex-wrap gap-x-2 gap-y-0.5 items-center">
+        <StatusDot status={issue ? 'error' : alert || unknown || permIssue ? 'warning' : org.api_status} />
+        <span
+          className={cn(
+            'break-all font-medium',
+            issue ? 'text-rose-700' : alert || unknown || permIssue ? 'text-amber-800' : 'text-slate-700',
+          )}
+          title={failed ? status : org.api_last_error || alert || unknown || undefined}
+        >
+          {failed
+            ? '更新失败'
+            : org.api_status === 'error'
+              ? '连接异常'
+              : permIssue
+                ? permissions
+                : alert
+                  ? alert + ((item?.alerts || 0) > 1 ? ' 等 ' + item?.alerts + ' 项' : '')
+                  : unknown
+                    ? '部分未核实'
+                    : !item?.checked_at
+                      ? org.api_status === 'ok'
+                        ? '连接正常'
+                        : '待检测'
+                      : item.stale
+                        ? '待更新'
+                        : item.renewal_days != null
+                          ? `${item.renewal_days} 天后续期`
+                          : permissions || (item.products ? '许可正常' : '连接正常')}
+        </span>
+      </div>
+      <div
+        title={failed ? status : item?.checked_at ? formatDateTime(item.checked_at) : undefined}
+        className="text-slate-500 break-words tabular-nums"
+      >
+        {permIssue && org.permission_checked_at && (
+          <span className="block" title={formatDateTime(org.permission_checked_at)}>
+            权限检测 · {formatRelativeTime(org.permission_checked_at)}
+            {alert ? ` · ${alert}` : ''}
+          </span>
+        )}
+        {status === '更新中' ? (
+          '更新中…'
+        ) : failed ? (
+          <>
+            {status}
+            {item?.checked_at && ' · 上次 ' + formatRelativeTime(item.checked_at)}
+          </>
+        ) : item?.checked_at ? (
+          <>
+            {item.stale ? '上次 ' : ''}
+            {formatRelativeTime(item.checked_at)}
+            {latencyText ? ` · ${latencyText}` : ''}
+            {unknown ? ` · ${unknown}未核实` : ''}
+          </>
+        ) : latencyText ? (
+          `尚无概况 · ${latencyText}`
+        ) : (
+          '尚无概况'
+        )}
+      </div>
     </div>
-    <div title={failed ? status : item?.checked_at ? formatDateTime(item.checked_at) : undefined}
-      className="text-slate-500 break-words">
-      {permissions && org.permission_checked_at && <span className="block" title={formatDateTime(org.permission_checked_at)}>
-        权限检测 · {formatRelativeTime(org.permission_checked_at)}{alert && ` · ${alert}`}
-      </span>}
-      {status === '更新中' ? '更新中…' : failed ? <>{status}{item?.checked_at && ' · 上次 ' + formatRelativeTime(item.checked_at)}</> : item?.checked_at ?
-        (item.stale ? '上次 ' : '') + formatRelativeTime(item.checked_at) + (unknown ? ' · ' + unknown + '未核实' : '') :
-        '尚无概况'}
-    </div>
-  </div>
+  )
 }
 
-function LastCount({ item, field, label }: {
-  item?: Overview; field: 'total_users' | 'global_admin_count'; label: string
+function LastCount({
+  item,
+  field,
+  label,
+}: {
+  item?: Overview
+  field: 'total_users' | 'global_admin_count'
+  label: string
 }) {
   const previous = item?.last_known?.[field]
   const value = item?.[field]
-  if (previous && value == null) return <div title={formatDateTime(previous.at)} className="text-amber-800">
-    上次 {previous.value.toLocaleString()} {label} · {formatRelativeTime(previous.at)}
-  </div>
+  if (previous && value == null)
+    return (
+      <div title={formatDateTime(previous.at)} className="text-amber-800">
+        上次 {previous.value.toLocaleString()} {label} · {formatRelativeTime(previous.at)}
+      </div>
+    )
   const count = value?.toLocaleString() ?? '—'
-  return <div>{value != null && item?.stale && <span className="text-slate-500">上次 </span>}{field === 'total_users' ? <strong className="font-semibold text-sm text-slate-800">{count}</strong> : count} {label}</div>
+  return (
+    <div>
+      {value != null && item?.stale && <span className="text-slate-500">上次 </span>}
+      {field === 'total_users' ? (
+        <strong className="font-semibold text-sm text-slate-900">{count}</strong>
+      ) : (
+        count
+      )}{' '}
+      {label}
+    </div>
+  )
 }
 
-export function OrganizationList({ orgs, byId, tools, onDelete, onTask }: {
+function CardStatusBadge({ org, item, status }: { org: Organization; item?: Overview; status?: string }) {
+  const failed = status && status !== '更新中'
+  if (org.api_status === 'error' || failed) {
+    return <Badge tone="danger">连接异常</Badge>
+  }
+  if (org.permission_status === 'partial' || org.permission_status === 'error') {
+    return <Badge tone="warning">{org.permission_status === 'partial' ? '权限不完整' : '权限待复核'}</Badge>
+  }
+  if (item?.alerts) {
+    return <Badge tone="warning">{item.alerts} 项预警</Badge>
+  }
+  if (item?.incomplete?.length) {
+    return <Badge tone="warning">部分未核实</Badge>
+  }
+  if (item?.renewal_days != null) {
+    return (
+      <span className="inline-flex items-center text-[11.5px] text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+        {item.renewal_days === 0 ? '今日续期' : `${item.renewal_days} 天后续期`}
+      </span>
+    )
+  }
+  if (org.permission_status === 'full') {
+    return <Badge tone="success">授权完整</Badge>
+  }
+  if (org.api_status === 'ok') {
+    return <Badge tone="success">连接正常</Badge>
+  }
+  return <Badge tone="neutral">待检测</Badge>
+}
+
+export function OrganizationCardGrid({
+  orgs,
+  byId,
+  tools,
+  onTask,
+}: {
+  orgs: Organization[]
+  byId: Map<string, Overview>
+  tools: ReturnType<typeof useOrgTools>
+  onTask?: (org: Organization) => void
+}) {
+  const navigate = useNavigate()
+  const rows = orgs.flatMap((o) => byId.get(o.id) || [])
+  const { root, status } = useVisibleSummaries(rows, !tools.scanning)
+
+  return (
+    <div ref={root} className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 p-3.5 sm:p-4" role="list" aria-label="组织概况列表">
+      {orgs.map((org) => {
+        const item = byId.get(org.id)
+        const domain = item?.default_domain || org.default_domain
+        const country = item?.country_code
+        const rowStatus = status[org.id] || (item?.retry_at ? '请稍后刷新概况' : '')
+        const userCount = item?.total_users
+        const adminCount = item?.global_admin_count
+        const prevUsers = item?.last_known?.total_users
+        const more: MenuItem[] = [
+          ...(onTask
+            ? [{ label: '新建批量任务', icon: <ListPlus size={16} />, onClick: () => onTask(org) }]
+            : []),
+          {
+            label: '检测连接与权限',
+            icon: <ShieldCheck size={16} />,
+            disabled: !!tools.testing,
+            onClick: () => void tools.check(org, true),
+          },
+          { label: '编辑组织', icon: <Edit3 size={16} />, onClick: () => tools.setEditing(org) },
+        ]
+        return (
+          <div key={org.id} data-overview-id={org.id} role="listitem" className="min-w-0 flex">
+          <Card
+            className="flex flex-col flex-1 gap-3 min-w-0 border-slate-200/90 hover:border-slate-300 transition-colors p-4"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <OrgMark org={org} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => tools.setSummary(org)}
+                    title={org.name}
+                    className="font-semibold text-[15px] text-slate-900 hover:text-blue-700 truncate text-left"
+                  >
+                    {org.name}
+                  </button>
+                  <CardStatusBadge org={org} item={item} status={rowStatus} />
+                </div>
+                <p
+                  className="text-xs text-slate-500 truncate mt-0.5"
+                  title={[org.cloud_env_label, country, domain].filter(Boolean).join(' · ')}
+                >
+                  {org.cloud_env_label}
+                  {country ? ` · ${country}` : ''}
+                  {domain ? ` · ${domain}` : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-slate-500 tabular-nums">
+              <span className="inline-flex items-baseline gap-1">
+                <strong className="text-[22px] leading-none font-semibold text-slate-900">
+                  {userCount != null ? userCount.toLocaleString('zh-CN') : prevUsers ? prevUsers.value.toLocaleString('zh-CN') : '—'}
+                </strong>
+                <span>{userCount == null && prevUsers ? '用户 (上次)' : '用户'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <ShieldCheck size={13} className="text-slate-400" />
+                全局管理员 {adminCount != null ? adminCount.toLocaleString('zh-CN') : '—'}
+              </span>
+              {!!item?.pending && (
+                <button type="button" onClick={() => navigate(reviewUrl)}>
+                  <Badge tone="warning">待核实 {item.pending}</Badge>
+                </button>
+              )}
+              <span className="ml-auto text-[11.5px] text-slate-400" title={item?.checked_at ? formatDateTime(item.checked_at) : undefined}>
+                {rowStatus === '更新中'
+                  ? '更新中…'
+                  : item?.checked_at
+                    ? `${item.stale ? '上次 ' : ''}${formatRelativeTime(item.checked_at)}${org.api_status === 'ok' && org.api_latency_ms ? ` · ${org.api_latency_ms}ms` : ''}`
+                    : org.api_status === 'ok' && org.api_latency_ms
+                      ? `${org.api_latency_ms}ms`
+                      : '未刷新'}
+              </span>
+            </div>
+
+            <LicenseSummary item={item} status={rowStatus} compact />
+
+            {org.api_status === 'error' && org.api_last_error ? (
+              <p className="text-xs text-rose-600 truncate" title={org.api_last_error}>
+                {org.api_last_error}
+              </p>
+            ) : item?.first_alert ? (
+              <p className="text-xs text-amber-700 truncate" title={item.first_alert}>
+                提醒：{item.first_alert}
+                {(item.alerts || 0) > 1 ? ` 等 ${item.alerts} 项` : ''}
+              </p>
+            ) : org.notes ? (
+              <p className="text-xs text-slate-500 truncate" title={org.notes}>
+                {org.notes}
+              </p>
+            ) : null}
+
+            <div className="flex items-center gap-2 pt-2.5 mt-auto border-t border-slate-100">
+              <Button size="xs" className="tinted-button flex-1 h-8" onClick={() => tools.manage(org)}>
+                用户管理
+              </Button>
+              <Button size="xs" variant="secondary" className="flex-1 h-8" onClick={() => tools.setSummary(org)}>
+                租户概况
+              </Button>
+              {onTask && (
+                <IconButton
+                  variant="secondary"
+                  size="sm"
+                  label={`为 ${org.name} 新建批量任务`}
+                  onClick={() => onTask(org)}
+                >
+                  <Plus size={15} />
+                </IconButton>
+              )}
+              <Menu
+                disabled={tools.testing === org.id}
+                trigger={
+                  <IconButton size="sm" label={`${org.name} 更多操作`}>
+                    {tools.testing === org.id ? <RefreshCw size={15} className="animate-spin" /> : <MoreHorizontal size={16} />}
+                  </IconButton>
+                }
+                items={more}
+              />
+            </div>
+          </Card>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+export function OrganizationList({
+  orgs,
+  byId,
+  tools,
+  onDelete,
+  onTask,
+}: {
   orgs: Organization[]
   byId: Map<string, Overview>
   tools: ReturnType<typeof useOrgTools>
   onDelete?: (org: Organization) => void
   onTask?: (org: Organization) => void
 }) {
-  const { pinned, togglePin } = useOrg()
   const navigate = useNavigate()
-  const rows = orgs.flatMap(o => byId.get(o.id) || [])
+  const rows = orgs.flatMap((o) => byId.get(o.id) || [])
   const { root, status } = useVisibleSummaries(rows, !tools.scanning)
-  return <div ref={root} className="inventory-list divide-y divide-slate-100" role="list" aria-label="组织列表">
-    {orgs.map(org => {
-      const item = byId.get(org.id)
-      const fixed = pinned.includes(org.id)
-      const domain = item?.default_domain || org.default_domain
-      const more: MenuItem[] = [
-        ...(onTask ? [{ label: '新建批量任务', icon: <ListPlus size={16} />, onClick: () => onTask(org) }] : []),
-        { label: '权限检测', icon: <ShieldCheck size={16} />, disabled: !!tools.testing, onClick: () => void tools.check(org, true) },
-        { label: '检测连接', icon: <RefreshCw size={16} />, disabled: !!tools.testing, onClick: () => void tools.check(org, false) },
-        { label: '编辑组织', icon: <Edit3 size={16} />, onClick: () => tools.setEditing(org) },
-      ]
-      if (onDelete) more.push({ label: '移除组织', icon: <Trash2 size={16} />, divider: true, danger: true, onClick: () => onDelete(org) })
-      return <div key={org.id} data-overview-id={org.id} role="listitem" className="inventory-row hover:bg-slate-50">
-        <button type="button" className="inventory-name flex items-center gap-3 min-w-0 text-left" onClick={() => tools.setSummary(org)}
-          title={[org.name, domain, org.notes].filter(Boolean).join(' · ')}>
-          <OrgMark org={org} small />
-          <span className="min-w-0">
-            <span className="block text-sm text-slate-900 font-semibold truncate hover:text-blue-700">{org.name}</span>
-            <span className="block text-xs text-slate-500 truncate mt-1">{org.cloud_env_label}{domain && (item?.last_known?.domain_at ? ' · 上次 ' : ' · ') + domain}</span>
-          </span>
-        </button>
-        <div className="inventory-count flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-          <div className="text-xs tabular-nums leading-5 text-slate-500">
-            <LastCount item={item} field="total_users" label="用户" />
-            <LastCount item={item} field="global_admin_count" label="全局管理员" />
+  return (
+    <div ref={root} className="inventory-list divide-y divide-slate-100" role="list" aria-label="组织列表">
+      {orgs.map((org) => {
+        const item = byId.get(org.id)
+        const domain = item?.default_domain || org.default_domain
+        const country = item?.country_code
+        const more: MenuItem[] = [
+          ...(onTask
+            ? [{ label: '新建批量任务', icon: <ListPlus size={16} />, onClick: () => onTask(org) }]
+            : []),
+          {
+            label: '检测连接与权限',
+            icon: <ShieldCheck size={16} />,
+            disabled: !!tools.testing,
+            onClick: () => void tools.check(org, true),
+          },
+          { label: '编辑组织', icon: <Edit3 size={16} />, onClick: () => tools.setEditing(org) },
+        ]
+        if (onDelete) {
+          more.push({
+            label: '移除组织',
+            icon: <Trash2 size={16} />,
+            divider: true,
+            danger: true,
+            onClick: () => onDelete(org),
+          })
+        }
+        return (
+          <div key={org.id} data-overview-id={org.id} role="listitem" className="inventory-row hover:bg-slate-50">
+            <button
+              type="button"
+              className="inventory-name flex items-center gap-3 min-w-0 text-left"
+              onClick={() => tools.setSummary(org)}
+              title={[org.name, domain, org.notes].filter(Boolean).join(' · ')}
+            >
+              <OrgMark org={org} small />
+              <span className="min-w-0">
+                <span className="block text-sm text-slate-900 font-semibold truncate hover:text-blue-700">
+                  {org.name}
+                </span>
+                <span className="block text-xs text-slate-500 truncate mt-0.5">
+                  {org.cloud_env_label}
+                  {country ? ` · ${country}` : ''}
+                  {domain && (item?.last_known?.domain_at ? ' · 上次 ' : ' · ') + domain}
+                </span>
+                {org.notes && (
+                  <span className="block text-[11.5px] text-slate-400 truncate mt-0.5">{org.notes}</span>
+                )}
+              </span>
+            </button>
+            <div className="inventory-count flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+              <div className="text-xs tabular-nums leading-5 text-slate-500">
+                <LastCount item={item} field="total_users" label="用户" />
+                <LastCount item={item} field="global_admin_count" label="全局管理员" />
+              </div>
+              {!!item?.pending && (
+                <button type="button" onClick={() => navigate(reviewUrl)}>
+                  <Badge tone="warning">待核实 {item.pending}</Badge>
+                </button>
+              )}
+            </div>
+            <div className="inventory-licenses min-w-0">
+              <LicenseSummary item={item} status={status[org.id]} />
+            </div>
+            <Reading org={org} status={status[org.id]} item={item} />
+            <div className="inventory-actions flex flex-wrap items-center justify-end gap-1">
+              <Button size="sm" variant="ghost" className="text-blue-700" onClick={() => tools.manage(org)}>
+                用户
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => tools.setSummary(org)}>
+                概况
+              </Button>
+              <Menu
+                disabled={tools.testing === org.id}
+                trigger={
+                  <IconButton label={org.name + ' 更多操作'}>
+                    {tools.testing === org.id ? (
+                      <RefreshCw size={16} className="animate-spin" />
+                    ) : (
+                      <MoreHorizontal size={18} />
+                    )}
+                  </IconButton>
+                }
+                items={more}
+              />
+            </div>
           </div>
-          {!!item?.pending && <button type="button" onClick={() => navigate(reviewUrl)}><Badge tone="warning">待核实 {item.pending}</Badge></button>}
-        </div>
-        <Reading org={org} status={status[org.id]} item={item} />
-        <div className="inventory-actions flex flex-wrap items-center justify-end gap-1">
-          <Button size="sm" variant="ghost" className="text-blue-700" onClick={() => tools.manage(org)}>用户</Button>
-          <Button size="sm" variant="ghost" onClick={() => tools.setSummary(org)}>概况</Button>
-          <IconButton aria-pressed={fixed} label={(fixed ? '取消固定 ' : '固定 ') + org.name} onClick={() => togglePin(org.id)}>
-            <Pin size={15} className={fixed ? 'fill-current text-blue-600' : ''} />
-          </IconButton>
-          <Menu disabled={tools.testing === org.id} trigger={<IconButton label={org.name + ' 更多操作'}>
-            {tools.testing === org.id ? <RefreshCw size={16} className="animate-spin" /> : <MoreHorizontal size={18} />}
-          </IconButton>} items={more} />
-        </div>
-      </div>
-    })}
-  </div>
+        )
+      })}
+    </div>
+  )
 }
 
-export function Pager({ total, page, size, change }: {
-  total: number; page: number; size: number; change: (value: number) => void
+export function Pager({
+  total,
+  page,
+  size,
+  change,
+}: {
+  total: number
+  page: number
+  size: number
+  change: (value: number) => void
 }) {
   if (total <= size) return null
   const pages = Math.ceil(total / size)
-  return <div className="flex items-center flex-wrap justify-between gap-2 text-sm text-slate-500 border-t border-slate-100 p-3">
-    <span>{(page - 1) * size + 1}–{Math.min(page * size, total)} / {total}</span>
-    <div className="flex items-center gap-2">
-      <IconButton variant="secondary" label="上一页" disabled={page === 1} onClick={() => change(page - 1)}><ChevronLeft size={16} /></IconButton>
-      {page} / {pages}
-      <IconButton variant="secondary" label="下一页" disabled={page === pages} onClick={() => change(page + 1)}><ChevronRight size={16} /></IconButton>
+  return (
+    <div className="flex items-center flex-wrap justify-between gap-2 text-sm text-slate-500 border-t border-slate-100 p-3">
+      <span>
+        {(page - 1) * size + 1}–{Math.min(page * size, total)} / {total}
+      </span>
+      <div className="flex items-center gap-2">
+        <IconButton variant="secondary" label="上一页" disabled={page === 1} onClick={() => change(page - 1)}>
+          <ChevronLeft size={16} />
+        </IconButton>
+        {page} / {pages}
+        <IconButton variant="secondary" label="下一页" disabled={page === pages} onClick={() => change(page + 1)}>
+          <ChevronRight size={16} />
+        </IconButton>
+      </div>
     </div>
-  </div>
+  )
 }

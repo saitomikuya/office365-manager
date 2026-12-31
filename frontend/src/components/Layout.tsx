@@ -22,8 +22,7 @@ import { useOrg } from '../context/OrgContext'
 import { OrgSwitcher } from './OrgSwitcher'
 import { useLeaveGuard } from '../context/LeaveGuard'
 import { prefetchRoute } from '../lib/routes'
-import { Button, cn, IconButton, Input, Menu, Notice, StatusDot, TopProgress } from '../ui'
-import { OrgMark } from './OrgMark'
+import { Button, cn, IconButton, Menu, Notice, TopProgress } from '../ui'
 import { Appearance, Brand } from './Appearance'
 
 const MAIN_NAV = [
@@ -37,7 +36,7 @@ const MAIN_NAV = [
 export function Layout() {
   const { user, logout } = useAuth()
   const leave = useLeaveGuard()
-  const { orgs, shortcuts, activeOrgId, setActiveOrgId, error, refreshOrgs } = useOrg()
+  const { error, refreshOrgs } = useOrg()
   const navigate = useNavigate()
   const { pathname } = useLocation()
   useEffect(() => { window.scrollTo(0, 0) }, [pathname])
@@ -143,31 +142,6 @@ export function Layout() {
               {!compact && <span className="truncate">{name}</span>}
             </NavLink>
           ))}
-          {!compact && shortcuts.length > 0 && (
-            <section className="pt-3.5">
-              <div className="mx-2 border-t border-slate-100 pt-3.5 pb-2 px-1 text-xs font-medium text-slate-500">
-                常用组织
-              </div>
-              <div className="space-y-0.5">
-                {shortcuts.slice(0, 6).map(org => (
-                  <button type="button" key={org.id} title={org.name} onClick={() => {
-                    closeMobile()
-                    leave(() => {
-                      setActiveOrgId(org.id)
-                      navigate('/users')
-                    })
-                  }} className={cn(
-                    'flex items-center gap-2 w-full text-left rounded-lg px-2 py-1.5 text-xs hover:bg-slate-100/80 transition-colors',
-                    activeOrgId === org.id ? 'bg-slate-100/80 text-slate-900 font-semibold' : 'text-slate-600',
-                  )}>
-                    <OrgMark org={org} small />
-                    <span className="truncate flex-1">{org.name}</span>
-                    <StatusDot status={org.api_status} />
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
         </nav>
 
         <div className="shrink-0 border-t border-slate-100 px-3 py-3 space-y-1.5">
@@ -230,7 +204,7 @@ export function Layout() {
                 },
               },
               {
-                label: `版本 v${user?.version || '2.8.0'}`,
+                label: `版本 v${user?.version || '2.8.1'}`,
                 disabled: true,
                 divider: true,
               },

@@ -11,7 +11,7 @@ import { OrgFormModal, OrgImportModal, OrgPermissionModal, OrgSummaryModal } fro
 import { useToast } from './Toast'
 
 const names = { summary: '更新全部概况', connection: '检测全部连接', permissions: '检测连接与权限' }
-const kinds = Object.keys(names) as ScanKind[]
+const menuKinds: ScanKind[] = ['summary', 'permissions']
 const symbols = { summary: CircleGauge, connection: Activity, permissions: ShieldCheck }
 
 function ScanProgress({ initial, finish }: { initial: Scan; finish: (s: Scan) => void }) {
@@ -112,7 +112,7 @@ export function useOrgTools(scans?: Scan[]) {
     invalidate('dashboard:')
     void refreshOrgs()
   }
-  const scanItems: MenuItem[] = kinds.map(kind => {
+  const scanItems: MenuItem[] = menuKinds.map(kind => {
     const Icon = symbols[kind]
     return { icon: <Icon size={16} />, label: names[kind], disabled: !orgs.length || jobs.some(s => s.kind === kind),
       onClick: () => setConfirm(kind) }

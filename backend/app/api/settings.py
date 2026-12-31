@@ -367,48 +367,56 @@ def export_audit_logs(
     db: Session = Depends(get_db),
 ) -> Response:
     # Count and enumerate the same WAL snapshot even if another request writes an audit event.
-    db.connection().exec_driver_sql("BEGIN")
-    items, _total = list_audit_logs(
-        db,
-        category=category or None,
-        org_id=org_id or None,
-        status=status or None,
-        search=search or None,
-        page=1,
-        page_size=None,
-    )
-    if expected_count is not None and expected_count != _total:
-        raise HTTPException(409, "匹配条数已变化，请刷新后重新导出")
-    # Small reports stay in memory. Large exports spill to an anonymous, short-lived file.
-    buf = tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+", encoding="utf-8", newline="")
+    items = None
+    buf = None
+    count = 0
     try:
-        buf.write("\ufeff")
-        writer = csv.writer(buf)
-        writer.writerow(["时间 (UTC)", "操作人", "分类", "操作", "组织", "目标", "详情", "状态", "来源 IP"])
-        count = 0
-        for it in items:
-            count += 1
-            writer.writerow([
-                sanitize_spreadsheet_cell(v)
-                for v in (
-                    to_utc_iso(it.timestamp) or "",
-                    it.actor,
-                    it.category,
-                    it.action,
-                    it.org_name or "",
-                    masked_target(it) or "",
-                    masked_detail(it) or "",
-                    it.status,
-                    it.ip_address or "",
-                )
-            ])
-        if count != _total:
-            raise HTTPException(409, "记录数不一致，导出已中止")
-        db.rollback()  # Release the read transaction before the client begins downloading.
-        buf.seek(0)
-    except BaseException:
-        buf.close()
-        raise
+        db.connection().exec_driver_sql("BEGIN")
+        items, _total = list_audit_logs(
+            db,
+            category=category or None,
+            org_id=org_id or None,
+            status=status or None,
+            search=search or None,
+            page=1,
+            page_size=None,
+            expected_count=expected_count,
+        )
+        if expected_count is not None and expected_count != _total:
+            raise HTTPException(409, "匹配条数已变化，请刷新后重新导出")
+        # Small reports stay in memory. Large exports spill to an anonymous, short-lived file.
+        buf = tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+", encoding="utf-8", newline="")
+        try:
+            buf.write("\ufeff")
+            writer = csv.writer(buf)
+            writer.writerow(["时间 (UTC)", "操作人", "分类", "操作", "组织", "目标", "详情", "状态", "来源 IP"])
+            for it in items:
+                count += 1
+                writer.writerow([
+                    sanitize_spreadsheet_cell(v)
+                    for v in (
+                        to_utc_iso(it.timestamp) or "",
+                        it.actor,
+                        it.category,
+                        it.action,
+                        it.org_name or "",
+                        masked_target(it) or "",
+                        masked_detail(it) or "",
+                        it.status,
+                        it.ip_address or "",
+                    )
+                ])
+            if count != _total:
+                raise HTTPException(409, "记录数不一致，导出已中止")
+            buf.seek(0)
+        except BaseException:
+            buf.close()
+            raise
+    finally:
+        close_items = getattr(items, "close", None)
+        if callable(close_items):
+            close_items()
+        db.rollback()  # Release the read transaction and cursor before the client begins downloading.
 
     def chunks():
         try:

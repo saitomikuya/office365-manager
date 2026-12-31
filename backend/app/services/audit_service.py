@@ -60,6 +60,7 @@ def list_audit_logs(
     search: Optional[str] = None,
     page: int = 1,
     page_size: Optional[int] = 50,
+    expected_count: Optional[int] = None,
 ) -> Tuple[Iterable[AuditLog], int]:
     stmt = select(AuditLog)
     count_stmt = select(func.count(AuditLog.id))
@@ -90,6 +91,8 @@ def list_audit_logs(
     total = db.scalar(count_stmt) or 0
     stmt = stmt.order_by(desc(AuditLog.timestamp), desc(AuditLog.id))
     if page_size is None:
+        if expected_count is not None and expected_count != total:
+            return [], total
         return db.scalars(stmt.execution_options(yield_per=500)), total
     offset = max(page - 1, 0) * page_size
     items = list(db.scalars(stmt.offset(offset).limit(page_size)).all())
