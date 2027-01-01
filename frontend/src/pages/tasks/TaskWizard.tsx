@@ -16,6 +16,7 @@ import { api, downloadFile, uncertainWrite } from '../../api/client'
 import type { BatchTask, BatchTaskType, CsvPreviewResult, DomainInfo, Organization, SkuInfo } from '../../api/types'
 import { CollapsibleSection } from '../../components/CollapsibleSection'
 import { PasswordGeneratorInput } from '../../components/PasswordGeneratorInput'
+import { UsageLocationSelect } from '../../components/UsageLocationSelect'
 import { invalidate, prefetchQuery } from '../../lib/query'
 import { useToast } from '../../components/Toast'
 import { Badge, Button, Checkbox, Field, Input, Modal, Notice, Radio, Select, Textarea } from '../../ui'
@@ -1250,12 +1251,10 @@ export function TaskWizard({
                 </Field>
                 {(isCreate || taskType === 'batch_license') && (
                   <Field label="地区代码（可选）">
-                    <Input
-                      maxLength={2}
-                      placeholder="自动读取"
-                      className="uppercase font-mono"
+                    <UsageLocationSelect
                       value={usageLocation}
-                      onChange={(e) => setUsageLocation(e.target.value.toUpperCase())}
+                      onChange={setUsageLocation}
+                      emptyLabel="自动（读取组织地区）"
                     />
                   </Field>
                 )}

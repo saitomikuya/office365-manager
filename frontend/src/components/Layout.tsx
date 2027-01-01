@@ -248,7 +248,7 @@ export function Layout() {
                 },
               },
               {
-                label: `版本 v${user?.version || '2.8.3'}`,
+                label: `版本 v${user?.version || '2.8.4'}`,
                 disabled: true,
                 divider: true,
               },

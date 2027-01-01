@@ -5,6 +5,7 @@ import { useOrg } from '../../context/OrgContext'
 import { api, uncertainWrite } from '../../api/client'
 import type { RoleSummary, SkuInfo, UserDetail, UserRow } from '../../api/types'
 import { CollapsibleSection } from '../../components/CollapsibleSection'
+import { UsageLocationSelect } from '../../components/UsageLocationSelect'
 import { useToast } from '../../components/Toast'
 import { markUsersDeleted, markUsersPatched } from '../../lib/optimistic'
 import { Badge, Button, Checkbox, ConfirmDialog, CopyButton, DetailSkeleton, Drawer, Field, InlineProgress, Input, Tabs, UserAvatar, Notice } from '../../ui'
@@ -505,12 +506,11 @@ export function UserDrawer({
                     />
                   </Field>
                   <Field label="地区代码">
-                    <Input
-                      maxLength={2}
-                      placeholder="US / CN"
-                      className="uppercase font-mono"
+                    <UsageLocationSelect
                       value={profile.usage_location}
-                      onChange={(e) => setProfile({ ...profile, usage_location: e.target.value.toUpperCase() })}
+                      onChange={(val) => setProfile({ ...profile, usage_location: val })}
+                      allowEmpty={false}
+                      emptyLabel="未设置"
                     />
                   </Field>
                 </div>

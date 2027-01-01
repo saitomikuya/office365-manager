@@ -4,6 +4,7 @@ import type {
   OrgMeta, RegistrationCampaign, RegistrationCampaignPayload, RegistrationDisplayNameMode, RegistrationPasswordMode,
 } from '../api/types'
 import { useToast } from '../components/Toast'
+import { UsageLocationSelect } from '../components/UsageLocationSelect'
 import { useOrg } from '../context/OrgContext'
 import { useUnsaved } from '../context/LeaveGuard'
 import { useQuery } from '../lib/query'
@@ -398,12 +399,11 @@ export function CampaignModal({
                 )}
               </Select>
               <div className="mt-3">
-                <Field label="使用地区" hint="两位地区代码，留空读取组织地区">
-                  <Input
+                <Field label="使用地区" hint="选择国家/地区，留空读取组织地区">
+                  <UsageLocationSelect
                     value={form.usage_location}
-                    onChange={(e) => setForm({ ...form, usage_location: e.target.value.toUpperCase().slice(0, 2) })}
-                    placeholder="自动"
-                    className="font-mono uppercase"
+                    onChange={(val) => setForm({ ...form, usage_location: val })}
+                    emptyLabel="自动（读取组织地区）"
                   />
                 </Field>
               </div>
