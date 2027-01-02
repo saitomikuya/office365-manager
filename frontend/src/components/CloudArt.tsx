@@ -1,4 +1,3 @@
-import React from 'react'
 import { ShieldCheck, UsersRound, Check } from 'lucide-react'
 
 // A small inline illustration. All gradients, shadows and symbols are local.

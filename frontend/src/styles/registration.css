@@ -38,7 +38,8 @@
 .sr-filters > :nth-child(2) { flex: 1 1 180px; }
 .sr-filters > :nth-child(n+3):not(:last-child) { flex: 0 1 140px; }
 .sr-options { border-top: 1px solid rgb(var(--slate-100)); font-size: 14px; }
-.sr-options > summary { cursor: pointer; padding: 12px 0 2px; font-weight: 500; }
+.sr-options > summary { cursor: pointer; padding: 12px 0 6px; font-weight: 600; min-height: 44px; }
+.sr-options > summary span { font-size: 12px; font-weight: 400; color: rgb(var(--slate-500)); }
 .sr-options[open] > :not(summary) { margin-top: 14px; }
 #campaign-modal-form label:has(input[type=checkbox]) { min-height: 40px; }
 @container registration (max-width: 760px) {

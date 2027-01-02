@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Check, ChevronDown, Pin, Search } from 'lucide-react'
 import type { Organization } from '../api/types'
@@ -19,7 +19,7 @@ export function findOrganizations(orgs: Organization[], query: string) {
   return groups.flat()
 }
 
-export function OrgSwitcher() {
+export function OrgSwitcher({ global = false }: { global?: boolean }) {
   const { orgs, activeOrgId, activeOrg, setActiveOrgId, loading, pinned, shortcuts } = useOrg()
   const navigate = useNavigate()
   const leave = useLeaveGuard()
@@ -42,8 +42,11 @@ export function OrgSwitcher() {
   const choose = (org?: Organization) => {
     if (!org) return
     close()
-    if (activeOrgId !== org.id && window.location.pathname.startsWith('/users')) leave(() => setActiveOrgId(org.id))
-    else setActiveOrgId(org.id)
+    if (!global && activeOrgId === org.id) return
+    leave(() => {
+      setActiveOrgId(org.id)
+      if (global) navigate('/users')
+    })
   }
 
   useEffect(() => {
@@ -64,12 +67,13 @@ export function OrgSwitcher() {
   }, [cursor, open, q])
 
   if (loading && !orgs.length) return <div className="h-9 w-36 rounded-lg bg-slate-100 animate-pulse" />
+  if (!orgs.length && global) return null
   if (!orgs.length) return <Link to="/orgs?add=1" className="text-sm text-blue-600">新增组织</Link>
   return (
     <div ref={wrap} className="relative min-w-0 flex">
       <button
         ref={button} type="button" aria-haspopup="listbox" aria-expanded={open}
-        aria-label={`切换组织，当前 ${activeOrg?.name || '未选择'}`}
+        aria-label={global ? '快速进入组织' : `切换组织，当前 ${activeOrg?.name || '选择组织'} ${activeOrg?.cloud_env_label || ''}`.trim()}
         onClick={() => {
           setOpen(!open)
           setCursor(0)
@@ -78,9 +82,11 @@ export function OrgSwitcher() {
         }}
         className="inline-flex items-center gap-2 h-9 px-2.5 bg-white border border-slate-200 hover:border-slate-300 rounded-lg text-sm transition-colors w-full sm:w-auto max-w-full sm:max-w-[300px] cursor-pointer shadow-xs"
       >
-        <StatusDot status={activeOrg?.api_status} />
-        <span className="font-medium text-slate-900 truncate">{activeOrg?.name || '选择组织'}</span>
-        <span className="text-xs text-slate-500 shrink-0 hidden sm:inline">{activeOrg?.cloud_env_label}</span>
+        {global ? <><Search size={15} className="text-slate-500" /><span className="text-slate-600 truncate">快速进入</span></> : <>
+          <StatusDot status={activeOrg?.api_status} />
+          <span className="font-medium text-slate-900 truncate">{activeOrg?.name || '选择组织'}</span>
+          <span className="text-xs text-slate-500 shrink-0 hidden sm:inline">{activeOrg?.cloud_env_label}</span>
+        </>}
         <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
       </button>
       {open && (
@@ -94,9 +100,13 @@ export function OrgSwitcher() {
               value={q} onChange={e => { setQ(e.target.value); setCursor(0); setLimit(40) }}
               placeholder="名称、域名、备注或 ID"
               onKeyDown={e => {
-                if (e.nativeEvent.isComposing) return
-                if (e.key === 'Escape') close()
-                else if (e.key === 'Enter') choose(filtered[cursor])
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Escape' || e.key === 'Enter') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  if (e.key === 'Escape') close()
+                  else choose(filtered[cursor])
+                }
                 else if (['ArrowDown', 'ArrowUp'].includes(e.key) && filtered.length) {
                   e.preventDefault()
                   const index = Math.max(0, Math.min(filtered.length - 1, cursor + (e.key === 'ArrowDown' ? 1 : -1)))
@@ -116,7 +126,7 @@ export function OrgSwitcher() {
             {!filtered.length && <div className="p-4 text-sm text-slate-500 text-center">未找到组织</div>}
             {filtered.slice(0, limit).map((org, index) => (
               <button key={org.id} id={`org-option-${index}`} data-focused={index === cursor} type="button"
-                role="option" tabIndex={-1} aria-selected={org.id === activeOrgId} onClick={() => choose(org)}
+                role="option" tabIndex={-1} aria-selected={!global && org.id === activeOrgId} onClick={() => choose(org)}
                 className={cn("w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-sm hover:bg-slate-100",
                   index === cursor ? "bg-blue-50 text-blue-700" : "text-slate-700")}>
                 <StatusDot status={org.api_status} />
@@ -128,7 +138,7 @@ export function OrgSwitcher() {
                   </span>
                 </span>
                 {pinned.includes(org.id) && <Pin className="w-3.5 h-3.5 text-slate-500" />}
-                {org.id === activeOrgId && <Check className="w-4 h-4 text-blue-600" />}
+                {!global && org.id === activeOrgId && <Check className="w-4 h-4 text-blue-600" />}
               </button>
             ))}
           </div>

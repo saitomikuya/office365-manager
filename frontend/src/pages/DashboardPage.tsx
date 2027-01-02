@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
+import { patchQueries } from '../lib/query'
 import { useNavigate } from 'react-router-dom'
 import {
   Activity,
@@ -14,18 +15,19 @@ import {
   Users,
 } from 'lucide-react'
 import { api } from '../api/client'
-import type { BatchTaskType, Overview } from '../api/types'
+import type { BatchTaskType, Organization, Overview } from '../api/types'
 import { needsAttention, OrganizationCardGrid, Pager, reviewUrl } from '../components/OrganizationList'
+import { OrgTargetPicker } from '../components/OrgTargetPicker'
 import { useOrgTools } from '../components/OrganizationTools'
 import { findOrganizations } from '../components/OrgSwitcher'
 import { useOrg } from '../context/OrgContext'
 import { invalidate, useQuery } from '../lib/query'
-import { Badge, Button, Card, EmptyState, Input, Menu, Notice, PageHeader, ProgressBar, TableSkeleton, cn } from '../ui'
+import { Badge, Button, Card, EmptyState, Input, Menu, Notice, PageHeader, ProgressBar, TableSkeleton } from '../ui'
 import { AUDIT_STATUS_LABELS, formatDateTime, formatRelativeTime } from '../utils/format'
 import { TaskWizard } from './tasks/TaskWizard'
 
 const SIZE = 9
-type View = 'all' | 'issues'
+type View = 'all' | 'issues' | 'licenses' | 'renewals' | 'connection' | 'unverified' | 'pinned'
 
 function Metric({
   label,
@@ -86,13 +88,22 @@ function RuntimeStats({ m }: { m: Record<string, number> }) {
 
 export function DashboardPage() {
   const navigate = useNavigate()
-  const { orgs, activeOrgId, activeOrg, loading, error: orgError } = useOrg()
+  const { orgs, pinned, loading, error: orgError } = useOrg()
   const { data, error, refetch } = useQuery('dashboard:data', (signal) => api.dashboard(signal), {
     staleTime: 15_000,
-    refetchInterval: (current) => (current.task_stats.running ? 12_000 : 0),
   })
+  // Active tasks only refresh the progress area, not all organization cards.
+  const activity = useQuery(data?.task_stats.running ? 'dashboard:activity' : null, api.activity,
+    { staleTime: 0, refetchInterval: current => current.task_stats.running ? 12_000 : 0 })
+  useEffect(() => {
+    if (activity.data && !activity.fetching) {
+      const update = activity.data
+      patchQueries<Awaited<ReturnType<typeof api.dashboard>>>('dashboard:data', prev => ({ ...prev, ...update }))
+    }
+  }, [activity.data, activity.fetching])
   const tools = useOrgTools(data?.scans)
   const [wizard, setWizard] = useState<{ id: string; kind?: BatchTaskType } | null>(null)
+  const [choosing, setChoosing] = useState<'user' | 'task' | BatchTaskType | null>(null)
   const [view, setView] = useState<View>('all')
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(1)
@@ -102,21 +113,54 @@ export function DashboardPage() {
     setPage(1)
   }
   const items = data?.overview || []
-  const byId = new Map<string, Overview>(items.map((o) => [o.id, o]))
-  const verified = items.filter((o) => !o.stale && o.total_users != null)
-  const connections = orgs.filter((o) => o.api_status === 'error').length
-  const inventoried = items.filter((o) => o.checked_at && !o.stale)
-  const alerts = inventoried.filter((o) => o.alerts).length
-  const renewals = inventoried.filter((o) => o.renewal_days != null).length
+  const byId = new Map<string, Overview>(items.map(o => [o.id, o]))
+  const verified = items.filter(o => !o.stale && o.total_users != null)
+  const inventoried = items.filter(o => o.checked_at && !o.stale)
   const pending = items.reduce((n, row) => n + (row.pending || 0), 0)
-  const issues = orgs.filter((o) => needsAttention(o, byId.get(o.id)))
-  const baseList = view === 'issues' ? issues : orgs
-  const selected = query.trim() ? findOrganizations(baseList, query) : baseList
+  const groups: Record<View, Organization[]> = {
+    all: orgs,
+    issues: orgs.filter(o => needsAttention(o, byId.get(o.id))),
+    licenses: orgs.filter(o => {
+      const row = byId.get(o.id)
+      return row && !row.stale && !!row.alerts
+    }),
+    renewals: orgs.filter(o => byId.get(o.id)?.renewal_days != null),
+    connection: orgs.filter(o => o.api_status === 'error'),
+    unverified: orgs.filter(o => {
+      const row = byId.get(o.id)
+      return !row || row.stale || row.total_users == null || row.incomplete.length > 0
+    }),
+    pinned: orgs.filter(o => pinned.includes(o.id)),
+  }
+  const selected = query.trim() ? findOrganizations(groups[view], query) : groups[view]
   const current = Math.min(page, Math.ceil(selected.length / SIZE) || 1)
-  const tabList: [View, string][] = [
-    ['all', '全部 ' + orgs.length],
-    ['issues', '需处理 ' + issues.length],
-  ]
+  const visible = selected.slice((current - 1) * SIZE, current * SIZE)
+  const ids = visible.map(o => o.id)
+  const loadPage = !!data && visible.some(o => byId.get(o.id)?.indexed || !byId.has(o.id))
+  const detail = useQuery(loadPage ? 'overview:' + ids.join(',') : null, signal => api.overview(ids, signal),
+    { staleTime: 15_000 })
+  for (const row of detail.data?.items || []) {
+    if ((byId.get(row.id)?.checked_at || '') <= (row.checked_at || '') || byId.get(row.id)?.indexed) byId.set(row.id, row)
+  }
+  const labels: Record<View, string> = {
+    all: '全部', issues: '需处理', licenses: '许可预警', renewals: '近期续订',
+    connection: '连接异常', unverified: '待核实', pinned: '已固定',
+  }
+  const tabList = (Object.keys(labels) as View[]).filter(key => key === 'all' || key === view || groups[key].length)
+  const finishChoice = (kind: NonNullable<typeof choosing>, org: Organization) => {
+    setChoosing(null)
+    if (kind === 'user') tools.createUser(org)
+    else setWizard({ id: org.id, kind: kind === 'task' ? undefined : kind })
+  }
+  const begin = (kind: NonNullable<typeof choosing>) => {
+    if (selected.length === 1) finishChoice(kind, selected[0])
+    else setChoosing(kind)
+  }
+  const show = (key: View) => {
+    setQuery('')
+    change(key)
+    top.current?.scrollIntoView({ block: 'nearest' })
+  }
   const quick: [string, BatchTaskType][] = [
     ['创建用户', 'batch_create_rule'],
     ['重置密码', 'batch_reset_password'],
@@ -151,7 +195,7 @@ export function DashboardPage() {
                   {
                     label: '新建批量任务',
                     icon: <ListPlus size={16} />,
-                    onClick: () => setWizard({ id: activeOrgId }),
+                    onClick: () => begin('task'),
                   },
                   { header: '全部组织', divider: true },
                   ...tools.scanItems,
@@ -160,8 +204,8 @@ export function DashboardPage() {
               <Button
                 variant="primary"
                 icon={<Plus size={16} />}
-                title={activeOrg?.name}
-                onClick={() => navigate('/users?new=1')}
+                title={selected.length === 1 ? '为 ' + selected[0].name + ' 新建用户' : '选择目标组织'}
+                onClick={() => begin('user')}
               >
                 新建用户
               </Button>
@@ -197,10 +241,10 @@ export function DashboardPage() {
         <Card>
           <EmptyState
             icon={<Building2 size={20} />}
-            title="添加第一个组织"
+            title="接入第一个组织"
             actions={
               <>
-                {tools.addButton}
+                <Button variant="primary" icon={<Plus size={16} />} onClick={() => tools.setEditing('add')}>手动接入</Button>
                 <Button icon={<Upload size={16} />} onClick={() => tools.setImportOpen(true)}>
                   导入配置
                 </Button>
@@ -215,23 +259,23 @@ export function DashboardPage() {
               <Metric
                 label="托管组织"
                 value={orgs.length}
-                hint={connections ? `连接异常 ${connections}` : '已连接 ' + orgs.filter((o) => o.api_status === 'ok').length}
+                hint={groups.connection.length ? '连接异常 ' + groups.connection.length : '已连接 ' + orgs.filter((o) => o.api_status === 'ok').length}
                 icon={<Building2 className="metric-icon" />}
-                click={() => navigate('/orgs')}
+                click={() => groups.connection.length ? show('connection') : navigate('/orgs')}
               />
               <Metric
-                label="用户总数"
+                label={missing ? '已核实用户' : '用户总数'}
                 value={verified.length ? verified.reduce((sum, o) => sum + o.total_users!, 0) : null}
-                hint={`已统计 ${verified.length} / ${orgs.length}`}
+                hint={`已核实 ${verified.length} / ${orgs.length}`}
                 icon={<Users className="metric-icon bg-blue-50 text-blue-700" />}
-                click={() => change('all')}
+                click={() => show(missing ? 'unverified' : 'all')}
               />
               <Metric
                 label="许可预警"
-                value={inventoried.length ? alerts : null}
-                hint={renewals ? `近期续期 ${renewals} 个组织` : `已统计 ${inventoried.length} / ${orgs.length}`}
+                value={inventoried.length ? groups.licenses.length : null}
+                hint={'已核实 ' + inventoried.length + ' / ' + orgs.length}
                 icon={<CreditCard className="metric-icon bg-amber-50 text-amber-700" />}
-                click={() => change('issues')}
+                click={() => show('licenses')}
               />
               <Metric
                 label="注册待核实"
@@ -243,54 +287,33 @@ export function DashboardPage() {
             </div>
             <div ref={top} className="scroll-mt-20">
               <Card padding={false}>
-                <div className="p-3 sm:px-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex flex-wrap items-center gap-3 min-w-0">
-                    <div className="flex items-baseline gap-2 flex-wrap">
-                      <h2 className="font-semibold">组织概况</h2>
-                      {missing > 0 && <span className="text-xs text-slate-500">{missing} 个组织人数待核实</span>}
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {tabList.map(([key, label]) => (
-                        <button
-                          key={key}
-                          type="button"
-                          aria-pressed={view === key}
-                          onClick={() => change(key)}
-                          className={cn(
-                            'text-[13px] px-2.5 rounded-lg h-8 font-medium transition-colors',
-                            view === key ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-50',
-                          )}
-                        >
-                          {label}
-                        </button>
-                      ))}
+                <div className="px-3 sm:px-4 pt-3 border-b border-slate-100">
+                  <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
+                    <h2 className="font-semibold text-base shrink-0">组织概况</h2>
+                    <div className="flex items-center gap-2 flex-1 justify-end min-w-0">
+                      <div className="relative w-full max-w-[18rem]">
+                        <Search size={15} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <Input type="search" className="pl-8 sm:h-8 text-xs" placeholder="名称、域名或 ID"
+                          aria-label="筛选组织或域名" value={query}
+                          onChange={e => { setQuery(e.target.value); setPage(1) }} />
+                      </div>
+                      <Button size="sm" variant="ghost" className="hidden sm:inline-flex shrink-0" onClick={() => navigate('/orgs')}>
+                        组织管理 <ArrowRight size={14} />
+                      </Button>
                     </div>
                   </div>
-                  <div className="w-full sm:w-auto flex items-center gap-2 sm:ml-auto">
-                    {orgs.length > 6 && (
-                      <div className="relative flex-1 sm:w-56">
-                        <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                        <Input
-                          type="search"
-                          className="pl-8 sm:h-8 text-xs"
-                          placeholder="筛选组织或域名…"
-                          aria-label="筛选组织或域名"
-                          value={query}
-                          onChange={(e) => {
-                            setQuery(e.target.value)
-                            setPage(1)
-                          }}
-                        />
-                      </div>
-                    )}
-                    <Button size="sm" variant="ghost" onClick={() => navigate('/orgs')}>
-                      组织管理 <ArrowRight size={14} />
-                    </Button>
+                  <div role="group" aria-label="组织筛选" className="filter-strip">
+                    {tabList.map(key => (
+                      <button key={key} type="button" aria-pressed={view === key} onClick={() => change(key)}>
+                        {labels[key]} <span>{groups[key].length}</span>
+                      </button>
+                    ))}
                   </div>
                 </div>
+                {detail.error && <Notice tone="warning" action={<Button size="sm" onClick={() => void detail.refetch()}>重试</Button>}>{detail.error}</Notice>}
                 {selected.length ? (
                   <OrganizationCardGrid
-                    orgs={selected.slice((current - 1) * SIZE, current * SIZE)}
+                    orgs={visible}
                     byId={byId}
                     tools={tools}
                     onTask={(org) => setWizard({ id: org.id })}
@@ -302,7 +325,7 @@ export function DashboardPage() {
                   />
                 ) : (
                   <EmptyState
-                    title="当前没有需处理的提醒"
+                    title={view === 'all' ? '没有组织' : '暂无“' + labels[view] + '”的组织'}
                     actions={<Button size="sm" onClick={() => change('all')}>查看全部组织</Button>}
                   />
                 )}
@@ -327,10 +350,10 @@ export function DashboardPage() {
                 </div>
                 {!data.recent_tasks.length ? (
                   <>
-                    <p className="text-sm text-slate-500 break-all">为 {activeOrg?.name} 创建批量任务</p>
+                    <p className="text-sm text-slate-500 break-all">暂无任务，可从常用操作开始。</p>
                     <div className="flex flex-wrap gap-2">
                       {quick.map(([label, kind]) => (
-                        <Button size="sm" key={kind} onClick={() => setWizard({ id: activeOrgId, kind })}>
+                        <Button size="sm" key={kind} onClick={() => begin(kind)}>
                           {label}
                         </Button>
                       ))}
@@ -414,6 +437,8 @@ export function DashboardPage() {
         )
       )}
       {tools.dialogs}
+      {choosing && <OrgTargetPicker title={choosing === 'user' ? '新建用户' : '新建批量任务'}
+        initialSearch={query} onChoose={org => finishChoice(choosing, org)} onClose={() => setChoosing(null)} />}
       <TaskWizard
         open={!!wizard}
         orgs={orgs}

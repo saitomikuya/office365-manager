@@ -1,10 +1,9 @@
-import asyncio
 from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 
 from app.services.graph_client import GraphAPIError, graph_client
-from app.services import org_service, user_service
+from app.services import user_service
 
 
 def test_org_meta_combined_and_partial_failure(auth_client: TestClient, create_sample_org, monkeypatch):

@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { api } from '../api/client'
 import type { RegistrationRecord } from '../api/types'

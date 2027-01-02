@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Activity, CircleGauge, FolderInput, Plus, ShieldCheck } from 'lucide-react'
+import { Activity, CircleGauge, FolderInput, Pin, PinOff, Plus, ShieldCheck } from 'lucide-react'
 import { api } from '../api/client'
 import type { Organization, OrgPermissionCheckResult, Scan, ScanKind } from '../api/types'
 import { useOrg } from '../context/OrgContext'
@@ -47,7 +47,7 @@ function ScanProgress({ initial, finish }: { initial: Scan; finish: (s: Scan) =>
 }
 
 export function useOrgTools(scans?: Scan[]) {
-  const { orgs, refreshOrgs, setActiveOrgId, mergeOrgStatus } = useOrg()
+  const { orgs, refreshOrgs, setActiveOrgId, mergeOrgStatus, pinned, togglePin } = useOrg()
   const navigate = useNavigate()
   const { showToast } = useToast()
   const [editing, setEditing] = useState<Organization | 'add' | null>(null)
@@ -66,6 +66,15 @@ export function useOrgTools(scans?: Scan[]) {
     ])
   }, [scans])
 
+  const pinItem = (org: Organization): MenuItem => ({
+    icon: pinned.includes(org.id) ? <PinOff size={16} /> : <Pin size={16} />,
+    label: pinned.includes(org.id) ? '取消固定' : '固定到侧栏',
+    onClick: () => togglePin(org.id),
+  })
+  const createUser = (org: Organization) => {
+    setActiveOrgId(org.id)
+    navigate('/users?new=1&org=' + encodeURIComponent(org.id))
+  }
   const manage = (org: Organization) => {
     setActiveOrgId(org.id)
     setSummary(null)
@@ -118,7 +127,7 @@ export function useOrgTools(scans?: Scan[]) {
       onClick: () => setConfirm(kind) }
   })
   const importItem: MenuItem = { label: '导入 CSV / config.json', icon: <FolderInput size={16} />, onClick: () => setImportOpen(true) }
-  const addButton = <Button variant="primary" icon={<Plus size={16} />} onClick={() => setEditing('add')}>新增组织</Button>
+  const addButton = <Button variant="primary" icon={<Plus size={16} />} onClick={() => setEditing('add')}>{orgs.length ? '新增组织' : '接入第一个组织'}</Button>
   const progress = <>
     {jobs.map(s => <ScanProgress key={s.id} initial={s} finish={finish} />)}
     {completed?.result && <Card className="flex flex-wrap gap-2 items-center text-sm" >
@@ -146,6 +155,6 @@ export function useOrgTools(scans?: Scan[]) {
     <OrgPermissionModal open={!!permissions.length} title="连接与权限检测结果"
       results={permissions} onClose={() => setPermissions([])} />
   </>
-  return { manage, check, setSummary, setEditing, testing, importItem, setImportOpen, scanItems, addButton,
+  return { manage, createUser, pinItem, check, setSummary, setEditing, testing, importItem, setImportOpen, scanItems, addButton,
     progress, dialogs, scanning: jobs.length > 0 }
 }

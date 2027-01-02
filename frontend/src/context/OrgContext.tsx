@@ -1,9 +1,17 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState, useMemo } from 'react'
 import { api } from '../api/client'
 import type { Organization } from '../api/types'
+import { prefetchRoute } from '../lib/routes'
 import { useAuth } from './AuthContext'
 
 const STORAGE_KEY = 'o365_active_org_id'
+
+function remember(key: string, value?: string) {
+  try {
+    if (value) localStorage.setItem(key, value)
+    else localStorage.removeItem(key)
+  } catch { /* Storage may be unavailable in a private browsing context. */ }
+}
 
 interface OrgContextValue {
   orgs: Organization[]
@@ -22,7 +30,27 @@ interface OrgContextValue {
 const OrgContext = createContext<OrgContextValue | null>(null)
 
 export function OrgProvider({ children }: { children: React.ReactNode }) {
-  const { user } = useAuth()
+  const { user, loading: checkingSession } = useAuth()
+  const bootstrap = useRef<{ request: Promise<Organization[]>; abort: AbortController }>()
+  // On protected routes the index and session checks are independent authenticated reads.
+  // Neither the index nor the route is rendered until the session has been accepted.
+  useEffect(() => {
+    if (!checkingSession) {
+      if (!user) {
+        bootstrap.current?.abort.abort()
+        bootstrap.current = undefined
+      }
+      return
+    }
+    const path = window.location.pathname
+    if (path === '/login' || path.startsWith('/r/') || bootstrap.current) return
+    const abort = new AbortController()
+    const request = api.listOrgs(abort.signal)
+    // This promise may be discarded if the session expires.
+    void request.catch(() => {})
+    bootstrap.current = { request, abort }
+    prefetchRoute(path === '/' ? '/dashboard' : path)
+  }, [checkingSession, user])
   const [orgs, setOrgs] = useState<Organization[]>([])
   const [activeOrgId, setActiveOrgIdState] = useState('')
   const key = STORAGE_KEY + ':' + (user?.username || '')
@@ -41,7 +69,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   const togglePin = useCallback((id: string) => {
     setPinned(old => {
       const next = old.includes(id) ? old.filter(k => k !== id) : [id, ...old]
-      localStorage.setItem(key + ':pinned', JSON.stringify(next))
+      remember(key + ':pinned', JSON.stringify(next))
       return next
     })
   }, [key])
@@ -51,20 +79,20 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   }, [activeOrgId, pinned, recent, orgs])
   const [error, setError] = useState('')
   const seq = useRef(0)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
 
   const setActiveOrgId = useCallback(
     (id: string) => {
       setActiveOrgIdState(id)
       if (id) {
-        localStorage.setItem(key, id)
+        remember(key, id)
         setRecent(old => {
           const next = [id, ...old.filter(o => o !== id)].slice(0, 12)
-          localStorage.setItem(key + ':recent', JSON.stringify(next))
+          remember(key + ':recent', JSON.stringify(next))
           return next
         })
       }
-      else localStorage.removeItem(key)
+      else remember(key)
     },
     [key],
   )
@@ -74,16 +102,17 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     const n = ++seq.current
     setLoading(true)
     try {
-      const list = await api.listOrgs()
+      const initial = bootstrap.current
+      bootstrap.current = undefined
+      const list = await (initial?.request || api.listOrgs())
       if (n !== seq.current) return []
       setError('')
       setOrgs(list)
       setActiveOrgIdState((prev) => {
-        prev = prev || localStorage.getItem(key) || ''
+        try { prev = prev || localStorage.getItem(key) || '' } catch { /* in-memory selection */ }
         if (prev && list.some((o) => o.id === prev)) return prev
         const fallback = list[0]?.id || ''
-        if (fallback) localStorage.setItem(key, fallback)
-        else localStorage.removeItem(key)
+        remember(key, fallback)
         return fallback
       })
       return list
@@ -100,7 +129,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     else {
       ++seq.current
       setError('')
-      setLoading(false)
+      setLoading(true)
       setOrgs([])
       setActiveOrgIdState('')
     }

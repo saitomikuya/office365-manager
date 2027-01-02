@@ -346,8 +346,13 @@ async def create_task(
             refreshed = db.get(BatchTask, task.id)
             if refreshed:
                 return serialize_task(refreshed)
-        except ValueError as exc:
+        except (ValueError, GraphAPIError) as exc:
+            # The task already exists. Return it so the client does not create a duplicate.
             db.refresh(task)
+            if isinstance(exc, GraphAPIError) and exc.status_code == 429:
+                cfg = json.loads(task.config_json)
+                cfg["_retry_at"] = time.time() + max(1, exc.retry_after)
+                task.config_json = json.dumps(cfg, ensure_ascii=False)
             task.last_error = str(exc)
             db.commit()
             return serialize_task(task)
@@ -476,13 +481,19 @@ async def check_item(task_id: int, item_id: int, admin: str = Depends(get_curren
         matches = False
         message = "原账号仍在目录中"
     elif isinstance(current.get("licenseAssignmentStates"), list):
-        direct = {s.get("skuId") for s in current["licenseAssignmentStates"]
-                  if s.get("assignedByGroup") is None and s.get("state") == "Active"}
+        states = current["licenseAssignmentStates"]
+        if any(not isinstance(row, dict) or not row.get("skuId") or "assignedByGroup" not in row
+               or not row.get("state") for row in states):
+            return {"message": "许可来源或状态不完整，请人工核对。", "can_retry": False, "can_apply": False}
+        direct = {s["skuId"] for s in states if s["assignedByGroup"] is None and s["state"] == "Active"}
+        all_direct = {s["skuId"] for s in states if s["assignedByGroup"] is None}
         add = set(cfg.get("add_sku_ids") or extra.get("sku_ids") or cfg.get("sku_ids") or [])
         remove = set(cfg.get("remove_sku_ids") or [])
-        all_direct = {s.get("skuId") for s in current["licenseAssignmentStates"] if s.get("assignedByGroup") is None}
         matches = bool(add or remove) and add <= direct and not (remove & all_direct)
         message = f"直接许可已分配 {len(add & direct)}/{len(add)}，已移除 {len(remove - all_direct)}/{len(remove)}"
+        untouched = bool(add or remove) and not (add & all_direct) and remove <= direct
+        if not matches and not untouched:
+            return {"message": message + "。部分生效或结果不明，请人工核实剩余许可。", "can_retry": False, "can_apply": False}
     else:
         return {"message": "未读到完整状态，请人工核对目录审计。", "can_retry": False, "can_apply": False}
     return {"message": message + "。当前状态不能证明历史请求的结果，请结合目录审计确认。",
@@ -542,7 +553,8 @@ async def recheck_targets(task_id: int, payload: RecheckRequest, request: Reques
         if cfg.get("_scope") and cfg["_scope"] != creds.config_version:
             raise HTTPException(409, "租户或应用已变化，请新建任务")
         rows = db.scalars(select(BatchTaskItem).where(
-            BatchTaskItem.task_id == task.id, BatchTaskItem.status.in_(["pending", "failed"]),
+            BatchTaskItem.task_id == task.id,
+            BatchTaskItem.status.in_(["failed"] if task.status == "cancelled" else ["pending", "failed"]),
             ~uncertain_item(),
         ).order_by(BatchTaskItem.seq)).all()
         if not rows:
@@ -671,6 +683,8 @@ def edit_task(
 async def start_task(task_id: int, request: Request, admin: str = Depends(get_current_admin)) -> Dict[str, Any]:
     try:
         await task_engine.start_or_resume(task_id)
+    except GraphAPIError as exc:
+        raise graph_error(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     record_audit("task", "启动批量任务", actor=admin, target=f"#{task_id}", ip_address=get_client_ip(request))
@@ -691,6 +705,8 @@ async def pause_task(task_id: int, request: Request, admin: str = Depends(get_cu
 async def resume_task(task_id: int, request: Request, admin: str = Depends(get_current_admin)) -> Dict[str, Any]:
     try:
         await task_engine.start_or_resume(task_id)
+    except GraphAPIError as exc:
+        raise graph_error(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     record_audit("task", "继续批量任务", actor=admin, target=f"#{task_id}", ip_address=get_client_ip(request))
@@ -711,6 +727,8 @@ async def cancel_task(task_id: int, request: Request, admin: str = Depends(get_c
 async def retry_failed_task(task_id: int, request: Request, admin: str = Depends(get_current_admin)) -> Dict[str, Any]:
     try:
         count = await task_engine.retry_failed_items(task_id)
+    except GraphAPIError as exc:
+        raise graph_error(exc) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     record_audit(

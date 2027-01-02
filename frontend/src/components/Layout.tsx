@@ -1,22 +1,19 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Building2,
-  Check,
-  ChevronDown,
+  Pin,
   KeyRound,
   LayoutGrid,
   ListChecks,
   LogOut,
   Menu as MenuIcon,
   PanelLeft,
-  Search,
   Settings2,
   UserPlus,
   Users,
   X,
 } from 'lucide-react'
-import { api } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import { useOrg } from '../context/OrgContext'
 import { OrgMark } from './OrgMark'
@@ -37,9 +34,14 @@ const MAIN_NAV = [
 export function Layout() {
   const { user, logout } = useAuth()
   const leave = useLeaveGuard()
-  const { orgs, activeOrgId, setActiveOrgId, error, refreshOrgs } = useOrg()
+  const { orgs, activeOrgId, setActiveOrgId, error, refreshOrgs, shortcuts, pinned, togglePin } = useOrg()
   const navigate = useNavigate()
   const { pathname } = useLocation()
+  const inUsers = pathname === '/users'
+  const quick = useMemo(() => {
+    const preferred = new Set(shortcuts.map(o => o.id))
+    return [...shortcuts, ...orgs.filter(o => !preferred.has(o.id))].slice(0, 12)
+  }, [shortcuts, orgs])
   useEffect(() => { window.scrollTo(0, 0) }, [pathname])
   const drawerRef = useRef<HTMLDialogElement>(null)
   const [folded, setFolded] = useState(() => {
@@ -110,8 +112,9 @@ export function Layout() {
             compact ? 'justify-center px-2' : 'justify-between px-5',
           )}
         >
-          <Link to="/dashboard" onClick={closeMobile} aria-label="Office365 工作台">
+          <Link to="/dashboard" onClick={closeMobile} aria-label={compact ? 'Office365 Manager 工作台' : undefined}>
             <Brand compact={compact} />
+            {!compact && <span className="sr-only">工作台</span>}
           </Link>
           {mobile && (
             <IconButton label="关闭导航" size="sm" onClick={closeMobile}>
@@ -146,15 +149,15 @@ export function Layout() {
           {!compact && orgs.length > 0 && (
             <section className="pt-3.5" aria-label="组织快捷入口">
               <div className="mx-2 border-t border-slate-100 pt-3.5 pb-2 px-1 flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
-                <span>组织快捷入口</span>
-                <span className="text-[11.5px] tabular-nums text-slate-400">{orgs.length}</span>
+                <span>{pinned.length ? '固定与最近使用' : '快捷组织'}</span>
+                <span className="text-[11.5px] tabular-nums text-slate-400">{quick.length}{orgs.length > quick.length && ` / ${orgs.length}`}</span>
               </div>
-              <div className="max-h-[42vh] overflow-y-auto scrollbar-thin space-y-0.5 pr-0.5">
-                {orgs.slice(0, 12).map((org) => (
+              <div tabIndex={0} aria-label="组织快捷列表" role="group" className="max-h-[42vh] overflow-y-auto scrollbar-thin space-y-0.5 pr-0.5">
+                {quick.map((org) => (
+                  <div key={org.id} className="group flex items-center gap-0.5">
                   <button
                     type="button"
-                    key={org.id}
-                    title={org.name}
+                    title={[org.name, org.default_domain].filter(Boolean).join(' · ')}
                     onClick={() => {
                       closeMobile()
                       leave(() => {
@@ -163,16 +166,25 @@ export function Layout() {
                       })
                     }}
                     className={cn(
-                      'flex items-center gap-2 w-full text-left rounded-lg px-2 py-1.5 text-xs transition-colors',
-                      activeOrgId === org.id
+                      'flex min-w-0 flex-1 items-center gap-2 text-left rounded-lg px-2 py-1.5 text-xs transition-colors',
+                      inUsers && activeOrgId === org.id
                         ? 'bg-blue-50/80 text-blue-700 font-semibold'
                         : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900',
                     )}
                   >
                     <OrgMark org={org} small />
                     <span className="truncate flex-1">{org.name}</span>
-                    <StatusDot status={org.api_status} />
+                    {org.api_status === 'error' && <StatusDot status={org.api_status} />}
                   </button>
+                  <button type="button" onClick={() => togglePin(org.id)}
+                    aria-pressed={pinned.includes(org.id)}
+                    aria-label={(pinned.includes(org.id) ? '取消固定 ' : '固定 ') + org.name}
+                    title={pinned.includes(org.id) ? '取消固定' : '固定到顶部'}
+                    className={cn('w-8 h-10 grid place-items-center rounded-lg hover:bg-blue-50 hover:text-blue-700',
+                      pinned.includes(org.id) ? 'text-blue-600' : 'text-slate-400 group-hover:text-slate-600 focus:text-slate-600')}>
+                    <Pin size={14} fill={pinned.includes(org.id) ? 'currentColor' : 'none'} />
+                  </button>
+                  </div>
                 ))}
                 {orgs.length > 12 && (
                   <Link
@@ -211,7 +223,7 @@ export function Layout() {
           </NavLink>
 
           <Menu
-            ariaLabel="管理员菜单"
+            ariaLabel={compact ? '管理员菜单' : null}
             align="left"
             className={cn(
               'w-full flex items-center gap-2.5 p-1.5 rounded-lg hover:bg-slate-100 transition-colors',
@@ -219,7 +231,7 @@ export function Layout() {
             )}
             trigger={
               <span className={cn('w-full flex items-center gap-2.5 min-w-0', compact && 'justify-center')}>
-                <span className="relative w-8 h-8 rounded-full bg-[var(--primary)] text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                <span aria-hidden="true" className="relative w-8 h-8 rounded-full bg-[var(--primary)] text-white text-xs font-semibold flex items-center justify-center shrink-0">
                   {(user?.username || 'A').slice(0, 1).toUpperCase()}
                   {user?.is_default_password && (
                     <span
@@ -318,8 +330,9 @@ export function Layout() {
               <MenuIcon className="w-[18px] h-[18px]" />
             </IconButton>
             <div className="h-6 w-px bg-slate-200 mx-3 hidden sm:block" />
-            <span className="hidden md:block text-xs text-slate-500 mr-1 shrink-0">当前组织</span>
-            <OrgSwitcher />
+            {inUsers ? <span className="hidden md:block text-xs text-slate-500 mr-1 shrink-0">当前组织</span>
+              : <span className="text-sm font-medium text-slate-700 shrink-0 mr-1.5">{pathname.startsWith('/tasks/') ? '任务详情' : '全部组织'}</span>}
+            <OrgSwitcher global={!inUsers} />
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <div className="hidden sm:flex"><Appearance /></div>

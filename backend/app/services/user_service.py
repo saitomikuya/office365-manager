@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from app.core.security import encode_graph_ref, escape_odata_str, generate_strong_password
 from app.db.database import db_session
 from app.services.cache import get_or_load_async, invalidate_org_user_cache, org_cache, user_cache, role_cache
-from app.services.graph_client import GraphAPIError, GraphCredentials, extract_batch_error_message, graph_client
+from app.services.graph_client import GraphAPIError, GraphCredentials, extract_batch_error_message, graph_client, task_dispatch
 from app.services.org_service import get_org_credentials, get_org_domains, get_subscribed
 from app.services.sku_service import get_sku_map
 
@@ -124,23 +124,20 @@ async def assign_licenses_with_retry(
 
 
 async def get_tenant_country_code(creds: GraphCredentials) -> str:
-    cache_key = f"{creds.org_id}:country_code"
-    cached = org_cache.get(cache_key)
-    if isinstance(cached, str) and len(cached) == 2:
-        return cached
-    try:
-        info = await graph_client.request(creds, "GET", "/organization", params={"$select": "countryLetterCode"})
-        if isinstance(info, dict) and info.get("value"):
-            code = info["value"][0].get("countryLetterCode")
-            if code and isinstance(code, str) and len(code.strip()) == 2:
-                normalized = code.strip().upper()
-                org_cache.set(cache_key, normalized, ttl_seconds=3600.0)
-                return normalized
-    except GraphAPIError:
-        raise
-    except (AttributeError, IndexError, TypeError):
-        pass
-    raise GraphAPIError("未能核实组织地区，请手动指定使用地区后重试")
+    cache_key = f"{creds.org_id}:country_code:{creds.config_version}"
+
+    async def load():
+        # A shared read cannot inherit the stop signal of just one subscriber.
+        with task_dispatch():
+            info = await graph_client.request(creds, "GET", "/organization", params={"$select": "countryLetterCode"})
+        rows = info.get("value") if isinstance(info, dict) else None
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+            code = rows[0].get("countryLetterCode")
+            if isinstance(code, str) and re.fullmatch(r"[A-Za-z]{2}", code.strip()):
+                return code.strip().upper()
+        raise GraphAPIError("未能核实组织地区，请手动指定使用地区后重试")
+
+    return await get_or_load_async(org_cache, cache_key, 3600.0, load)
 
 
 async def list_directory_roles(org_id: str, force_refresh: bool = False) -> List[Dict[str, Any]]:

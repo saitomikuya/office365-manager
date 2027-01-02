@@ -1,4 +1,3 @@
-import React from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ChevronLeft,
@@ -26,7 +25,7 @@ export function needsAttention(org: Organization, item?: Overview) {
     org.api_status === 'error' ||
     org.permission_status === 'partial' ||
     org.permission_status === 'error' ||
-    !!(item?.retry_at || item?.alerts || item?.pending || item?.incomplete.length)
+    !!(item?.retry_at || item?.alerts || item?.pending || item?.incomplete.length || item?.renewal_days != null)
   )
 }
 
@@ -39,12 +38,10 @@ function getLicenseMeta(item?: Overview) {
       ? item.seats_available
       : list.reduce((n, l) => n + (l.available || 0), 0)
   const percent = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0
-  const primaryLabel = list.length
-    ? list.slice(0, 2).map((l) => l.product_name).join('、') + (list.length > 2 ? ` +${list.length - 2}` : '')
-    : ''
-  const extraCount = (item?.products || 0) > list.length ? (item?.products || 0) - list.length : 0
-  const fullLabel = extraCount > 0 ? `${primaryLabel} +${extraCount}` : primaryLabel
-  return { list, used, total, available, percent, label: fullLabel }
+  const shown = list.slice(0, 2)
+  const remaining = Math.max(0, (item?.products || list.length) - shown.length)
+  const fullLabel = shown.map(l => l.product_name).join('、')
+  return { list, used, total, available, percent, label: fullLabel, remaining }
 }
 
 function LicenseSummary({ item, status, compact = false }: { item?: Overview; status?: string; compact?: boolean }) {
@@ -66,7 +63,10 @@ function LicenseSummary({ item, status, compact = false }: { item?: Overview; st
         title={tip}
       >
         <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="font-medium text-slate-700 truncate">{meta.label}</span>
+          <span className="min-w-0 flex items-center gap-1 font-medium text-slate-700">
+            <span className="truncate">{meta.label}</span>
+            {meta.remaining > 0 && <span className="shrink-0 text-slate-500">另 {meta.remaining} 项</span>}
+          </span>
           <span className="text-slate-500 tabular-nums shrink-0">{meta.percent}%</span>
         </div>
         <ProgressBar value={meta.percent} tone={tone} />
@@ -129,10 +129,10 @@ function Reading({ org, item, status }: { org: Organization; item?: Overview; st
             'truncate font-medium min-w-0',
             issue ? 'text-rose-700' : alert || unknown || permIssue ? 'text-amber-800' : 'text-slate-700',
           )}
-          title={failed ? status : org.api_last_error || alert || unknown || undefined}
+          title={failed ? status : org.api_last_error || item?.api_last_error || alert || unknown || undefined}
         >
           {failed
-            ? '更新失败'
+            ? item?.throttled ? '限流等待' : '更新失败'
             : org.api_status === 'error'
               ? '连接异常'
               : permIssue
@@ -161,7 +161,7 @@ function Reading({ org, item, status }: { org: Organization; item?: Overview; st
           : failed
             ? [status, item?.checked_at ? '上次 ' + formatRelativeTime(item.checked_at) : ''].filter(Boolean).join(' · ')
             : [
-                permIssue && org.permission_checked_at ? `权限检测 ${formatRelativeTime(org.permission_checked_at)}` : '',
+                permIssue && (org.permission_checked_at || item?.permission_checked_at) ? `权限检测 ${formatRelativeTime(org.permission_checked_at || item?.permission_checked_at)}` : '',
                 item?.checked_at ? `${item.stale ? '上次 ' : ''}${formatRelativeTime(item.checked_at)}` : !latencyText ? '尚无概况' : '',
                 latencyText,
                 unknown ? `${unknown}未核实` : '',
@@ -191,7 +191,7 @@ function LastCount({
         上次 {previous.value.toLocaleString()} {label} · {formatRelativeTime(previous.at)}
       </div>
     )
-  const count = value?.toLocaleString() ?? '—'
+  const count = value?.toLocaleString() ?? '未读'
   return (
     <div>
       {value != null && item?.stale && <span className="text-slate-500">上次 </span>}
@@ -201,14 +201,17 @@ function LastCount({
         count
       )}{' '}
       {label}
+      {field === 'global_admin_count' && item?.detail_checked_at && item.detail_checked_at !== item.checked_at &&
+        <span className="block text-[11px]" title={formatDateTime(item.detail_checked_at)}>详情 {formatRelativeTime(item.detail_checked_at)}</span>}
     </div>
   )
 }
 
 function CardStatusBadge({ org, item, status }: { org: Organization; item?: Overview; status?: string }) {
   const failed = status && status !== '更新中'
+  if (item?.throttled) return <Badge tone="warning" className="shrink-0">限流等待</Badge>
   if (org.api_status === 'error' || failed) {
-    return <Badge tone="danger" className="shrink-0">连接异常</Badge>
+    return <Badge tone="danger" className="shrink-0">{org.api_status === 'error' ? '连接异常' : '更新失败'}</Badge>
   }
   if (org.permission_status === 'partial' || org.permission_status === 'error') {
     return <Badge tone="warning" className="shrink-0">{org.permission_status === 'partial' ? '权限不完整' : '权限待复核'}</Badge>
@@ -247,13 +250,14 @@ export function OrganizationCardGrid({
   onTask?: (org: Organization) => void
 }) {
   const navigate = useNavigate()
-  const rows = orgs.flatMap((o) => byId.get(o.id) || [])
+  const rows = orgs.flatMap(o => byId.get(o.id) || []).filter(row => !row.indexed)
   const { root, status } = useVisibleSummaries(rows, !tools.scanning)
 
   return (
     <div ref={root} className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-3.5 p-3 sm:p-4" role="list" aria-label="组织概况列表">
       {orgs.map((org) => {
         const item = byId.get(org.id)
+        const error = org.api_last_error || item?.api_last_error
         const domain = item?.default_domain || org.default_domain
         const country = item?.country_code
         const rowStatus = status[org.id] || (item?.retry_at ? '请稍后刷新概况' : '')
@@ -261,6 +265,8 @@ export function OrganizationCardGrid({
         const adminCount = item?.global_admin_count
         const prevUsers = item?.last_known?.total_users
         const more: MenuItem[] = [
+          { label: '新建用户', icon: <Plus size={16} />, onClick: () => tools.createUser(org) },
+          tools.pinItem(org),
           ...(onTask
             ? [{ label: '新建批量任务', icon: <ListPlus size={16} />, onClick: () => onTask(org) }]
             : []),
@@ -275,7 +281,7 @@ export function OrganizationCardGrid({
         return (
           <div key={org.id} data-overview-id={org.id} role="listitem" className="min-w-0 flex">
           <Card
-            className="flex flex-col flex-1 gap-3 min-w-0 border-slate-200/90 hover:border-slate-300 transition-colors p-3.5 sm:p-4"
+            className="organization-card flex flex-col flex-1 gap-3 min-w-0 border-slate-200/90 p-3.5 sm:p-4"
           >
             <div className="flex items-start gap-2.5 min-w-0">
               <OrgMark org={org} />
@@ -285,9 +291,9 @@ export function OrganizationCardGrid({
                     type="button"
                     onClick={() => tools.setSummary(org)}
                     title={org.name}
-                    className="font-semibold text-[15px] text-slate-900 hover:text-blue-700 truncate text-left"
+                    className="font-semibold text-[15px] text-slate-900 hover:text-blue-700 min-w-0 text-left"
                   >
-                    {org.name}
+                    <span className="block truncate">{org.name}</span>
                   </button>
                   <CardStatusBadge org={org} item={item} status={rowStatus} />
                 </div>
@@ -308,7 +314,7 @@ export function OrganizationCardGrid({
                   <strong className="text-[22px] leading-none font-semibold text-slate-900">
                     {userCount != null ? userCount.toLocaleString('zh-CN') : prevUsers ? prevUsers.value.toLocaleString('zh-CN') : '—'}
                   </strong>
-                  <span>{userCount == null && prevUsers ? '用户 (上次)' : '用户'}</span>
+                  <span>{userCount == null && prevUsers ? '用户（上次）' : '用户'}</span>
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <ShieldCheck size={13} className="text-slate-400" />
@@ -332,14 +338,18 @@ export function OrganizationCardGrid({
             </div>
 
             <LicenseSummary item={item} status={rowStatus} compact />
+            {item?.detail_checked_at && item.detail_checked_at !== item.checked_at &&
+              <p className="text-xs text-slate-500" title={formatDateTime(item.detail_checked_at)}>
+                角色、地区和续订 · {formatRelativeTime(item.detail_checked_at)}核对
+              </p>}
 
-            {org.api_status === 'error' && org.api_last_error ? (
-              <p className="text-xs text-rose-600 truncate" title={org.api_last_error}>
-                {org.api_last_error}
+            {org.api_status === 'error' && error ? (
+              <p className="text-xs text-rose-600 truncate" title={error}>
+                {error}
               </p>
             ) : item?.first_alert ? (
               <p className="text-xs text-amber-700 truncate" title={item.first_alert}>
-                提醒：{item.first_alert}
+                {item.first_alert}
                 {(item.alerts || 0) > 1 ? ` 等 ${item.alerts} 项` : ''}
               </p>
             ) : org.notes ? (
@@ -355,16 +365,6 @@ export function OrganizationCardGrid({
               <Button size="xs" variant="secondary" className="flex-1 sm:h-8" onClick={() => tools.setSummary(org)}>
                 租户概况
               </Button>
-              {onTask && (
-                <IconButton
-                  variant="secondary"
-                  size="sm"
-                  label={`为 ${org.name} 新建批量任务`}
-                  onClick={() => onTask(org)}
-                >
-                  <Plus size={15} />
-                </IconButton>
-              )}
               <Menu
                 disabled={tools.testing === org.id}
                 trigger={
@@ -397,7 +397,7 @@ export function OrganizationList({
   onTask?: (org: Organization) => void
 }) {
   const navigate = useNavigate()
-  const rows = orgs.flatMap((o) => byId.get(o.id) || [])
+  const rows = orgs.flatMap(o => byId.get(o.id) || []).filter(row => !row.indexed)
   const { root, status } = useVisibleSummaries(rows, !tools.scanning)
   return (
     <div ref={root} className="inventory-list divide-y divide-slate-100" role="list" aria-label="组织列表">
@@ -413,6 +413,8 @@ export function OrganizationList({
         const domain = item?.default_domain || org.default_domain
         const country = item?.country_code
         const more: MenuItem[] = [
+          { label: '新建用户', icon: <Plus size={16} />, onClick: () => tools.createUser(org) },
+          tools.pinItem(org),
           ...(onTask
             ? [{ label: '新建批量任务', icon: <ListPlus size={16} />, onClick: () => onTask(org) }]
             : []),

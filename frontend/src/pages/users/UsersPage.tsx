@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useCallback, useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Building2, Plus, Upload } from 'lucide-react'
 import { api } from '../../api/client'
 import type { DeletedUser, OrgMeta, RoleSummary, UserRow } from '../../api/types'
@@ -26,7 +26,6 @@ export function UsersPage() {
 function TenantUsers() {
   const { activeOrgId, activeOrg, orgs } = useOrg()
   const { showToast } = useToast()
-  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [orgFormOpen, setOrgFormOpen] = useState(false)
   const [orgImportOpen, setOrgImportOpen] = useState(false)
@@ -38,6 +37,12 @@ function TenantUsers() {
 
   const [totalUsers, setTotalUsers] = useState<number | null>(null)
   const [allRoles, setAllRoles] = useState<RoleSummary[]>([])
+  const [needMeta, setNeedMeta] = useState(false)
+  const [createRequested, setCreateRequested] = useState(false)
+  const requestCreate = () => {
+    setNeedMeta(true)
+    setCreateRequested(true)
+  }
   const [createOpen, setCreateOpen] = useState(false)
   const [drawerUserId, setDrawerUserId] = useState<string | null>(null)
   const [drawerSeed, setDrawerSeed] = useState<UserRow | null>(null)
@@ -47,7 +52,7 @@ function TenantUsers() {
   )
 
   const { data: meta, error: metaError, loading: metaLoading, refetch: refetchMeta } = useQuery<OrgMeta>(
-    activeOrgId && activeTab === 'active' ? `meta:${activeOrgId}` : null,
+    activeOrgId && needMeta && activeTab === 'active' ? `meta:${activeOrgId}` : null,
     (signal, refresh) => api.getOrgMeta(activeOrgId, refresh, signal),
     { staleTime: 300_000, keepPrevious: false },
   )
@@ -66,11 +71,23 @@ function TenantUsers() {
   const defaultDomain = verifiedDomains.find((d) => d.id === meta?.default_domain)?.id || verifiedDomains[0]?.id || ''
 
   useEffect(() => {
-    if (searchParams.get('new') !== '1' || !activeOrgId || metaLoading) return
+    if (searchParams.get('new') !== '1' || !activeOrgId) return
+    const intended = searchParams.get('org')
     setSearchParams({}, { replace: true })
+    if (intended && intended !== activeOrgId) {
+      showToast('当前组织已变更，请在目标组织内新建用户。', 'warning')
+      return
+    }
+    requestCreate()
+  }, [searchParams, activeOrgId, setSearchParams, showToast])
+
+  useEffect(() => {
+    if (!createRequested || metaLoading) return
+    setCreateRequested(false)
+    if (activeTab !== 'active' || metaError) return
     if (defaultDomain) setCreateOpen(true)
-    else showToast('暂时无法创建用户，请检查组织的已验证域名。', 'warning')
-  }, [searchParams, activeOrgId, setSearchParams, metaLoading, defaultDomain, showToast])
+    else showToast('请先检查组织的已验证域名。', 'warning')
+  }, [createRequested, activeTab, metaError, metaLoading, defaultDomain, showToast])
 
   const ensureAllRoles = useCallback(async () => {
     if (!activeOrgId || allRoles.length > 0) return
@@ -89,12 +106,12 @@ function TenantUsers() {
         <Card>
           <EmptyState
             icon={<Building2 className="w-5 h-5" />}
-            title="先接入一个组织"
+            title="接入第一个组织"
             description="连接 Microsoft 365 后即可管理用户与许可。"
             actions={
               <>
                 <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setOrgFormOpen(true)}>
-                  新增组织
+                  手动接入
                 </Button>
                 <Button variant="secondary" icon={<Upload className="w-4 h-4" />} onClick={() => setOrgImportOpen(true)}>
                   导入配置
@@ -123,13 +140,11 @@ function TenantUsers() {
             size="sm"
             variant="primary"
             className="shrink-0"
-            loading={metaLoading}
-            disabled={!defaultDomain}
-            title={!defaultDomain ? '等待已验证域名' : undefined}
+            loading={createRequested && metaLoading}
             icon={<Plus className="w-3.5 h-3.5" />}
-            onClick={() => setCreateOpen(true)}
+            onClick={requestCreate}
           >
-            {metaLoading ? '读取域名' : '新建用户'}
+            {createRequested && metaLoading ? '读取域名' : '新建用户'}
           </Button>
         )
       } />
@@ -143,7 +158,7 @@ function TenantUsers() {
       />
 
 
-      {activeTab === 'active' && (metaError || metaErrNames.length > 0 || (!metaLoading && !defaultDomain)) && (
+      {activeTab === 'active' && needMeta && (metaError || metaErrNames.length > 0 || (!metaLoading && !defaultDomain)) && (
         <Notice
           tone="warning"
           action={
@@ -171,17 +186,19 @@ function TenantUsers() {
           ensureAllRoles={ensureAllRoles}
           skus={meta?.skus || []}
           verifiedDomains={verifiedDomains}
-          hasDefaultDomain={Boolean(defaultDomain)}
+          metaLoading={metaLoading}
+          requestMeta={() => setNeedMeta(true)}
           onTotalChange={setTotalUsers}
           onMetaRefresh={() => {
-            void refetchMeta(true)
+            if (needMeta) void refetchMeta(true)
           }}
           onOpenUser={(u) => {
+            setNeedMeta(true)
             setDrawerSeed(u)
             setDrawerUserId(u.id)
           }}
           onResetPassword={(u) => setResetTarget(u)}
-          onOpenCreate={() => setCreateOpen(true)}
+          onOpenCreate={requestCreate}
         />
       ) : (
         <DeletedUsers orgId={activeOrgId} orgName={activeOrg?.name || ''} />
@@ -241,6 +258,7 @@ function TenantUsers() {
         }}
         onChanged={(kind) => {
           invalidate(`users:${activeOrgId}:`, false, kind !== 'roles')
+          if (kind === 'roles') invalidate(`badges:${activeOrgId}:`, true)
           if (kind === 'delete') invalidate(`recycle:${activeOrgId}`)
           if (kind === 'licenses' || kind === 'delete' || kind === 'roles') invalidate(`meta:${activeOrgId}`)
           invalidate(`summary:${activeOrgId}`)

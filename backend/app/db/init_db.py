@@ -6,6 +6,7 @@ from sqlalchemy import func, select, text
 from app.config import settings
 from app.core.security import hash_password
 from app.db import database
+from app.services.task_recovery import settle_cancelled_steps
 from app.db.models import AdminUser, BatchTask, BatchTaskItem, SkuMapping, SystemSetting, utcnow
 
 DEFAULT_SETTINGS: Dict[str, str] = {
@@ -133,4 +134,20 @@ def init_db() -> None:
             task = item.task
             task.processed_count += 1
             task.fail_count += 1
+            task.updated_at = now
+
+        db.flush()
+        # A crash may fall between acknowledging a substep and draining a stop.
+        cancelled = db.scalars(select(BatchTask).where(
+            BatchTask.status == "cancelled", BatchTask.completed_at.is_(None)
+        )).all()
+        for task in cancelled:
+            settle_cancelled_steps(db, task)
+            task.completed_at = now
+        for task in db.scalars(select(BatchTask).where(
+            BatchTask.status == "paused", BatchTask.processed_count >= BatchTask.total_count
+        )):
+            task.status = "completed"
+            task.completed_at = now
+            task.last_error = None
             task.updated_at = now

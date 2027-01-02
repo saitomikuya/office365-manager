@@ -26,7 +26,7 @@ export function Menu({
   className,
 }: {
   trigger?: React.ReactNode
-  ariaLabel?: string
+  ariaLabel?: string | null
   label?: React.ReactNode
   icon?: React.ReactNode
   items: MenuItem[]
@@ -147,7 +147,7 @@ export function Menu({
         ref={triggerRef}
         type="button"
         disabled={disabled}
-        aria-label={ariaLabel || (React.isValidElement<{ label?: string }>(trigger) ? trigger.props.label || '更多操作' : undefined)}
+        aria-label={ariaLabel === null ? undefined : ariaLabel || (React.isValidElement<{ label?: string }>(trigger) ? trigger.props.label || '更多操作' : undefined)}
         aria-haspopup="menu"
         onKeyDown={e => {
           if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {

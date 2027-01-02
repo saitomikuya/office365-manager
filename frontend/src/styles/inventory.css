@@ -54,7 +54,7 @@
     gap: 8px;
   }
   .inventory-name { grid-column: 1 / -1; }
-  .inventory-count { padding-left: 0; }
+  .inventory-count { grid-area: 2 / 1; padding-left: 0; }
   .inventory-licenses {
     grid-column: 1 / -1;
     padding: 8px 10px;
@@ -73,7 +73,66 @@
   .inventory-actions button { min-width: 40px; min-height: 40px; }
   .inventory-actions > button:first-child,
   .inventory-actions > button:nth-child(2) { flex: 1; background: var(--surface-2); padding-inline: 14px; }
-  .inventory-reading { text-align: right; }
+  .inventory-reading { grid-area: 2 / 2; text-align: right; }
+  .inventory-reading > div:first-child > span:last-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
   .inventory-reading > div { justify-content: flex-end; }
   .inventory-name span > span:last-child { white-space: normal; overflow-wrap: anywhere; }
+}
+
+.filter-strip {
+  display: flex;
+  gap: 0 1.15rem;
+  flex-wrap: wrap;
+}
+.filter-strip button {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-height: 42px;
+  color: var(--muted);
+  white-space: nowrap;
+  background: transparent;
+  border-bottom: 2px solid transparent;
+  font-size: 13px;
+  font-weight: 500;
+  transition: color .15s ease, border-color .15s ease;
+}
+.filter-strip button:focus-visible { outline-offset: -3px; }
+.filter-strip button span {
+  padding: 1px 6px;
+  font-size: 12px;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+  background-color: var(--surface-2);
+}
+.filter-strip button[aria-pressed='true'], .filter-strip button:hover {
+  color: rgb(var(--blue-700));
+}
+.filter-strip button[aria-pressed='true'] { border-color: rgb(var(--blue-600)); font-weight: 600; }
+.filter-strip button[aria-pressed='true'] span { background: rgb(var(--blue-50)); }
+.organization-card { transition: border-color .16s ease, box-shadow .16s ease; }
+.organization-card:focus-within, .organization-card:hover {
+  border-color: rgb(var(--blue-300));
+  box-shadow: 0 4px 14px #163b8110;
+}
+@media (max-width: 767px) {
+  .filter-strip { gap: 0 .6rem; justify-content: flex-start; }
+  .filter-strip button { font-size: 12.5px; gap: 4px; }
+  .filter-strip button span { padding-inline: 5px; }
+  .filter-strip button, .inventory-actions button, .organization-card button:not([title]) { min-height: 44px; }
+}
+
+@media (max-width: 540px) {
+  .filter-strip { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 0 3px; }
+  .filter-strip button { justify-content: center; }
+}
+@media (max-width: 364px) {
+  .filter-strip button { font-size: 12px; }
+  .filter-strip button span { padding-inline: 3px; font-size: 11px; }
 }

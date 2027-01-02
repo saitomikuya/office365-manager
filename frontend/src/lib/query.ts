@@ -134,7 +134,11 @@ export function useQuery<T>(key: string | null, fetcher: Fetcher<T>, opts: UseQu
     }
     onVisible()
     document.addEventListener('visibilitychange', onVisible)
-    return () => document.removeEventListener('visibilitychange', onVisible)
+    window.addEventListener('online', onVisible)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('online', onVisible)
+    }
   }, [key, refetch])
 
   const interval = !refetchInterval || entry?.pending ? 0

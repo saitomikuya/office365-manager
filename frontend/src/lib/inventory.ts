@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import type { DashboardData, Overview, TenantSummary } from '../api/types'
 import { useOrg } from '../context/OrgContext'
 import { invalidate, patchQueries, setQueryData } from './query'
@@ -11,10 +11,11 @@ export function storeSummary(summary: TenantSummary) {
   updateOverview(item.id, old => (old.checked_at || '') > (item.checked_at || '') ? old : { ...item, pending: old.pending })
 }
 
-export function markSummaryFailure(id: string) {
+export function markSummaryFailure(id: string, error?: unknown) {
   invalidate('summary:' + id, true, true)
-  const retry = new Date(Date.now() + 60_000).toISOString()
-  updateOverview(id, old => ({ ...old, stale: true, retry_at: retry }))
+  const delay = error instanceof ApiError && error.retryAfter ? error.retryAfter : 60
+  const retry = new Date(Date.now() + delay * 1000).toISOString()
+  updateOverview(id, old => ({ ...old, stale: true, retry_at: retry, throttled: error instanceof ApiError && error.status === 429 }))
 }
 
 function updateOverview(id: string, update: (old: Overview) => Overview) {
@@ -41,9 +42,11 @@ export function useVisibleSummaries(rows: Overview[], enabled: boolean) {
   const latest = useRef(rows)
   latest.current = rows
   const ids = rows.map(r => r.id).join(',')
-  const accept = useCallback((res: TenantSummary) => {
+  const accept = useCallback((res: Awaited<ReturnType<typeof api.getCard>>) => {
     if (res.organization) mergeOrgStatus({ ...res.organization, default_domain: res.overview.default_domain })
-    storeSummary(res)
+    if ('licenses' in res) storeSummary(res as TenantSummary)
+    else updateOverview(res.overview.id, old => (old.checked_at || '') > (res.overview.checked_at || '') ? old :
+      { ...res.overview, indexed: false, pending: old.pending })
   }, [mergeOrgStatus])
   useEffect(() => {
     if (!enabled || !root.current || !ids) return
@@ -62,13 +65,13 @@ export function useVisibleSummaries(rows: Overview[], enabled: boolean) {
         attempted.add(id)
         running++
         setStatus(old => ({ ...old, [id]: '更新中' }))
-        api.getOrgSummary(id, false, controller.signal, true).then(res => {
+        api.getCard(id, controller.signal).then(res => {
           if (controller.signal.aborted) return
           accept(res)
           setStatus(old => ({ ...old, [id]: '' }))
         }).catch(err => {
           if (controller.signal.aborted) return
-          markSummaryFailure(id)
+          markSummaryFailure(id, err)
           setStatus(old => ({ ...old, [id]: err.message || '请稍后重试' }))
         }).finally(() => {
           running--

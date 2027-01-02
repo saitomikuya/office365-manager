@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { KeyRound, LogOut, Search, Trash2, UserCheck, UserX } from 'lucide-react'
 import { useUnsaved } from '../../context/LeaveGuard'
 import { useOrg } from '../../context/OrgContext'
@@ -675,7 +675,7 @@ export function UserDrawer({
         open={Boolean(pendingAction)}
         title="放弃未保存的修改？"
         message="当前标签页的修改尚未保存，离开后会丢失。"
-        confirmText="放弃修改"
+        confirmText="放弃修改" cancelText="继续编辑"
         danger
         onCancel={() => setPendingAction(null)}
         onConfirm={() => {

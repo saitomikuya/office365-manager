@@ -35,7 +35,7 @@ from app.db.models import (
 )
 from app.services import registration_review as review
 from app.services.audit_service import record_audit
-from app.services.cache import invalidate_org_user_cache
+from app.services.cache import TTLCache, get_or_load_async, invalidate_org_user_cache
 from app.services.graph_client import GraphAPIError, GraphCredentials, graph_client
 from app.services.org_service import get_org_credentials, get_org_domains, get_org_skus
 from app.services.user_service import (
@@ -582,6 +582,8 @@ async def validate_publication(db, payload, campaign_id=None):
     existing = db.get(RegistrationCampaign, campaign_id) if campaign_id else None
     if campaign_id and not existing:
         raise LookupError("未找到该注册入口")
+    if existing and "expected_updated_at" in payload and payload["expected_updated_at"] != to_utc_iso(existing.updated_at):
+        raise HTTPException(409, "入口配置已在其他页面更新，请刷新后核对")
     fields = _validate_campaign_payload(db, payload, existing=existing)
     if not fields["enabled"]:
         return
@@ -634,6 +636,8 @@ def update_campaign(db: Session, campaign_id: str, payload: Dict[str, Any]) -> D
     campaign = db.get(RegistrationCampaign, campaign_id)
     if not campaign:
         raise LookupError("未找到该注册入口")
+    if "expected_updated_at" in payload and payload["expected_updated_at"] != to_utc_iso(campaign.updated_at):
+        raise HTTPException(409, "入口配置已在其他页面更新，请刷新后核对")
     fields = _validate_campaign_payload(db, payload, existing=campaign)
     for k, v in fields.items():
         setattr(campaign, k, v)
@@ -1308,6 +1312,9 @@ def get_public_campaign_info(db: Session, slug: str) -> Dict[str, Any]:
     }
 
 
+_availability = TTLCache(max_entries=128)
+
+
 async def check_prefix_availability(
     slug: str,
     code_raw: str,
@@ -1343,7 +1350,11 @@ async def check_prefix_availability(
 
     try:
         creds, _ = get_org_credentials(org_id)
-        exists, conflict_reason = await _check_upn_exists_in_graph(creds, org_id, upn, prefix=prefix)
+        # Share only a simultaneous advisory lookup, never a submission check.
+        exists, conflict_reason = await get_or_load_async(
+            _availability, f"{org_id}:{creds.config_version}:{upn.lower()}", 0,
+            lambda: _check_upn_exists_in_graph(creds, org_id, upn, prefix=prefix),
+        )
         if exists:
             return {"available": False, "upn": upn, "reason": conflict_reason}
         return {"available": True, "upn": upn, "reason": None}

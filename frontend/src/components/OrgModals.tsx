@@ -204,7 +204,7 @@ export function OrgFormModal({
         }
         if (form.client_secret.trim()) body.client_secret = form.client_secret.trim()
         saved = await api.updateOrg(editingOrg.id, body)
-        for (const key of ['summary', 'meta', 'users', 'recycle']) invalidate(`${key}:${editingOrg.id}`, true)
+        for (const key of ['summary', 'meta', 'users', 'recycle', 'badges', 'roles']) invalidate(`${key}:${editingOrg.id}`, true)
         showToast('已更新', 'success')
       } else {
         saved = await api.createOrg({
@@ -221,6 +221,7 @@ export function OrgFormModal({
       }
       onClose()
       invalidate('overview:', true)
+      invalidate('sr:', true)
       invalidate('dashboard:')
       await refreshOrgs()
       onSaved?.(saved, { isCreate, testAfter })
@@ -489,6 +490,7 @@ export function OrgImportModal({
       if (preview) return
       setImportFile(null)
       invalidate('overview:', true)
+      invalidate('sr:', true)
       invalidate('dashboard:')
       await refreshOrgs()
       if (res.added > 0) {
@@ -669,7 +671,7 @@ export function OrgSummaryModal({
         showToast(err.message || '获取概况失败', 'error')
         const canKeep = forceRefresh ? !!data : !!(initialData ?? getQueryData<TenantSummary>(cacheKey))
         setOutdated(true)
-        markSummaryFailure(target.id)
+        markSummaryFailure(target.id, err)
         if (!canKeep) onClose()
       }
     } finally {

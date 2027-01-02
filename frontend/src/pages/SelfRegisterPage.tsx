@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Check, Copy, CopyPlus, Download, ExternalLink, History, KeyRound, Link2, Plus, Power,
   RefreshCw, Trash2 } from 'lucide-react'
+import { useOrg } from '../context/OrgContext'
+import { OrgTargetPicker } from '../components/OrgTargetPicker'
 import { CampaignModal } from './CampaignEditor'
 import { RegistrationRecords } from './RegistrationRecords'
 import { Pager } from '../components/OrganizationList'
@@ -93,6 +95,11 @@ export function SelfRegisterPage() {
   )
 
   // Modals state
+  const { orgs, loading: orgsLoading } = useOrg()
+  const navigate = useNavigate()
+  const [choosing, setChoosing] = useState(false)
+  const [orgId, setOrgId] = useState('')
+  const [toggleTarget, setToggleTarget] = useState<RegistrationCampaign | null>(null)
   const [campaignModalOpen, setCampaignModalOpen] = useState(false)
   const [editingCampaign, setEditingCampaign] = useState<RegistrationCampaign | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<RegistrationCampaign | null>(null)
@@ -241,15 +248,27 @@ export function SelfRegisterPage() {
     showToast(ok ? '已复制公开注册链接' : '复制失败，请手动复制', ok ? 'success' : 'error')
   }
 
+  const newCampaign = (id: string) => {
+    setOrgId(id)
+    setChoosing(false)
+    setEditingCampaign(null)
+    setCampaignModalOpen(true)
+  }
+
   const handleToggleEnabled = async (c: RegistrationCampaign) => {
     if (writingCampaign) return
     setWritingCampaign(c.id)
     try {
-      await api.selfRegister.updateCampaign(c.id, { enabled: !c.enabled })
+      await api.selfRegister.updateCampaign(c.id, { enabled: !c.enabled, expected_updated_at: c.updated_at })
+      setToggleTarget(null)
       showToast(c.enabled ? '已停用入口' : '已启用入口', 'success')
       refreshAll()
     } catch (err: any) {
       showToast(err?.message || '操作失败', 'error')
+      if (err?.status === 409) {
+        setToggleTarget(null)
+        refreshAll()
+      }
     } finally { setWritingCampaign('') }
   }
 
@@ -444,13 +463,10 @@ export function SelfRegisterPage() {
               <RefreshCw className="w-3.5 h-3.5" />
               刷新
             </Button>
-            {tab === 'campaigns' && <Button
+            {tab === 'campaigns' && !!orgs.length && <Button
               variant="primary"
               size="sm"
-              onClick={() => {
-                setEditingCampaign(null)
-                setCampaignModalOpen(true)
-              }}
+              onClick={() => orgs.length === 1 ? newCampaign(orgs[0].id) : setChoosing(true)}
             >
               <Plus className="w-3.5 h-3.5" />
               新建注册入口
@@ -474,8 +490,13 @@ export function SelfRegisterPage() {
       {tab === 'campaigns' && !campaignsLoading && (
         <Card padding={false} className="sr-list relative divide-y divide-slate-100">
           <InlineProgress active={campaignsFetching} />
-          {!campaigns.length && !campaignsError && <EmptyState title="还没有注册入口"
-            description="创建入口，再为该入口生成注册码。" />}
+          {!orgsLoading && !orgs.length && <EmptyState title="接入第一个组织"
+            description="接入后即可选择注册域名和许可。" actions={<>
+              <Button variant="primary" onClick={() => navigate('/orgs?add=1')}>手动接入</Button>
+              <Button onClick={() => navigate('/orgs?import=1')}>导入配置</Button>
+            </>} />}
+          {!!orgs.length && !campaigns.length && !campaignsError && <EmptyState title="还没有注册入口"
+            description="先新建入口，再为它生成注册码。" />}
           {campaigns.map(c => (
             <div key={c.id} className="sr-campaign hover:bg-slate-50">
               <div>
@@ -483,7 +504,7 @@ export function SelfRegisterPage() {
                   <span className="text-sm font-semibold text-slate-900">{c.name}</span>
                   <Badge tone={campaignStatusTone(c.status_code)}>{c.status_label}</Badge>
                 </div>
-                <p className="text-slate-500 mt-1">{c.org_name || '组织已移除'} · {c.default_domain}</p>
+                <p className="text-slate-500 mt-1">{c.org_exists ? c.org_name : '组织已移除'} · {c.default_domain}</p>
                 {c.status_code === 'verification_missing' && <p className="text-amber-800">{c.status_reason}</p>}
                 <a href={publicUrlFor(c.slug)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-700 mt-1">
                   /r/{c.slug}<ExternalLink size={12} />
@@ -498,12 +519,12 @@ export function SelfRegisterPage() {
                 {!!c.pending_count && <Button size="sm" onClick={() => switchTab('records', c.id, 'review')}>
                   待核实 {c.pending_count}</Button>}
                 <Button size="sm" variant="ghost" className="text-blue-700" onClick={() => switchTab('codes', c.id)}>注册码</Button>
-                <Button size="sm" variant="ghost" disabled={!!writingCampaign || campaignsFetching}
+                <Button size="sm" variant="ghost" disabled={!orgs.length || !!writingCampaign || campaignsFetching}
                   onClick={() => { setEditingCampaign(c); setCampaignModalOpen(true) }}>编辑</Button>
                 <IconButton label={`复制 ${c.name} 注册链接`} onClick={() => handleCopyUrl(c.slug)}><Copy size={15} /></IconButton>
                 <Menu size="sm" label="更多" disabled={!!writingCampaign || campaignsFetching || !!campaignsError} items={[
                   { label: '注册记录', icon: <History size={15} />, onClick: () => switchTab('records', c.id) },
-                  { label: c.enabled ? '停用入口' : '启用入口', icon: <Power size={15} />, onClick: () => handleToggleEnabled(c) },
+                  { label: c.enabled ? '停用入口' : '启用入口', icon: <Power size={15} />, disabled: !c.enabled && !c.org_exists, onClick: () => setToggleTarget(c) },
                   { label: '复制为停用入口', icon: <CopyPlus size={15} />, onClick: () => handleCloneCampaign(c) },
                   { label: '删除入口', icon: <Trash2 size={15} />, danger: true, onClick: () => setDeleteTarget(c) },
                 ]} />
@@ -632,7 +653,18 @@ export function SelfRegisterPage() {
         </Card>
       )}
 
-      {campaignModalOpen && <CampaignModal open editing={editingCampaign}
+      {choosing && <OrgTargetPicker title="新建注册入口" onChoose={org => newCampaign(org.id)} onClose={() => setChoosing(false)} />}
+      {toggleTarget && <ConfirmDialog open title={toggleTarget.enabled ? '停用注册入口' : '启用注册入口'}
+        loading={!!writingCampaign} danger={toggleTarget.enabled}
+        message={<div className="space-y-2 break-all">
+          <strong>{toggleTarget.org_name} · {toggleTarget.name}</strong>
+          <p>/r/{toggleTarget.slug} · {toggleTarget.allowed_domains.join('、')}</p>
+          <p>{toggleTarget.enabled ? '将停止接受新注册。已注册账号不受影响。'
+            : `开放时间内，持有效注册码的用户可创建账号。当前有 ${toggleTarget.active_codes} 个有效码。`}</p>
+        </div>}
+        onCancel={() => setToggleTarget(null)} onConfirm={() => handleToggleEnabled(toggleTarget)}
+        confirmText={toggleTarget.enabled ? '确认停用' : '确认启用'} />}
+      {campaignModalOpen && <CampaignModal open editing={editingCampaign} initialOrgId={orgId}
         onClose={() => setCampaignModalOpen(false)} onSaved={refreshAll} />}
       {change && <ConfirmDialog open title={`${codeAction[change.action]} ${change.rows.length} 个注册码？`}
         message={<div className="space-y-2 break-all">

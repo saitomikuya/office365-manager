@@ -20,6 +20,7 @@ import {
   IconButton,
   InlineProgress,
   Input,
+  Menu,
   Modal,
   Notice,
   PageHeader,
@@ -300,7 +301,7 @@ export function SettingsPage() {
   }, [skuData, skuPage])
 
   const refreshMappings = () => {
-    for (const prefix of ['skus:', 'meta:', 'users:', 'summary:']) invalidate(prefix)
+    for (const prefix of ['skus:', 'meta:', 'users:', 'badges:', 'summary:', 'dashboard:', 'overview:', 'card:']) invalidate(prefix)
   }
 
   const handleSaveSku = async (e: React.FormEvent) => {
@@ -444,7 +445,7 @@ export function SettingsPage() {
                       onChange={(e) => setSysSettings({ ...sysSettings, license_expiry_warning_days: e.target.value })}
                     />
                   </Field>
-                  <Field label="批量任务并发上限（1–20）" hint="遇到限流或高延迟会自动降低">
+                  <Field label="默认任务并发数（1–20）" hint="单个任务可调整。实际请求仍受系统与组织限流约束。">
                     <Input
                       type="number" required
                       min={1}
@@ -908,30 +909,16 @@ export function SettingsPage() {
                 label={<span className="text-xs text-slate-600">仅自定义</span>}
               />
             </div>
-            <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto">
-              <Button
-                size="xs"
-                variant="secondary"
-                icon={<Upload className="w-3.5 h-3.5" />}
-                onClick={() => {
+            <div className="flex items-center justify-end gap-2 w-full sm:w-auto">
+              <Menu label="导入与导出" size="sm" items={[
+                { label: '导入 SKU 映射', icon: <Upload size={16} />, onClick: () => {
                   setPendingSku(null)
                   setImportOpen(true)
-                }}
-              >
-                导入
-              </Button>
-              <Button
-                size="xs"
-                variant="secondary"
-                icon={<Download className="w-3.5 h-3.5" />}
-                onClick={() =>
-                  downloadFile('/api/skus/export', 'sku_product_mapping.json').catch((e) =>
-                    showToast(e.message, 'error'),
-                  )
-                }
-              >
-                导出
-              </Button>
+                } },
+                { label: '导出全部映射', icon: <Download size={16} />, onClick: () => {
+                  downloadFile('/api/skus/export', 'sku_product_mapping.json').catch(e => showToast(e.message, 'error'))
+                } },
+              ]} />
               <Button
                 size="xs"
                 variant="primary"

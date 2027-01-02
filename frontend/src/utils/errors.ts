@@ -41,7 +41,7 @@ const ERROR_HINTS: Array<{ match: RegExp; hint: string }> = [
   },
   {
     match: /429|TooManyRequests|throttl/i,
-    hint: '触发微软 API 限流，系统会自动退避重试或请稍后再试',
+    hint: '微软暂时限制了请求，请在等待时间结束后再试',
   },
   {
     match: /PasswordTooWeak|BannedPassword|PasswordContainsUsername|password does not meet|complexity/i,
@@ -60,6 +60,8 @@ const ERROR_HINTS: Array<{ match: RegExp; hint: string }> = [
 export function friendlyError(raw: string): string {
   if (!raw) return '操作失败，请稍后重试'
   const text = String(raw).trim()
+  // Keep the server's scoped wait time and instructions about ambiguous writes.
+  if (/结果待核实|请勿重复|勿重复提交|秒后恢复/.test(text)) return text
   for (const item of ERROR_HINTS) {
     if (item.match.test(text)) {
       if (/^[\u4e00-\u9fff]/.test(text) && text.length < 60) {

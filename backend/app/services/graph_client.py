@@ -20,9 +20,9 @@ _dispatch = ContextVar("task_dispatch", default=None)
 
 
 @contextmanager
-def task_dispatch(before_send, after_send):
+def task_dispatch(before_send=None, after_send=None):
     """Task-local hooks also cover token waits, backoff and nested license calls."""
-    token = _dispatch.set((before_send, after_send))
+    token = _dispatch.set((before_send, after_send) if before_send else None)
     try:
         yield
     finally:

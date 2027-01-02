@@ -35,6 +35,7 @@ router = APIRouter(prefix="/api", tags=["自助注册"])
 
 
 class CampaignPayload(BaseModel):
+    expected_updated_at: Optional[str] = None
     name: Optional[str] = None
     slug: Optional[str] = None
     org_id: Optional[str] = None

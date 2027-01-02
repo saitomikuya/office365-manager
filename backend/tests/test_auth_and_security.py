@@ -6,7 +6,6 @@ from app.core.security import (
     verify_password,
 )
 from app.db.database import db_session
-from app.db.models import AdminUser, Organization
 
 
 def test_health_unauthenticated(client):

@@ -2,7 +2,7 @@ import asyncio
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
@@ -14,7 +14,7 @@ from app.db.models import AdminUser, BatchTask, Organization, OrganizationSnapsh
 from app.services.fleet import background_org, get_scan, running_scans, start_scan
 from app.services.overview import list_overview
 from app.services.audit_service import record_audit
-from app.services.graph_client import GraphAPIError, graph_client
+from app.services.graph_client import GraphAPIError
 from app.services.org_service import (
     DuplicateTenantWarningError,
     check_all_organizations_permissions,
@@ -24,6 +24,7 @@ from app.services.org_service import (
     export_inventory,
     export_orgs_csv,
     export_orgs_json,
+    get_card_summary,
     get_org_domains,
     get_org_skus,
     get_tenant_summary,
@@ -31,6 +32,7 @@ from app.services.org_service import (
     org_csv_template,
     serialize_org,
     test_all_organizations,
+    unresolved_tasks,
     test_credentials,
     test_organization,
     update_organization,
@@ -78,6 +80,18 @@ def list_orgs(admin: str = Depends(get_current_admin), db: Session = Depends(get
     return [{**serialize_org(org), "default_domain": domain} for org, domain in rows]
 
 
+@router.get("/index")
+def org_index(admin: str = Depends(get_current_admin), db: Session = Depends(get_db)):
+    """Search columns only. Avoid repeating field names and diagnostic payloads."""
+    result = db.execute(select(
+        Organization.id, Organization.name, Organization.cloud_env,
+        Organization.tenant_id, Organization.client_id, Organization.notes,
+        Organization.api_status, Organization.permission_status, OrganizationSnapshot.default_domain,
+        Organization.api_latency_ms,
+    ).outerjoin(OrganizationSnapshot).order_by(Organization.name))
+    return JSONResponse({"columns": list(result.keys()), "rows": [tuple(row) for row in result]})
+
+
 @router.get("/overview")
 def overview(ids: str, admin: str = Depends(get_current_admin), db: Session = Depends(get_db)):
     selected = list(dict.fromkeys(i for i in ids.split(",") if i))
@@ -95,7 +109,8 @@ def org_impact(org_id: str, admin: str = Depends(get_current_admin), db: Session
                                .where(RegistrationCampaign.org_id == org_id)),
         "pending": db.scalar(select(func.count()).select_from(RegistrationHold).where(RegistrationHold.org_id == org_id)),
         "tasks": db.scalar(select(func.count()).select_from(BatchTask).where(
-            BatchTask.org_id == org_id, BatchTask.status.in_(["pending", "running", "paused"]))),
+            BatchTask.org_id == org_id,
+            BatchTask.status.in_(["pending", "running", "paused"]) | BatchTask.id.in_(unresolved_tasks()))),
     }
 
 
@@ -467,6 +482,7 @@ async def org_summary(
     request: Request,
     refresh: bool = False,
     background: bool = False,
+    compact: bool = False,
     admin: str = Depends(get_current_admin),
 ) -> Dict[str, Any]:
     try:
@@ -474,15 +490,14 @@ async def org_summary(
             async with background_org():
                 if await request.is_disconnected():
                     raise HTTPException(499, "请求已取消")
+                if compact and not refresh:
+                    return await get_card_summary(org_id)
                 return await get_tenant_summary(org_id, force_refresh=refresh, background=True)
         return await get_tenant_summary(org_id, force_refresh=refresh)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
-        if exc.status_code == 429:
-            creds, _ = get_org_credentials(org_id)
-            raise HTTPException(429, exc.message, headers={"Retry-After": str(int(graph_client.cooldown(creds)) + 1)})
-        raise graph_error(exc, 502) from exc
+        raise graph_error(exc) from exc
 
 
 @router.get("/{org_id}/domains")

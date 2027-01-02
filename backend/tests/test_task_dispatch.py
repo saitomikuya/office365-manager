@@ -32,6 +32,9 @@ def directory(auth_client, create_sample_org, monkeypatch):
         path = req.url.path.split('/v1.0')[-1]
         if req.method == 'GET':
             d.reads.append(path)
+            if path == '/organization':
+                await asyncio.sleep(.05)
+                return httpx.Response(200, json={'value':[{'countryLetterCode':'CA'}]})
             if path == '/users':
                 requested = set(re.findall("'([^']+)'", req.url.params.get('$filter', '')))
                 rows = [p for k, p in people.items() if k in requested or p['id'] in requested]
@@ -100,18 +103,28 @@ def test_stop_at_the_transport_not_at_worker_start(directory, action, concurrenc
         assert len(set(d.writes)) == len(d.writes) == 30
 
 
-def test_pause_between_disable_and_revoke(directory):
+@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize("concurrency", [1, 8, 20])
+def test_pause_between_disable_and_revoke(directory, cancel, concurrency):
     d = directory
     d.hold.clear()
     try:
-        tid = d.job(1, revoke_sessions=True).json()['id']
+        tid = d.job(1, concurrency=concurrency, revoke_sessions=True).json()['id']
         assert d.entered.wait(3)
+        assert d.api.post(f'/api/tasks/{tid}/pause').is_success
         assert d.api.post(f'/api/tasks/{tid}/pause').is_success
     finally:
         d.hold.set()
     assert settled(d, tid)['status'] == 'paused'
     assert d.writes == [('PATCH', '/users/uid-0')]
-    assert d.api.post(f'/api/tasks/{tid}/resume').is_success
+    if cancel:
+        assert d.api.post(f'/api/tasks/{tid}/cancel').is_success
+        result = settled(d, tid)
+        assert result['confirmed_fail_count'] == 1 and not result['unprocessed_count']
+        assert "会话未撤销" in result['recent_items'][0]['message']
+        assert d.api.post(f'/api/tasks/{tid}/retry-failed').is_success
+    else:
+        assert d.api.post(f'/api/tasks/{tid}/resume').is_success
     assert settled(d, tid)['success_count'] == 1
     assert d.writes == [('PATCH','/users/uid-0'), ('POST','/users/uid-0/revokeSignInSessions')]
 
@@ -216,6 +229,7 @@ def test_restart_with_inflight_and_many_holds(directory):
     url = f'/api/tasks/{tid}'
     first = d.api.get(url + '?item_status=review').json()
     second = d.api.get(url + '?item_status=review&item_page=2').json()
+    assert first['status'] == 'completed' and first['status_label'] == '待核实'
     assert first['pending_review'] == 121 and first['item_pages'] == 2
     assert len({item['id'] for item in first['recent_items'] + second['recent_items']}) == 121
     assert d.api.delete(url).status_code == 409
@@ -259,9 +273,10 @@ def test_unknown_status_checked_then_manual_no_automatic_replay(directory):
 
 
 @pytest.mark.parametrize('phase', ['token', 'backoff'])
-def test_stop_during_wait(directory, phase):
+@pytest.mark.parametrize("concurrency", [1, 8, 20])
+def test_stop_during_wait(directory, phase, concurrency):
     d = directory
-    tid = d.job(1, auto=False).json()['id']
+    tid = d.job(30, concurrency=concurrency, auto=False).json()['id']
     if phase == 'token':
         graph_client.invalidate_org_token(d.org)
         d.token_delay = .3
@@ -277,4 +292,52 @@ def test_stop_during_wait(directory, phase):
     assert d.api.post(url+'/cancel').is_success
     result = settled(d, tid)
     assert len(d.writes) == count == (1 if phase == 'backoff' else 0)
-    assert result['unprocessed_count'] == 1 and not result['pending_review']
+    assert result['unprocessed_count'] == 30 and not result['pending_review']
+
+
+def test_incomplete_license_outcome_blocks_retry(directory):
+    d = directory
+    d.response = "timeout"
+    tid = d.job(1, kind="batch_license", add_sku_ids=["a", "b"]).json()["id"]
+    item = settled(d, tid)["recent_items"][0]
+    path = f"/api/tasks/{tid}/items/{item['id']}"
+    states = []
+    d.people["m0@team.example"]["licenseAssignmentStates"] = states
+    assert d.api.get(path + "/check").json()["can_retry"]
+    states.append({"skuId":"a","assignedByGroup":None,"state":"Active"})
+    check = d.api.get(path + "/check").json()
+    assert not check["can_retry"] and not check["can_apply"]
+    assert d.api.post(path + "/resolve", json={"outcome":"not_applied","note":"再次核实"}).status_code == 409
+    states.append({"skuId":"b","assignedByGroup":None,"state":"Active"})
+    assert d.api.get(path + "/check").json()["can_apply"]
+    assert len(d.writes) == 1
+
+
+def test_country_read_coalesces_with_concurrent_license_workers(directory):
+    d = directory
+    for row in d.people.values():
+        row["usageLocation"] = None
+    tid = d.job(8, kind="batch_license", add_sku_ids=["sku"]).json()["id"]
+    assert settled(d, tid)["success_count"] == 8
+    assert d.reads.count("/organization") == 1
+    assert len(d.writes) == 16
+
+
+def test_preview_reuses_reviewed_ids_only_for_the_same_list(directory):
+    d = directory
+    path = '/api/tasks/preview-targets'
+    args = {'org_id': d.org, 'upn_text': 'm1@team.example'}
+    stale = {**args, 'expected_ids': {'M1@team.example': 'previous-employee'}}
+    assert d.api.post(path, json=stale).status_code == 409
+    result = d.api.post(path, json={**args, 'expected_ids': {'m1@team.example': 'uid-1'}})
+    assert result.is_success and result.json()['sample'][0]['id'] == 'uid-1'
+    args.update(task_type='batch_status', name='bound', auto_start=False,
+                config={'account_enabled': False}, review_token=result.json()['review_token'])
+    assert d.api.post('/api/tasks', json={**args, 'upn_text':'m2@team.example'}).status_code == 409
+    d.people['m1@team.example']['id'] = 'other'
+    saved = d.api.post('/api/tasks', json=args)
+    assert saved.is_success
+    assert d.api.post('/api/tasks', json=args).status_code == 409
+    tid = saved.json()['id']
+    assert d.api.post(f'/api/tasks/{tid}/start').is_success
+    assert settled(d, tid)['confirmed_fail_count'] == 1 and not d.writes

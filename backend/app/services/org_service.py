@@ -17,7 +17,7 @@ from app.db.models import BatchTask, BatchTaskItem, Organization, OrganizationSn
 from app.services.cache import get_or_load_async, invalidate_org_cache, org_cache
 from app.services.graph_client import GraphAPIError, GraphCredentials, graph_client
 from app.services.sku_service import get_sku_map
-from app.services.overview import config_version, mark_unavailable, save_snapshot
+from app.services.overview import config_version, list_overview, mark_unavailable, refresh_counts, save_snapshot
 from app.services.fleet import start_scan
 
 CAPABILITY_STATUS_LABELS: Dict[str, str] = {
@@ -264,11 +264,16 @@ def update_organization(
     return org
 
 
-def check_org_tasks(db: Session, org_id: str) -> None:
-    unresolved = db.scalar(select(BatchTask.id).join(BatchTaskItem).where(
-        BatchTask.org_id == org_id,
+def unresolved_tasks():
+    return select(BatchTaskItem.task_id).where(
         (func.json_extract(BatchTaskItem.extra_json, "$.uncertain") == 1)
         | (func.json_extract(BatchTaskItem.extra_json, "$.in_flight") == 1),
+    )
+
+
+def check_org_tasks(db: Session, org_id: str) -> None:
+    unresolved = db.scalar(select(BatchTask.id).where(
+        BatchTask.org_id == org_id, BatchTask.id.in_(unresolved_tasks()),
     ).limit(1))
     if unresolved is not None:
         raise ValueError(f"任务 #{unresolved} 有处理中或待核实记录，请先核对再修改组织")
@@ -1043,6 +1048,68 @@ async def get_org_skus(org_id: str, force_refresh: bool = False) -> List[Dict[st
 _SUMMARY_COUNTED_ROLES = {"Global Administrator", "Privileged Role Administrator"}
 
 
+async def get_card_summary(org_id: str) -> Dict[str, Any]:
+    """The visible card requires the user count and active seats, not a role scan."""
+    with db_session() as db:
+        items = list_overview(db, [org_id])
+    if not items:
+        raise ValueError("未找到指定组织")
+    current = items[0]
+    if not current["stale"]:
+        return {"overview": current}
+    creds, _ = get_org_credentials(org_id)
+    retry_at = _parse_iso_dt(current.get("retry_at"))
+    if retry_at and retry_at > utcnow():
+        if current.get("throttled"):
+            raise graph_client._rate_error((retry_at - utcnow()).total_seconds())
+        raise GraphAPIError("上次更新未成功，请稍后刷新概况")
+    if not current.get("checked_at"):
+        return await get_tenant_summary(org_id, background=True)
+    previous = current["checked_at"]
+    pending = {}
+
+    async def load():
+        raw, count = await asyncio.gather(
+            get_subscribed(creds),
+            graph_client.request(creds, "GET", "/users/$count", extra_headers={"ConsistencyLevel": "eventual"}),
+            return_exceptions=True,
+        )
+        if isinstance(raw, BaseException):
+            raise raw
+        if isinstance(count, GraphAPIError) and count.status_code == 429:
+            raise count
+        if isinstance(count, BaseException) and not isinstance(count, GraphAPIError):
+            raise count
+        pending.update(skus=raw, count=int(count) if str(count).isdigit() else None, result={})
+        return pending["result"]
+
+    def publish():
+        with db_session() as db:
+            org = db.get(Organization, org_id)
+            if not org or config_version(org) != creds.config_version:
+                raise ValueError("组织配置已变化，请刷新")
+            cfg = get_alert_settings(db)
+            sku_map = get_sku_map(db)
+            licenses = enrich_skus_with_alerts(pending["skus"], [], sku_map, cfg)
+            pending["result"]["overview"] = refresh_counts(db, org, pending["count"], licenses,
+                                                             previous, cfg, sku_map)
+
+    def failed(exc):
+        if isinstance(exc, GraphAPIError):
+            delay = max(1, exc.retry_after, graph_client.cooldown(creds)) if exc.status_code == 429 else 60
+            with db_session() as db:
+                org = db.get(Organization, org_id)
+                row = db.get(OrganizationSnapshot, org_id)
+                if org and row and config_version(org) == creds.config_version and to_utc_iso(row.checked_at) == previous:
+                    mark_unavailable(db, org, utcnow() + timedelta(seconds=min(delay, 86400)), exc.status_code == 429)
+
+    response = await get_or_load_async(org_cache, f"{org_id}:card:{creds.config_version}", 0, load,
+                                       on_store=publish, on_failure=failed)
+    if not response.get("overview"):
+        raise ValueError("组织数据已变化，请刷新")
+    return response
+
+
 async def get_tenant_summary(org_id: str, force_refresh: bool = False, *, background=False) -> Dict[str, Any]:
     cache_key = f"{org_id}:summary"
     retry_key = f"{org_id}:inventory_backoff"
@@ -1056,12 +1123,12 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False, *, backgr
             return
         # Back off repeated automatic reads, but let a manual check recover immediately
         # when credentials or permissions have been corrected. Graph keeps its own gate.
-        delay = max(60, graph_client.cooldown(creds))
+        delay = max(60, exc.retry_after, graph_client.cooldown(creds))
         with db_session() as db:
             org = db.get(Organization, org_id)
             if not org or config_version(org) != creds.config_version:
                 return
-            mark_unavailable(db, org, utcnow() + timedelta(seconds=min(delay, 86400)))
+            mark_unavailable(db, org, utcnow() + timedelta(seconds=min(delay, 86400)), exc.status_code == 429)
         org_cache.delete(cache_key)
         org_cache.set(retry_key, True, ttl_seconds=delay)
 
@@ -1081,7 +1148,7 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False, *, backgr
         if "activated" in pending:
             org_cache.set(f"{org_id}:activated_roles", pending["activated"], ttl_seconds=300.0)
         if result["country_code"]:
-            org_cache.set(f"{org_id}:country_code", result["country_code"], ttl_seconds=3600.0)
+            org_cache.set(f"{org_id}:country_code:{pending['version']}", result["country_code"], ttl_seconds=3600.0)
 
     async def _load() -> Dict[str, Any]:
         creds, org_name = get_org_credentials(org_id)
@@ -1091,6 +1158,10 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False, *, backgr
         async def _safe(coro, default):
             try:
                 return await coro
+            except GraphAPIError as exc:
+                if exc.status_code == 429:
+                    raise
+                return default
             except Exception:
                 return default
 
@@ -1102,8 +1173,9 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False, *, backgr
             _safe(graph_client.get_all_pages(creds, "/directoryRoles"), None),
             return_exceptions=True,
         )
-        if isinstance(licenses, BaseException):
-            raise licenses
+        for response in (licenses, domains_payload, org_info, total_users_raw, roles_raw):
+            if isinstance(response, BaseException):
+                raise response
 
         # Warm activated_roles cache so switching to /users?meta skips extra Graph call
         if isinstance(roles_raw, list):

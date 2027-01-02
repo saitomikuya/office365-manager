@@ -33,6 +33,7 @@ from app.services.graph_client import (
 )
 from app.services.org_service import get_org_credentials
 from app.services.overview import config_version
+from app.services.task_recovery import settle_cancelled_steps
 from app.services.user_service import (
     _safe_mail_nickname,
     _read_by_id,
@@ -318,7 +319,7 @@ def serialize_task(task: BatchTask, pending_review=0, closed=0) -> Dict[str, Any
     unprocessed = max(0, task.total_count - task.processed_count - in_flight)
     skipped = unprocessed if status in ("completed", "cancelled") else 0
     label = TASK_STATUS_LABELS.get(status, status)
-    retry_after = max(0, math.ceil(cfg.get("_retry_at", 0) - time.time())) if status == "paused" else 0
+    retry_after = max(0, math.ceil(cfg.get("_retry_at", 0) - time.time())) if status in ("paused", "pending", "failed") else 0
     if retry_after:
         label = "限流等待"
     if status == "completed":
@@ -330,7 +331,7 @@ def serialize_task(task: BatchTask, pending_review=0, closed=0) -> Dict[str, Any
             label = "已人工处理"
         elif skipped:
             label = "部分未执行"
-    progress_percent = round(((task.processed_count + skipped) / task.total_count) * 100, 1) if task.total_count > 0 else 0
+    progress_percent = round((task.processed_count / task.total_count) * 100, 1) if task.total_count > 0 else 0
     return {
         "id": task.id,
         "name": task.name,
@@ -344,6 +345,7 @@ def serialize_task(task: BatchTask, pending_review=0, closed=0) -> Dict[str, Any
         "confirmed_fail_count": max(0, task.fail_count - pending_review),
         "closed_count": closed,
         "retry_after": retry_after,
+        "requires_new_task": not cfg.get("_scope") and task.task_type in ("batch_create_rule", "batch_create_csv"),
         "needs_recheck": (
             (not cfg.get("_scope") and task.task_type in ("batch_status", "batch_reset_password", "batch_license", "batch_delete"))
             or (task.task_type == "batch_delete" and (task.status == "pending" or cfg.get("_recheck_required"))
@@ -369,13 +371,14 @@ def serialize_task(task: BatchTask, pending_review=0, closed=0) -> Dict[str, Any
 
 
 def get_task_failure_summary(db: Session, task_id: int) -> List[Dict[str, Any]]:
+    reason = func.coalesce(func.nullif(BatchTaskItem.normalized_error, ""), BatchTaskItem.message)
     rows = db.execute(
-        select(BatchTaskItem.normalized_error, func.count(BatchTaskItem.id))
+        select(reason, func.count(BatchTaskItem.id))
         .where(BatchTaskItem.task_id == task_id, BatchTaskItem.status == "failed", ~uncertain_item())
-        .group_by(BatchTaskItem.normalized_error)
+        .group_by(reason)
         .order_by(desc(func.count(BatchTaskItem.id)))
     ).all()
-    return [{"reason": r[0] or "未知错误", "count": int(r[1])} for r in rows]
+    return [{"reason": normalize_error_message(r[0]) if r[0] else "未记录原因，请查看任务日志", "count": int(r[1])} for r in rows]
 
 
 def _encode_user_ref(ref: str) -> str:
@@ -710,6 +713,8 @@ class TaskEngine:
             wanted = None if initial and cfg.get("delete_all_normal") else list(snapshot)
             live = await list_normal_users_for_delete(org_id, cfg.get("exclude_upns") or [], wanted)
         except GraphAPIError as exc:
+            if exc.status_code == 429:
+                raise
             raise ValueError("角色核验未完成，已停止删除。" + exc.message) from exc
         current = {r["user_principal_name"].lower():r["id"] for r in live}
         if ((initial and cfg.get("delete_all_normal") and snapshot != current)
@@ -785,6 +790,7 @@ class TaskEngine:
                     state.cancel_event.set()
                 task.status = target
                 if cancel and not state:
+                    settle_cancelled_steps(db, task)
                     task.completed_at = utcnow()
                 task.updated_at = utcnow()
 
@@ -1102,8 +1108,8 @@ class TaskEngine:
 
                     try:
                         with task_dispatch(before_send, after_send):
-                            uid = extra.get("user_id")
-                            if verify_existing:
+                            uid = extra.get("user_id") if verify_existing else extra.get("created_id")
+                            if verify_existing or uid:
                                 info = live_users.get(uid)
                                 if not info or (info.get("userPrincipalName") or "").lower() != upn.lower():
                                     raise GraphAPIError("账号已移除、改名或更换对象，未执行。请重新核对名单。")
@@ -1251,6 +1257,8 @@ class TaskEngine:
                             message = "结果待核实，请勿重复提交。"
                         if extra.get("created_id"):
                             message = ("账号已创建，许可待核实。" if extra.get("uncertain") else "账号已创建，许可未分配。") + message
+                        if extra.get("location_updated"):
+                            message = ("地区已更新，许可待核实。" if extra.get("uncertain") else "地区已更新，许可未变更。") + message
                         if extra.get("status_updated"):
                             message = ("状态已更新，撤销会话待核实。" if extra.get("uncertain") else "状态已更新，会话未撤销。") + message
                     except Exception as exc:
@@ -1289,12 +1297,14 @@ class TaskEngine:
                 if state.cancel_event.is_set():
                     break
                 chunk = pending_ids[start:start + (15 if verify_existing else 64)]
-                if verify_existing:
+                if verify_existing or task_type in ("batch_create_rule", "batch_create_csv"):
+                    key = "user_id" if verify_existing else "created_id"
                     with db_session() as db:
-                        ids = [json.loads(extra)["user_id"] for extra in db.scalars(
-                            select(BatchTaskItem.extra_json).where(BatchTaskItem.id.in_(chunk))
-                        )]
-                    live_users = await _read_by_id(creds, ids, fields)
+                        ids = [uid for uid in db.scalars(
+                            select(func.json_extract(BatchTaskItem.extra_json, f"$.{key}"))
+                            .where(BatchTaskItem.id.in_(chunk))
+                        ) if uid]
+                    live_users = await _read_by_id(creds, ids, fields) if ids else {}
                 results = await asyncio.gather(*(_worker(iid) for iid in chunk), return_exceptions=True)
                 for result in results:
                     if isinstance(result, BaseException):
@@ -1317,17 +1327,7 @@ class TaskEngine:
                     task = db.get(BatchTask, task_id)
                     if task:
                         if task.status == "cancelled":
-                            # Preserve the precise side effects of interrupted two-step operations.
-                            partial = db.scalars(select(BatchTaskItem).where(
-                                BatchTaskItem.task_id == task_id, BatchTaskItem.status == "pending",
-                                BatchTaskItem.message.is_not(None),
-                            )).all()
-                            for item in partial:
-                                item.status = "failed"
-                                item.normalized_error = item.message
-                                item.processed_at = utcnow()
-                                task.processed_count += 1
-                                task.fail_count += 1
+                            settle_cancelled_steps(db, task)
                             task.completed_at = utcnow()
                         elif task.processed_count >= task.total_count or (
                             task.status == "running" and not state.cancel_event.is_set()

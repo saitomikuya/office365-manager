@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import { useState } from 'react'
 import { Copy, Eye, EyeOff, RefreshCw } from 'lucide-react'
 import { IconButton, Input } from '../ui'
 import { copyToClipboard, generateRandomPassword } from '../utils/format'

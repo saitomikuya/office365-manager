@@ -95,12 +95,18 @@ def test_role_group_block_and_snapshot(auth_client, create_sample_org, monkeypat
     assert not calls
 
 
-def test_partial_license_failure_and_replay(auth_client, create_sample_org, monkeypatch):
+@pytest.mark.parametrize("renamed", [False, True])
+def test_partial_license_failure_and_replay(auth_client, create_sample_org, monkeypatch, renamed):
     org=create_sample_org()["id"]
     calls=[]
+    created=[]
     async def req(creds,method,path,**kw):
+        if method == "GET" and path == "/users":
+            assert "one" in kw["params"]["$filter"]
+            return {"value":[{"id":"one","userPrincipalName":"other@test.example" if renamed else created[0]}]}
         calls.append(path)
         if path == "/users":
+            created.append(kw["json_body"]["userPrincipalName"])
             return {"id":"one"}
         if path.endswith("/assignLicense") and calls.count(path)==1:
             raise GraphAPIError("no seats",400)
@@ -127,8 +133,9 @@ def test_partial_license_failure_and_replay(auth_client, create_sample_org, monk
     assert post(path+"/credentials",json={"password":"wrong"}).status_code==400
     assert pw in post(path+"/credentials",json={"password":"Test-Workspace#18"}).text
     assert post(path+"/retry-failed").status_code==200
-    assert finish(auth_client,tid)["success_count"]==1
-    assert calls.count("/users")==1 and calls.count("/users/one/assignLicense")==2
+    assert finish(auth_client,tid)["success_count"] == (0 if renamed else 1)
+    assert calls.count("/users")==1
+    assert calls.count("/users/one/assignLicense") == (1 if renamed else 2)
 
 
 def test_retry_never_starts_cancelled_pending(auth_client,create_sample_org,monkeypatch, task_directory):

@@ -5,6 +5,9 @@ import type {
   BatchPermissionCheckResult,
   BatchTask,
   BatchTaskDetail,
+  TaskItemFilter,
+  TaskOutcome,
+  TargetPreview,
   CsvPreviewResult,
   DashboardData,
   DeletedUser,
@@ -12,6 +15,7 @@ import type {
   Organization,
   OrgMeta,
   Overview,
+  OverviewIndexRow,
   Scan,
   ScanKind,
   OrgPermissionCheckResult,
@@ -51,7 +55,7 @@ function trackInflight(delta: 1 | -1) {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, public retryAfter = 0) {
     super(message)
     this.status = status
   }
@@ -67,11 +71,38 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
 }
 
+const cooldowns = new Map<string, number>()
+export function retrySeconds(orgId: string) {
+  const until = cooldowns.get(orgId) || 0
+  if (until <= Date.now()) {
+    cooldowns.delete(orgId)
+    return 0
+  }
+  return Math.ceil((until - Date.now()) / 1000)
+}
+
+// Translate the server's relative wait once, including when this page is later read from cache.
+function withDeadline<T extends BatchTask>(task: T): T {
+  return task.retry_after ? { ...task, retryUntil: Date.now() + task.retry_after * 1000 } : task
+}
+
+function readDelay(resp: Response) {
+  const raw = resp.headers.get('Retry-After')
+  if (!raw) return 0
+  const delay = /^\d+$/.test(raw) ? Number(raw) : (Date.parse(raw) - Date.now()) / 1000
+  return Number.isFinite(delay) ? Math.max(1, Math.ceil(delay)) : 0
+}
+
+function isRead(path: string, method?: string) {
+  const endpoint = path.split('?')[0]
+  return !method || method === 'GET' || /\/(check-availability|badges|preview-delete|preview-targets|preview-csv|credentials|export|test-credentials)$/.test(endpoint)
+}
+
 // Transport replays of a single submission retain the same key. Never retry a write on a read timeout.
 const writes = new Set<string>()
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const method = options.method || 'GET'
-  if (method === 'GET' || path.endsWith('/check-availability')) return send<T>(path, options)
+  if (isRead(path, method)) return send<T>(path, options)
   const key = method + ':' + path
   if (writes.has(key)) throw new ApiError(409, '正在处理，请勿重复提交')
   const operationId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
@@ -83,7 +114,10 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 }
 
-async function send<T>(path: string, options: RequestInit): Promise<T> {
+async function fetchResponse(path: string, options: RequestInit): Promise<Response> {
+  const org = path.match(/^\/api\/orgs\/([^/?]+)\/(?:summary|meta|users|deleted-users|domains|roles|skus|check-permissions|test)\b/)?.[1]
+  const remaining = org ? retrySeconds(org) : 0
+  if (remaining) throw new ApiError(429, '此组织暂缓，约 ' + remaining + ' 秒后可继续。', remaining)
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string> | undefined),
   }
@@ -101,7 +135,7 @@ async function send<T>(path: string, options: RequestInit): Promise<T> {
     })
   } catch (err: any) {
     if (err?.name === 'AbortError') throw err
-    if (options.method && !path.includes('/auth/') && !path.endsWith('/check-availability')) {
+    if (!isRead(path, options.method) && !path.includes('/auth/')) {
       throw new ApiError(0, '连接中断，操作结果待核实。请先刷新查看，勿重复提交。')
     }
     throw new ApiError(0, friendlyError(err?.message || 'NetworkError'))
@@ -116,7 +150,7 @@ async function send<T>(path: string, options: RequestInit): Promise<T> {
 
   if (!resp.ok) {
     let msg = resp.status >= 500 ? '服务暂时无法响应，请稍后重试' : '请求未完成，请检查输入'
-    const raw = await resp.text()
+    const raw = await resp.text().catch(() => '')
     try {
       const data = JSON.parse(raw)
       const detail = data.detail ?? data.message
@@ -125,82 +159,38 @@ async function send<T>(path: string, options: RequestInit): Promise<T> {
     } catch {
       if (raw && !raw.includes('<') && raw.length < 100 && resp.status < 500) msg = raw
     }
-    throw new ApiError(resp.status, friendlyError(msg))
+    const delay = readDelay(resp)
+    if (resp.status === 429 && org && delay) {
+      cooldowns.set(org, Math.max(cooldowns.get(org) || 0, Date.now() + delay * 1000))
+    }
+    throw new ApiError(resp.status, friendlyError(msg), delay)
   }
 
+  return resp
+}
+
+async function send<T>(path: string, options: RequestInit): Promise<T> {
+  const resp = await fetchResponse(path, options)
   if (resp.status === 204) return {} as T
-  return resp.json() as Promise<T>
+  try {
+    return await resp.json() as T
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw err
+    if (!isRead(path, options.method) && !path.includes('/auth/')) {
+      throw new ApiError(0, '未收到完整结果。请先核实操作是否生效，勿重复提交。')
+    }
+    throw new ApiError(0, '读取结果不完整，请刷新后重试。')
+  }
 }
 
 export async function requestText(path: string, options: RequestInit = {}): Promise<string> {
-  const headers: Record<string, string> = {
-    ...(options.headers as Record<string, string> | undefined),
-  }
-  if (options.body && !(options.body instanceof FormData) && !headers['Content-Type']) {
-    headers['Content-Type'] = 'application/json'
-  }
-  let resp: Response
-  trackInflight(1)
-  try {
-    resp = await fetch(path, {
-      credentials: 'include',
-      ...options,
-      headers,
-    })
-  } catch (err: any) {
-    if (err?.name === 'AbortError') throw err
-    if (options.method && !path.includes('/auth/') && !path.endsWith('/check-availability')) {
-      throw new ApiError(0, '连接中断，操作结果待核实。请先刷新查看，勿重复提交。')
-    }
-    throw new ApiError(0, friendlyError(err?.message || 'NetworkError'))
-  } finally {
-    trackInflight(-1)
-  }
-
-  if (resp.status === 401 && !path.includes('/api/auth/login') && !path.startsWith('/api/public/')) {
-    onUnauthorized?.()
-    throw new ApiError(401, '未登录或会话已过期，请重新登录')
-  }
-
-  if (!resp.ok) {
-    let msg = resp.status >= 500 ? '服务暂时无法响应，请稍后重试' : '请求未完成，请检查输入'
-    const raw = await resp.text()
-    try {
-      const data = JSON.parse(raw)
-      const detail = data.detail ?? data.message
-      if (typeof detail === 'string') msg = detail
-      if (Array.isArray(detail)) msg = '部分字段格式不正确，请检查后重新提交'
-    } catch {
-      if (raw && !raw.includes('<') && raw.length < 100 && resp.status < 500) msg = raw
-    }
-    throw new ApiError(resp.status, friendlyError(msg))
-  }
-  return resp.text()
+  const resp = await fetchResponse(path, options)
+  return resp.text().catch(() => { throw new ApiError(0, '内容未读完，请重新获取。') })
 }
 
 export async function downloadFile(path: string, fallbackName: string, extra: RequestInit = {}) {
-  trackInflight(1)
-  let resp: Response
-  try {
-    resp = await fetch(path, { credentials: 'include', ...extra })
-  } finally {
-    trackInflight(-1)
-  }
-  if (resp.status === 401) {
-    onUnauthorized?.()
-    throw new ApiError(401, '未登录或会话已过期')
-  }
-  if (!resp.ok) {
-    let msg = '下载失败'
-    try {
-      const data = await resp.json()
-      msg = data.detail || msg
-    } catch {
-      // ignore
-    }
-    throw new ApiError(resp.status, friendlyError(msg))
-  }
-  const blob = await resp.blob()
+  const resp = await fetchResponse(path, extra)
+  const blob = await resp.blob().catch(() => { throw new ApiError(0, '文件未下载完整，请重新下载。') })
   const disposition = resp.headers.get('Content-Disposition') || ''
   let filename = fallbackName
   const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)
@@ -242,10 +232,33 @@ export const api = {
     }),
 
   // Dashboard
-  dashboard: (signal?: AbortSignal) => request<DashboardData>('/api/dashboard', { signal }),
+  dashboard: async (signal?: AbortSignal): Promise<DashboardData> => {
+    const { overview_index, ...data } = await request<DashboardData & { overview_index: OverviewIndexRow[] }>(
+      '/api/dashboard?compact=true', { signal },
+    )
+    for (const [id, checked, stale, users, alerts, renewal, pending, incomplete, retry] of overview_index) {
+      data.overview.push({
+        id, checked_at: checked ? new Date(checked * 1000).toISOString() : null, stale: !!stale,
+        total_users: users, alerts: alerts ?? undefined, renewal_days: renewal, pending, incomplete, retry_at: retry,
+        indexed: true,
+      })
+    }
+    return data
+  },
+  activity: (signal?: AbortSignal) =>
+    request<Pick<DashboardData, 'task_stats' | 'recent_tasks'>>('/api/dashboard/activity', { signal }),
 
   // Organizations
-  listOrgs: () => request<Organization[]>('/api/orgs'),
+  listOrgs: async (signal?: AbortSignal): Promise<Organization[]> => {
+    const { columns, rows } = await request<{ columns: (keyof Organization)[]; rows: unknown[][] }>('/api/orgs/index', { signal })
+    return rows.map(row => {
+      const org = Object.fromEntries(columns.map((field, i) => [field, row[i]])) as unknown as Organization
+      return {
+        ...org, cloud_env_label: org.cloud_env === 'china' ? '世纪互联' : '国际版',
+        api_checked_at: null, api_last_error: null, updated_at: null, created_at: null,
+      }
+    })
+  },
   createOrg: (body: {
     name: string
     cloud_env: 'global' | 'china'
@@ -293,6 +306,8 @@ export const api = {
     fd.append('file', file)
     return request<{ added: number; errors: string[]; names?: string[] }>(preview ? '/api/orgs/import?preview=true' : '/api/orgs/import', { method: 'POST', body: fd })
   },
+  getCard: (orgId: string, signal: AbortSignal) =>
+    request<{ overview: Overview; organization?: Organization }>('/api/orgs/' + orgId + '/summary?background=true&compact=true', { signal }),
   getOrgSummary: (orgId: string, refresh = false, signal?: AbortSignal, background = false) => {
     const qs = new URLSearchParams()
     if (refresh) qs.set('refresh', 'true')
@@ -325,6 +340,10 @@ export const api = {
     }),
 
   // Users
+  userBadges: (orgId: string, ids: string[], refresh: boolean, signal: AbortSignal) =>
+    request<{ roles: Record<string, UserRow['roles']>; roles_unknown: boolean; sku_names: Record<string, string> }>(
+      '/api/orgs/' + orgId + '/users/badges', { method: 'POST', body: JSON.stringify({ ids, refresh }), signal },
+    ),
   listUsers: (
     orgId: string,
     params: {
@@ -340,6 +359,7 @@ export const api = {
     signal?: AbortSignal,
   ) => {
     const qs = new URLSearchParams()
+    qs.set('defer_badges', 'true')
     qs.set('expanded', String(!!params.expanded))
     if (params.search) qs.set('search', params.search)
     if (params.role_id) qs.set('role_id', params.role_id)
@@ -432,27 +452,19 @@ export const api = {
     if (params?.search) qs.set('search', params.search)
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return request<PaginatedResponse<BatchTask>>(`/api/tasks${suffix}`, { signal })
+      .then(data => ({ ...data, items: data.items.map(t => withDeadline(t)) }))
   },
   getDeletionTargets: (id: number, retry: boolean, signal: AbortSignal) =>
     request<string[]>('/api/tasks/' + id + '/deletion-targets?retry=' + retry, { signal }),
   getTaskDetail: (
     taskId: number,
     signal?: AbortSignal,
-    filter: boolean | 'all' | 'success' | 'failed' | 'review' = false,
+    filter: TaskItemFilter = 'all',
+    page = 1,
   ) => {
-    const qs = new URLSearchParams()
-    if (filter === 'review' || filter === 'failed') {
-      qs.set('item_status', filter === 'review' ? 'review' : 'retryable')
-    } else if (filter === true) {
-      qs.set('failed_only', 'true')
-      qs.set('item_status', 'failed')
-    } else if (filter === 'success') {
-      qs.set('failed_only', 'false')
-      qs.set('item_status', 'success')
-    } else {
-      qs.set('failed_only', 'false')
-    }
-    return request<BatchTaskDetail>(`/api/tasks/${taskId}?${qs.toString()}`, { signal })
+    const qs = new URLSearchParams({ item_page: String(page), item_limit: '100' })
+    if (filter !== 'all') qs.set('item_status', filter === 'failed' ? 'retryable' : filter)
+    return request<BatchTaskDetail>(`/api/tasks/${taskId}?${qs.toString()}`, { signal }).then(t => withDeadline(t))
   },
   createTask: (body: Record<string, any>) =>
     request<BatchTask>('/api/tasks', { method: 'POST', body: JSON.stringify(body) }),
@@ -472,12 +484,24 @@ export const api = {
     fd.append('default_sku_ids', defaultSkuIds.join(','))
     return request<CsvPreviewResult>('/api/tasks/preview-csv', { method: 'POST', body: fd })
   },
-  previewDelete: (org_id: string, exclude_upns: string[], upn_text?: string) =>
-    request<{
-      review_token: string
-      count: number
-      sample: { id: string; display_name: string; user_principal_name: string }[]
-    }>('/api/tasks/preview-delete', { method: 'POST', body: JSON.stringify({ org_id, exclude_upns, upn_text }) }),
+  previewTargets: (org_id: string, upn_text: string, expected_ids?: Record<string, string>) =>
+    request<TargetPreview>('/api/tasks/preview-targets', {
+      method: 'POST', body: JSON.stringify({ org_id, upn_text, expected_ids }),
+    }),
+  previewDelete: (org_id: string, exclude_upns: string[], upn_text?: string, expected_ids?: Record<string, string>) =>
+    request<TargetPreview>('/api/tasks/preview-delete', {
+      method: 'POST', body: JSON.stringify({ org_id, exclude_upns, upn_text, expected_ids }),
+    }),
+  recheckTask: (id: number, signal?: AbortSignal) =>
+    request<TargetPreview>(`/api/tasks/${id}/recheck`, { method: 'POST', body: '{}', signal }),
+  confirmTargets: (id: number, review_token: string) =>
+    request<{ ok: boolean }>(`/api/tasks/${id}/recheck`, { method: 'POST', body: JSON.stringify({ review_token }) }),
+  checkTaskItem: (id: number, item: number, signal: AbortSignal) =>
+    request<{ message: string; can_apply: boolean; can_retry: boolean }>(`/api/tasks/${id}/items/${item}/check`, { signal }),
+  resolveTaskItem: (id: number, item: number, outcome: TaskOutcome, note: string) =>
+    request<{ ok: boolean }>(`/api/tasks/${id}/items/${item}/resolve`, {
+      method: 'POST', body: JSON.stringify({ outcome, note }),
+    }),
 
   // Settings, SKUs, Audit
   getSettings: () => request<Record<string, string>>('/api/settings'),

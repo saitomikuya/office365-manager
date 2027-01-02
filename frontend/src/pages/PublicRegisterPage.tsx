@@ -64,6 +64,23 @@ function loadTurnstileScript(): Promise<void> {
 
 export function PublicRegisterPage() {
   const { slug = '' } = useParams<{ slug: string }>()
+  return <Register key={slug} slug={slug} />
+}
+
+// Retain only the fact that a submission may be outstanding in this tab.
+// Never persist an account identifier, registration code, or password.
+function markPending(slug: string, pending: boolean) {
+  try {
+    const key = 'register:pending:' + slug
+    if (pending) sessionStorage.setItem(key, '1')
+    else sessionStorage.removeItem(key)
+  } catch { /* The in-memory guard still protects this page. */ }
+}
+function pendingInTab(slug: string) {
+  try { return sessionStorage.getItem('register:pending:' + slug) === '1' } catch { return false }
+}
+
+function Register({ slug }: { slug: string }) {
   const [config, setConfig] = useState<PublicRegisterConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -82,7 +99,8 @@ export function PublicRegisterPage() {
 
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
-  const [awaitingReview, setAwaitingReview] = useState(false)
+  const [awaitingReview, setAwaitingReview] = useState(() => pendingInTab(slug))
+  const [reviewed, setReviewed] = useState(false)
   const [successData, setSuccessData] = useState<PublicRegisterSubmitResult | null>(null)
   const [copiedKey, setCopiedKey] = useState<string>('')
 
@@ -108,7 +126,6 @@ export function PublicRegisterPage() {
     setCheckResult(null)
     setCheckError('')
     setSubmitError('')
-    setAwaitingReview(false)
     setTurnstileToken('')
     setTurnstileLoadError('')
     api.publicRegister
@@ -276,6 +293,7 @@ export function PublicRegisterPage() {
     }
 
     setSubmitting(true)
+    markPending(slug, true)
     try {
       const res = await api.publicRegister.submit(config.slug, {
         code: cleanCode,
@@ -285,12 +303,22 @@ export function PublicRegisterPage() {
         password: config.password_mode === 'user_defined' ? password : undefined,
         turnstile_token: config.turnstile_enabled ? turnstileToken : undefined,
       })
+      markPending(slug, false)
       setSuccessData(res)
+      setPassword('')
+      setConfirmPassword('')
+      setCode('')
     } catch (err: any) {
       const status = err instanceof ApiError ? err.status : 0
       const message = err?.message || '注册未完成，请联系管理员'
       const held = /待核实|尚未确认|已保留|请勿重复|正在核实/.test(message)
       const uncertain = held || !status || status === 408 || (status >= 500 && !/未消耗|余量不足|未配置|未通过/.test(message))
+      markPending(slug, uncertain)
+      if (uncertain) {
+        setPassword('')
+        setConfirmPassword('')
+        setCode('')
+      }
       setAwaitingReview(uncertain)
       setSubmitError(uncertain && !held ? '未收到完整结果，请联系管理员核实。请勿重复提交。' : message)
       if (uncertain || status === 409) setCheckResult(null)
@@ -337,9 +365,22 @@ export function PublicRegisterPage() {
             <section role="alert" className="space-y-3 text-center py-6">
               <AlertTriangle size={32} className="mx-auto text-amber-700" />
               <h1 className="font-semibold text-xl text-slate-900">注册结果待核实</h1>
-              <p className="font-mono break-all text-sm">{prefix.trim()}@{effectiveDomain}</p>
-              <p className="text-sm text-slate-600">{submitError}</p>
-              <p className="text-sm text-slate-600">请将账号告知管理员，不要发送密码或重复注册。</p>
+              {prefix && <p className="font-mono break-all text-sm">{prefix.trim()}@{effectiveDomain}</p>}
+              <p className="text-sm text-slate-600">{submitError || '上次提交尚未确认，请联系管理员核实。'}</p>
+              <p className="text-sm text-slate-600">只需提供账号，切勿发送密码。</p>
+              <details className="text-left text-sm border-t border-slate-200 pt-3">
+                <summary className="cursor-pointer py-2">管理员已确认可以重新注册</summary>
+                <label className="flex items-center gap-2 py-2">
+                  <input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} />
+                  已确认上次申请没有创建账号
+                </label>
+                <Button disabled={!reviewed} onClick={() => {
+                  setReviewed(false)
+                  setAwaitingReview(false)
+                  setSubmitError('')
+                  markPending(slug, false)
+                }}>返回填写</Button>
+              </details>
             </section>
           ) : successData ? (
             <div className="space-y-6">

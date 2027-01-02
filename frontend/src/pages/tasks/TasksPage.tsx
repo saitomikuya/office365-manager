@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ChevronLeft,
@@ -7,11 +7,8 @@ import {
   ExternalLink,
   ListTodo,
   MoreHorizontal,
-  Pause,
-  Play,
   Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   Square,
   Trash2,
@@ -25,7 +22,6 @@ import { useOrg } from '../../context/OrgContext'
 import { useDebouncedValue, useMedia } from '../../lib/hooks'
 import { invalidate, useQuery } from '../../lib/query'
 import {
-  Badge,
   Button,
   Card,
   ConfirmDialog,
@@ -43,19 +39,13 @@ import {
 import { formatDateTime } from '../../utils/format'
 import { TASK_TYPES, TaskWizard } from './TaskWizard'
 
-const STATUS_TONE: Record<string, 'neutral' | 'primary' | 'warning' | 'success' | 'danger'> = {
-  pending: 'neutral',
-  running: 'primary',
-  paused: 'warning',
-  completed: 'success',
-  cancelled: 'neutral',
-  failed: 'danger',
-}
+import { OrgTargetPicker } from '../../components/OrgTargetPicker'
+import { isActiveTask, TaskAction, TaskCounts, TaskStatus } from './TaskControls'
 
 const VALID_TYPES = new Set<string>(TASK_TYPES.map((t) => t.value))
 
 export function TasksPage() {
-  const { orgs, activeOrgId, activeOrg, loading: loadingOrgs } = useOrg()
+  const { orgs, loading: loadingOrgs } = useOrg()
   const { showToast } = useToast()
   const navigate = useNavigate()
   const location = useLocation()
@@ -78,6 +68,7 @@ export function TasksPage() {
   const [busyId, setBusyId] = useState<number | null>(null)
 
   // Wizard
+  const [choosing, setChoosing] = useState(false)
   const [wizardOpen, setWizardOpen] = useState(false)
   const [wizardOrgId, setWizardOrgId] = useState('')
   const [wizardType, setWizardType] = useState<BatchTaskType | undefined>(undefined)
@@ -102,7 +93,7 @@ export function TasksPage() {
     {
       staleTime: 10_000,
       keepPrevious: false,
-      refetchInterval: (d) => (d.items.some((t) => t.status === 'running') ? 3_000 : 30_000),
+      refetchInterval: (d) => (d.items.some(isActiveTask) ? 3_000 : 30_000),
     },
   )
 
@@ -117,11 +108,11 @@ export function TasksPage() {
   useEffect(() => {
     if (!orgs.length || handoffDone.current) return
     const newParam = searchParams.get('new')
-    const orgParam = searchParams.get('org') || activeOrgId || orgs[0]?.id || ''
+    const orgParam = searchParams.get('org') || (orgs.length === 1 ? orgs[0].id : '')
     if (newParam) {
       handoffDone.current = true
       navigate(location.pathname, { replace: true })
-      if (!orgs.some(o => o.id === orgParam)) {
+      if (orgParam && !orgs.some(o => o.id === orgParam)) {
         showToast('找不到指定组织，请重新选择。', 'warning')
         return
       }
@@ -134,7 +125,8 @@ export function TasksPage() {
         setWizardStep(1)
       }
       setWizardUpns(undefined)
-      setWizardOpen(true)
+      if (orgParam) setWizardOpen(true)
+      else setChoosing(true)
       return
     }
     const state = location.state as { orgId?: string; upns?: string[]; kind?: BatchTaskType } | null
@@ -147,14 +139,17 @@ export function TasksPage() {
       setWizardUpns(state.upns.join('\n'))
       setWizardOpen(true)
     }
-  }, [location.state, location.pathname, searchParams, orgs, activeOrgId, navigate])
+  }, [location.state, location.pathname, searchParams, orgs, navigate, showToast])
 
-  const openNewWizard = () => {
-    setWizardOrgId(activeOrgId || orgs[0]?.id || '')
-    setWizardType(undefined)
-    setWizardStep(1)
+  const openNewWizard = (kind?: BatchTaskType) => {
+    const target = orgs.find(o => o.id === orgFilter) || (orgs.length === 1 ? orgs[0] : undefined)
+    setWizardType(kind)
+    setWizardStep(kind ? 2 : 1)
     setWizardUpns(undefined)
-    setWizardOpen(true)
+    if (target) {
+      setWizardOrgId(target.id)
+      setWizardOpen(true)
+    } else setChoosing(true)
   }
 
   const runAction = async (taskId: number, action: 'start' | 'pause' | 'resume' | 'cancel' | 'retry') => {
@@ -165,7 +160,7 @@ export function TasksPage() {
       else if (action === 'resume') await api.resumeTask(taskId)
       else if (action === 'retry') await api.retryFailedTask(taskId)
       else await api.cancelTask(taskId)
-      showToast('已提交', 'success')
+      showToast(action === 'cancel' || action === 'pause' ? '已停止发出新请求，正在核对已发出的结果。' : '任务已提交', 'success')
       setCancelTarget(null)
       setReviewTarget(null)
       invalidate('dashboard:')
@@ -173,6 +168,8 @@ export function TasksPage() {
       invalidate('task:')
     } catch (err: any) {
       showToast(err.message || '操作失败', 'error')
+      setReviewTarget(null)
+      invalidate('tasks:')
     } finally {
       setBusyId(null)
     }
@@ -212,7 +209,7 @@ export function TasksPage() {
         meta={data?.total ? `共 ${data.total} 个任务` : undefined}
         actions={
           orgs.length > 0 && showFilters ? (
-            <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={openNewWizard}>
+            <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => openNewWizard()}>
               新建任务
             </Button>
           ) : undefined
@@ -295,12 +292,12 @@ export function TasksPage() {
           orgs.length === 0 ? (
             <EmptyState
               icon={<ListTodo className="w-5 h-5" />}
-              title="先接入一个组织"
+              title="接入第一个组织"
               description="连接 Microsoft 365 后即可批量创建用户、改密或分配许可。"
               actions={
                 <>
                   <Button size="sm" variant="primary" onClick={() => setOrgFormOpen(true)}>
-                    新增组织
+                    手动接入
                   </Button>
                   <Button size="sm" variant="secondary" onClick={() => setOrgImportOpen(true)}>
                     导入配置
@@ -322,7 +319,7 @@ export function TasksPage() {
             <div className="p-3.5 sm:p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-semibold text-base">选择批量操作</h2>
-                <span className="text-xs text-slate-500 truncate">目标组织 · {activeOrg?.name}</span>
+                <span className="text-xs text-slate-500 truncate">{orgs.length === 1 ? orgs[0].name : '选择操作后指定组织'}</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
                 {TASK_TYPES.map((t) => {
@@ -332,13 +329,7 @@ export function TasksPage() {
                     <button
                       key={t.value}
                       type="button"
-                      onClick={() => {
-                        setWizardOrgId(activeOrgId || orgs[0]?.id || '')
-                        setWizardType(t.value)
-                        setWizardStep(2)
-                        setWizardUpns(undefined)
-                        setWizardOpen(true)
-                      }}
+                      onClick={() => openNewWizard(t.value)}
                       className={`p-3.5 sm:p-4 rounded-xl border text-left transition-colors flex items-center gap-3 cursor-pointer ${
                         isDanger
                           ? 'border-rose-200/80 bg-rose-50/30 hover:bg-rose-50 hover:border-rose-300'
@@ -369,16 +360,6 @@ export function TasksPage() {
             {compact ? <div className="divide-y divide-slate-100">
               {tasks.map((t) => {
                 const isBusy = busyId === t.id
-                const primaryAction =
-                  t.status === 'pending'
-                    ? { label: '启动', icon: <Play className="w-3 h-3" />, key: 'start' as const }
-                    : t.status === 'running'
-                      ? { label: '暂停', icon: <Pause className="w-3 h-3" />, key: 'pause' as const }
-                      : t.status === 'paused'
-                        ? { label: '继续', icon: <Play className="w-3 h-3" />, key: 'resume' as const }
-                        : ['completed', 'failed', 'cancelled'].includes(t.status) && t.fail_count > t.pending_review
-                          ? { label: '重试', icon: <RotateCcw className="w-3 h-3" />, key: 'retry' as const }
-                          : null
                 return (
                   <div
                     key={t.id}
@@ -388,39 +369,23 @@ export function TasksPage() {
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-sm font-semibold text-slate-900 truncate">
                         <span className="text-slate-400 font-mono text-[12.5px] mr-1">#{t.id}</span>
-                        {t.name}
+                        <button className="max-w-full text-left hover:underline" type="button">{t.name}</button>
                       </div>
-                      <Badge tone={t.fail_count ? 'warning' : STATUS_TONE[t.status] || 'neutral'}>
-                        {t.status_label}
-                      </Badge>
+                      <TaskStatus task={t} />
                     </div>
                     <div className="flex items-center justify-between gap-2 text-[12.5px] text-slate-500">
                       <span className="truncate">{t.org_name} · {t.task_type_label}</span>
                       <span className="tabular-nums shrink-0">{t.processed_count}/{t.total_count}</span>
                     </div>
+                    <TaskCounts task={t} />
                     <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                       <ProgressBar
                         value={t.progress_percent}
                         tone={t.fail_count ? 'warning' : t.status === 'completed' ? 'success' : 'primary'}
                         className="flex-1"
                       />
-                      {primaryAction && (
-                        <Button
-                          size="xs"
-                          variant="secondary"
-                          loading={isBusy}
-                          icon={primaryAction.icon}
-                          onClick={() => {
-                            if (primaryAction.key !== 'pause') {
-                              setReviewTarget({ task: t, action: primaryAction.key })
-                            } else {
-                              void runAction(t.id, primaryAction.key)
-                            }
-                          }}
-                        >
-                          {primaryAction.label}
-                        </Button>
-                      )}
+                      <TaskAction compact task={t} busy={isBusy} onPause={() => void runAction(t.id, 'pause')}
+                          onReview={action => setReviewTarget({ task: t, action })} />
                     </div>
                   </div>
                 )
@@ -440,16 +405,6 @@ export function TasksPage() {
                 <tbody>
                   {tasks.map((t) => {
                     const isBusy = busyId === t.id
-                    const primaryAction =
-                      t.status === 'pending'
-                        ? { label: '启动', icon: <Play className="w-3 h-3" />, key: 'start' as const }
-                        : t.status === 'running'
-                          ? { label: '暂停', icon: <Pause className="w-3 h-3" />, key: 'pause' as const }
-                          : t.status === 'paused'
-                            ? { label: '继续', icon: <Play className="w-3 h-3" />, key: 'resume' as const }
-                            : ['completed', 'failed', 'cancelled'].includes(t.status) && t.fail_count > t.pending_review
-                              ? { label: '重试失败项', icon: <RotateCcw className="w-3 h-3" />, key: 'retry' as const }
-                              : null
 
                     return (
                       <tr
@@ -458,26 +413,18 @@ export function TasksPage() {
                         onClick={() => navigate(`/tasks/${t.id}`)}
                       >
                         <td>
-                          <div className="font-semibold text-slate-900">
+                          <div className="font-semibold text-slate-900 max-w-[260px] line-clamp-2 break-all">
                             <span className="text-slate-400 font-mono text-xs mr-1.5">#{t.id}</span>
-                            {t.name}
+                            <button className="max-w-full text-left hover:underline" type="button">{t.name}</button>
                           </div>
                           <div className="text-[12.5px] text-slate-500">{t.task_type_label}</div>
                         </td>
-                        <td className="text-slate-700 whitespace-nowrap">
+                        <td className="text-slate-700 max-w-[190px] break-all">
                           {t.org_name}
                         </td>
                         <td>
-                          <div className="w-full max-w-[180px] space-y-1">
-                            <div className="flex items-center justify-between text-[12.5px] tabular-nums">
-                              <span className="text-slate-700">
-                                {t.processed_count}/{t.total_count}
-                              </span>
-                              <span>
-                                <span className="text-emerald-600">{t.success_count}</span>
-                                {t.fail_count > 0 && <span className="text-rose-600 ml-1">/{t.fail_count}败</span>}
-                              </span>
-                            </div>
+                          <div className="w-full min-w-[190px] max-w-[285px] space-y-1">
+                            <TaskCounts task={t} />
                             <ProgressBar
                               value={t.progress_percent}
                               tone={t.fail_count ? 'warning' : t.status === 'completed' ? 'success' : 'primary'}
@@ -485,32 +432,15 @@ export function TasksPage() {
                           </div>
                         </td>
                         <td className="whitespace-nowrap">
-                          <Badge tone={t.fail_count ? 'warning' : STATUS_TONE[t.status] || 'neutral'}>
-                            {t.status_label}
-                          </Badge>
+                          <TaskStatus task={t} />
                         </td>
                         <td className="text-xs text-slate-500 whitespace-nowrap tabular-nums">
                           {formatDateTime(t.created_at)}
                         </td>
                         <td className="w-[1%] text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                           <div className="inline-flex items-center justify-end gap-1">
-                            {primaryAction && (
-                              <Button
-                                size="xs"
-                                variant="secondary"
-                                loading={isBusy}
-                                icon={primaryAction.icon}
-                                onClick={() => {
-                                  if (primaryAction.key !== 'pause') {
-                                    setReviewTarget({ task: t, action: primaryAction.key })
-                                  } else {
-                                    void runAction(t.id, primaryAction.key)
-                                  }
-                                }}
-                              >
-                                {primaryAction.label}
-                              </Button>
-                            )}
+                            <TaskAction compact task={t} busy={isBusy} onPause={() => void runAction(t.id, 'pause')}
+                          onReview={action => setReviewTarget({ task: t, action })} />
                             <Menu
                               trigger={
                                 <IconButton label="更多操作" size="sm">
@@ -535,7 +465,7 @@ export function TasksPage() {
                                       },
                                     ]
                                   : []),
-                                ...(['running', 'paused'].includes(t.status)
+                                ...(['running', 'paused', 'failed'].includes(t.status)
                                   ? [
                                       {
                                         label: '终止任务',
@@ -546,7 +476,7 @@ export function TasksPage() {
                                       },
                                     ]
                                   : []),
-                                ...(t.status !== 'running'
+                                ...(!isActiveTask(t) && !t.pending_review
                                   ? [
                                       {
                                         label: '删除任务',
@@ -610,6 +540,12 @@ export function TasksPage() {
         onClose={() => setOrgImportOpen(false)}
       />
 
+      {choosing && <OrgTargetPicker title={TASK_TYPES.find(t => t.value === wizardType)?.label || '新建任务'}
+        onChoose={org => {
+          setChoosing(false)
+          setWizardOrgId(org.id)
+          setWizardOpen(true)
+        }} onClose={() => setChoosing(false)} />}
       <TaskWizard
         open={wizardOpen}
         orgs={orgs}
@@ -640,7 +576,8 @@ export function TasksPage() {
         title="终止任务"
         message={
           <>
-            确定终止 <strong>{cancelTarget?.name}</strong> 吗？未处理的项目将不再执行。
+            <strong>{cancelTarget?.org_name} · {cancelTarget?.name}</strong>
+            <p>停止发送新请求。已执行的操作无法撤回，已发出的请求会继续核对结果。</p>
           </>
         }
         confirmText="确认终止"
@@ -655,7 +592,7 @@ export function TasksPage() {
         title="删除任务"
         message={
           <>
-            确定删除 <strong>{deletingTask?.name}</strong> 及其日志和导出文件吗？
+            确定删除 <strong>{deletingTask?.org_name} · {deletingTask?.name}</strong> 及其日志和导出文件吗？
           </>
         }
         confirmText="确认删除"

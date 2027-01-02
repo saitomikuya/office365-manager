@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -7,14 +7,11 @@ import {
   FileText,
   KeyRound,
   MoreHorizontal,
-  Pause,
-  Play,
-  RotateCcw,
   Square,
   Trash2,
 } from 'lucide-react'
 import { api, downloadFile, requestText } from '../../api/client'
-import type { BatchTaskDetail } from '../../api/types'
+import type { BatchTaskDetail, TaskItemFilter } from '../../api/types'
 import { ReviewTask } from '../../components/ReviewDeletion'
 import { useToast } from '../../components/Toast'
 import { markOrgSyncing } from '../../lib/optimistic'
@@ -33,27 +30,23 @@ import {
   Modal,
   Notice,
   ProgressBar,
-  Segmented,
   Select,
 } from '../../ui'
 import { copyToClipboard, formatDateTime, formatDuration } from '../../utils/format'
 
-const STATUS_TONE: Record<string, 'neutral' | 'primary' | 'warning' | 'success' | 'danger'> = {
-  pending: 'neutral',
-  running: 'primary',
-  paused: 'warning',
-  completed: 'success',
-  cancelled: 'neutral',
-  failed: 'danger',
-}
+import { Pager } from '../../components/OrganizationList'
+import { ItemStatus, isActiveTask, ResolveTaskItem, TaskAction, TaskStatus } from './TaskControls'
 
 const SEP_KEY = 'office365.separator'
 
 export function TaskDetailPage() {
   const { taskId } = useParams<{ taskId: string }>()
+  return <TaskDetail key={taskId} id={Number(taskId)} />
+}
+
+function TaskDetail({ id }: { id: number }) {
   const navigate = useNavigate()
   const { showToast } = useToast()
-  const id = Number(taskId)
 
   const [separator, setSeparatorState] = useState(() => {
     try {
@@ -71,7 +64,15 @@ export function TaskDetailPage() {
     }
   }
 
-  const [itemFilter, setItemFilter] = useState<'all' | 'success' | 'failed' | 'review'>('all')
+  const [itemFilter, changeFilter] = useState<TaskItemFilter>('all')
+  const [itemPage, setItemPage] = useState(1)
+  const [resolving, setResolving] = useState<BatchTaskDetail['recent_items'][number]>()
+  const itemsRef = useRef<HTMLDivElement>(null)
+  const setItemFilter = (filter: TaskItemFilter) => {
+    changeFilter(filter)
+    setItemPage(1)
+    requestAnimationFrame(() => itemsRef.current?.scrollIntoView({ block: 'nearest' }))
+  }
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmCancel, setConfirmCancel] = useState(false)
   const [check, setCheck] = useState<'start' | 'resume' | 'retry' | null>(null)
@@ -85,15 +86,15 @@ export function TaskDetailPage() {
 
   const prevStatusRef = useRef<string | null>(null)
 
-  const queryKey = Number.isSafeInteger(id) && id > 0 ? `task:${id}:${itemFilter}` : null
-  const { data: task, error, loading, fetching, refetch } = useQuery<BatchTaskDetail>(
+  const queryKey = Number.isSafeInteger(id) && id > 0 ? `task:${id}:${itemFilter}:${itemPage}` : null
+  const { data: task, error, loading, fetching, refetch, previousData } = useQuery<BatchTaskDetail>(
     queryKey,
-    (signal) => api.getTaskDetail(id, signal, itemFilter),
+    (signal) => api.getTaskDetail(id, signal, itemFilter, itemPage),
     {
       staleTime: 2_000,
-      keepPrevious: false,
+      keepPrevious: true,
       refetchInterval: (t) =>
-        t.status === 'running' ? 2_500 : t.status === 'paused' || t.status === 'pending' ? 30_000 : 0,
+        isActiveTask(t) ? 2_500 : t.status === 'paused' || t.status === 'pending' ? 30_000 : 0,
     },
   )
 
@@ -104,16 +105,16 @@ export function TaskDetailPage() {
     if (prev === 'running' && task.status === 'completed') {
       showToast(`成功 ${task.success_count} · 失败 ${task.fail_count - task.pending_review} · 待核实 ${task.pending_review}`, task.fail_count ? 'warning' : 'success')
     } else if (prev === 'running' && task.status === 'failed') {
-      showToast(`任务失败：${task.name}`, 'error')
+      showToast(`任务失败 · ${task.name}`, 'error')
     }
     if (prev && prev !== task.status) {
       invalidate('tasks:')
       invalidate('dashboard:')
-      if (task.org_id && task.status !== 'running') {
+      if (task.org_id && !isActiveTask(task)) {
         if (prev === 'running' && task.status === 'completed') {
           markOrgSyncing(task.org_id, '批量任务已完成，微软目录索引同步中（约 5–30 秒）')
         }
-        for (const key of ['users', 'summary', 'meta', 'recycle']) invalidate(`${key}:${task.org_id}`)
+        for (const key of ['users', 'summary', 'meta', 'recycle', 'badges']) invalidate(`${key}:${task.org_id}`)
       }
     }
     prevStatusRef.current = task.status
@@ -175,11 +176,16 @@ export function TaskDetailPage() {
         const res = await api.retryFailedTask(id)
         showToast(`已重置 ${res.retried} 条失败记录并开始重试`, 'success')
       } else await api.cancelTask(id)
-      if (action !== 'retry') showToast('已提交', 'success')
+      if (action !== 'retry') showToast(action === 'cancel' || action === 'pause'
+        ? '已停止新请求，正在核对已发出的结果。' : '任务已提交', 'success')
       setConfirmCancel(false)
       setCheck(null)
-      await refetch(true)
+      invalidate('tasks:')
+      invalidate('task:' + id + ':')
+      invalidate('dashboard:')
     } catch (err: any) {
+      setCheck(null)
+      void refetch(true)
       showToast(err.message || '操作失败', 'error')
     } finally {
       setBusy(false)
@@ -208,11 +214,10 @@ export function TaskDetailPage() {
     )
   }
 
-  const filteredItems = useMemo(() => {
-    if (!task) return []
-    if (itemFilter === 'all') return task.recent_items
-    return task.recent_items.filter(it => itemFilter === 'review' ? it.pending_review : !it.pending_review && it.status === itemFilter)
-  }, [task, itemFilter])
+  const filteredItems = previousData ? [] : task?.recent_items || []
+  useEffect(() => {
+    if (!previousData && task && task.item_page < itemPage) setItemPage(task.item_page)
+  }, [task, previousData, itemPage])
 
   if (!Number.isSafeInteger(id) || id < 1) {
     return (
@@ -260,7 +265,7 @@ export function TaskDetailPage() {
   const hasCredentials =
     task.processed_count > 0 &&
     (task.task_type.startsWith('batch_create') || task.task_type === 'batch_reset_password')
-  const retryable = Math.max(0, task.fail_count - task.pending_review)
+  const retryable = task.confirmed_fail_count
   const showCredBanner = hasCredentials && ['completed', 'cancelled', 'failed'].includes(task.status)
 
   return (
@@ -272,14 +277,12 @@ export function TaskDetailPage() {
             <ArrowLeft className="w-4 h-4" />
           </IconButton>
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center justify-end gap-2 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <h1 className="text-xl font-semibold text-slate-900 line-clamp-2 sm:truncate">
                 <span className="text-slate-400 font-mono text-base mr-1.5">#{task.id}</span>
                 {task.name}
               </h1>
-              <Badge tone={task.fail_count ? 'warning' : STATUS_TONE[task.status] || 'neutral'}>
-                {task.status_label}
-              </Badge>
+              <TaskStatus task={task} />
             </div>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
               {task.org_name} · {task.task_type_label} · 并发 {task.concurrency} · {formatDateTime(task.created_at)}
@@ -288,52 +291,13 @@ export function TaskDetailPage() {
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2 w-full sm:w-auto">
-          {task.status === 'pending' && (
-            <Button
-              variant="primary"
-              loading={busy}
-              icon={<Play className="w-4 h-4" />}
-              onClick={() => setCheck('start')}
-            >
-              启动
+          <TaskAction task={task} busy={busy} onPause={() => void runAction('pause')} onReview={setCheck} />
+          {['running', 'paused', 'failed'].includes(task.status) && (
+            <Button variant="danger-soft" disabled={busy} icon={<Square size={15} />} onClick={() => setConfirmCancel(true)}>
+              终止
             </Button>
           )}
-          {task.status === 'running' && (
-            <>
-              <Button variant="secondary" loading={busy} icon={<Pause className="w-4 h-4" />} onClick={() => runAction('pause')}>
-                暂停
-              </Button>
-              <Button variant="danger-soft" icon={<Square className="w-4 h-4" />} onClick={() => setConfirmCancel(true)}>
-                终止
-              </Button>
-            </>
-          )}
-          {task.status === 'paused' && (
-            <>
-              <Button
-                variant="primary"
-                loading={busy}
-                icon={<Play className="w-4 h-4" />}
-                onClick={() => setCheck('resume')}
-              >
-                继续
-              </Button>
-              <Button variant="danger-soft" icon={<Square className="w-4 h-4" />} onClick={() => setConfirmCancel(true)}>
-                终止
-              </Button>
-            </>
-          )}
-          {['completed', 'failed', 'cancelled'].includes(task.status) && retryable > 0 && (
-            <Button
-              variant="primary"
-              loading={busy}
-              icon={<RotateCcw className="w-4 h-4" />}
-              onClick={() => setCheck('retry')}
-            >
-              重试失败项 ({retryable})
-            </Button>
-          )}
-          {task.status !== 'running' && (
+          {!isActiveTask(task) && (
             <Menu
               trigger={
                 <IconButton label="更多操作" variant="secondary">
@@ -354,7 +318,8 @@ export function TaskDetailPage() {
                 { label: '导出 CSV', icon: <FileText className="w-4 h-4" />, onClick: () => handleExport('csv') },
                 { label: '导出 TXT', icon: <FileText className="w-4 h-4" />, onClick: () => handleExport('txt') },
                 {
-                  label: '删除任务',
+                  label: task.pending_review ? '核实结果后可删除' : '删除任务',
+                  disabled: !!task.pending_review,
                   icon: <Trash2 className="w-4 h-4" />,
                   danger: true,
                   divider: true,
@@ -379,8 +344,11 @@ export function TaskDetailPage() {
         </Notice>
       )}
 
+      {['pausing', 'stopping'].includes(task.status) && <Notice tone="info">
+        已停止发送新请求。正在核对 {task.in_flight} 条已发出的请求，完成前不能继续或删除。
+      </Notice>}
       {task.pending_review > 0 && <Notice tone="warning" action={<Button size="sm" onClick={() => setItemFilter('review')}>查看记录</Button>}>
-        {task.pending_review} 条写入结果待核实，重试会自动跳过。请核对账号状态，密码重置需人工确认。
+        {task.pending_review} 条结果待核实，重试时会跳过。{isActiveTask(task) ? '任务停止后可核对。' : ''}
       </Notice>}
       {showCredBanner && (
         <Notice
@@ -391,7 +359,7 @@ export function TaskDetailPage() {
             </Button>
           }
         >
-          {task.status_label} · 成功 {task.success_count} · 失败 {retryable} · 待核实 {task.pending_review}
+          账号密码需要管理员验证后下载，请妥善保管。
         </Notice>
       )}
 
@@ -400,37 +368,28 @@ export function TaskDetailPage() {
       {/* Metrics & Progress */}
       <Card className="relative overflow-hidden space-y-4">
         <InlineProgress active={fetching} />
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-          <div className="bg-slate-50/70 border border-slate-200/70 rounded-xl p-3">
-            <div className="text-xs text-slate-500">总数量</div>
-            <div className="text-2xl font-semibold text-slate-900 tabular-nums mt-0.5">{task.total_count}</div>
-          </div>
-          <div className="bg-slate-50/70 border border-slate-200/70 rounded-xl p-3">
-            <div className="text-xs text-slate-500">已处理</div>
-            <div className="text-2xl font-semibold text-blue-600 tabular-nums mt-0.5">{task.processed_count}</div>
-          </div>
-          <div className="bg-slate-50/70 border border-slate-200/70 rounded-xl p-3">
-            <div className="text-xs text-slate-500">成功</div>
-            <div className="text-2xl font-semibold text-emerald-600 tabular-nums mt-0.5">{task.success_count}</div>
-          </div>
-          <div className="bg-slate-50/70 border border-slate-200/70 rounded-xl p-3">
-            <div className="text-xs text-slate-500">失败</div>
-            <div className="text-2xl font-semibold text-rose-600 tabular-nums mt-0.5">{retryable}</div>
-          </div>
-          <div className="col-span-2 sm:col-span-1 bg-slate-50/70 border border-slate-200/70 rounded-xl p-3">
-            <div className="text-xs text-slate-500">速率 / 剩余</div>
-            <div className="text-sm font-semibold text-slate-800 mt-1 tabular-nums">
-              {task.rate_per_min ? `${task.rate_per_min}/分` : '—'}
-              <div className="text-xs font-normal text-slate-500">{formatDuration(task.eta_seconds)}</div>
-            </div>
-          </div>
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+          {([
+            ['未执行', task.unprocessed_count, 'pending', 'text-slate-800'],
+            ['处理中', task.in_flight, 'pending', 'text-blue-700'],
+            ['成功', task.success_count, 'success', 'text-emerald-700'],
+            ['明确失败', retryable, 'failed', 'text-rose-700'],
+            ['待核实', task.pending_review, 'review', 'text-amber-700'],
+            ['另行处理', task.closed_count, 'closed', 'text-slate-800'],
+          ] as const).map(([label, value, filter, tone]) => (
+            <button key={label} type="button" onClick={() => setItemFilter(filter)}
+              className="bg-slate-50/70 border border-slate-200/70 rounded-xl p-2.5 sm:p-3 hover:border-blue-400 text-left">
+              <span className="block text-xs text-slate-600">{label}</span>
+              <strong className={`block text-xl sm:text-2xl font-semibold tabular-nums mt-1 ${value ? tone : 'text-slate-500'}`}>{value}</strong>
+            </button>
+          ))}
         </div>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>
-              总体进度
-              {!!task.skipped_count && <span className="text-amber-700 ml-1.5">· {task.skipped_count} 人未执行</span>}
+              已处理 {task.processed_count} / {task.total_count}
+              {task.status === 'running' && !!task.rate_per_min && <span> · 每分钟 {task.rate_per_min} 人 · 预计还需 {formatDuration(task.eta_seconds)}</span>}
             </span>
             <span className="tabular-nums font-medium">{task.progress_percent}%</span>
           </div>
@@ -440,7 +399,11 @@ export function TaskDetailPage() {
           />
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {task.requires_new_task && !!(task.unprocessed_count || retryable) &&
+            <span className="mr-auto text-xs text-slate-600">旧任务未记录原租户配置。请核对已有账号，仅为剩余名单新建任务。</span>}
+          {task.needs_recheck && !isActiveTask(task) && !!(task.unprocessed_count || retryable) &&
+            <span className="mr-auto text-xs text-slate-600">请先重新核对原名单。账号或保护范围变化时会停止执行。</span>}
           {hasCredentials && !showCredBanner && (
             <Button size="sm" variant="primary" icon={<KeyRound className="w-3.5 h-3.5" />} onClick={() => setClaimOpen(true)}>
               下载账号密码
@@ -479,91 +442,49 @@ export function TaskDetailPage() {
         </Card>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Recent items */}
+      <div ref={itemsRef} className="scroll-mt-20">
         <Card padding={false} className="overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-slate-800">
-              最近 100 条{itemFilter === 'review' ? '待核实' : itemFilter === 'failed' ? '失败' : itemFilter === 'success' ? '成功' : ''}记录
-            </span>
-            <div className="w-full sm:w-auto overflow-x-auto no-scrollbar">
-              <Segmented
-                size="sm"
-                options={[
-                  { value: 'all', label: '全部' },
-                  { value: 'success', label: '成功' },
-                  { value: 'failed', label: '失败' },
-                  ...(task.pending_review ? [{ value: 'review', label: '待核实' }] : []),
-                ]}
-                value={itemFilter}
-                onChange={(v) => setItemFilter(v as 'all' | 'success' | 'failed' | 'review')}
-              />
-            </div>
+            <h2 className="text-sm font-semibold text-slate-800">
+              任务记录{!previousData && ' · ' + task.item_total}
+            </h2>
+            <Select aria-label="记录状态" value={itemFilter} onChange={e => setItemFilter(e.target.value as TaskItemFilter)} className="w-auto">
+              <option value="all">已处理</option>
+              <option value="pending">未执行和处理中</option>
+              <option value="success">成功</option>
+              <option value="failed">明确失败</option>
+              <option value="review">待核实</option>
+              <option value="closed">另行处理</option>
+            </Select>
           </div>
-          <div className="sm:hidden divide-y divide-slate-100 max-h-[60dvh] overflow-y-auto scrollbar-thin">
-            {filteredItems.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-400">暂无记录</div>
-            ) : (
-              filteredItems.map((it) => (
-                <div key={it.id} className="px-3.5 py-2.5 space-y-1 text-xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="font-mono text-slate-700 break-all min-w-0 flex-1">{it.target_upn}</span>
-                    <Badge
-                      className="shrink-0"
-                      tone={it.pending_review ? 'warning' : it.status === 'success' ? 'success' : 'danger'}
-                    >
-                      {it.pending_review ? '待核实' : it.status === 'success' ? '成功' : '失败'}
-                    </Badge>
-                  </div>
-                  {it.message && <div className="text-slate-500 break-all leading-relaxed">{it.message}</div>}
-                </div>
-              ))
-            )}
+          <div className="max-h-[56dvh] divide-y divide-slate-100 overflow-auto scrollbar-thin"
+            tabIndex={0} role="region" aria-label="任务记录" key={itemFilter + ':' + itemPage}>
+            {!filteredItems.length && <div className="py-10 text-center text-sm text-slate-500">
+              {previousData ? '正在读取…' : '暂无记录'}
+            </div>}
+            {filteredItems.map(it => <div key={it.id} className="grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,3fr)_8rem_minmax(0,4fr)] px-4 py-3 gap-x-3 gap-y-1 items-center text-xs">
+              <span className="font-mono text-slate-700 break-all"><span className="mr-2 text-slate-500">#{it.seq}</span>{it.target_upn}</span>
+              <span><ItemStatus item={it} disabled={isActiveTask(task) || busy} check={() => setResolving(it)} /></span>
+              <span className="text-slate-600 break-all col-span-2 md:col-span-1">
+                {it.message && (it.message.length > 100 || it.message.includes('\n')
+                  ? <details><summary className="cursor-pointer">{it.message.slice(0, 60)}…</summary>
+                    <p className="mt-2 whitespace-pre-line">{it.message}</p></details>
+                  : it.message)}
+              </span>
+            </div>)}
           </div>
-          <div className="hidden sm:block max-h-96 overflow-auto scrollbar-thin">
-            <table className="tbl text-xs">
-              <thead>
-                <tr>
-                  <th>账号</th>
-                  <th>状态</th>
-                  <th>详情</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredItems.length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="py-10 text-center text-slate-400">
-                      暂无记录
-                    </td>
-                  </tr>
-                ) : (
-                  filteredItems.map((it) => (
-                    <tr key={it.id}>
-                      <td className="font-mono text-slate-700 break-all">{it.target_upn}</td>
-                      <td className="whitespace-nowrap">
-                        <Badge tone={it.pending_review ? 'warning' : it.status === 'success' ? 'success' : 'danger'}>
-                          {it.pending_review ? '待核实' : it.status === 'success' ? '成功' : '失败'}
-                        </Badge>
-                      </td>
-                      <td className="text-slate-600 break-all">{it.message || '—'}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+          {!previousData && <Pager page={itemPage} total={task.item_total} size={100} change={setItemPage} />}
         </Card>
-
-        {/* Logs */}
-        <details className="bg-slate-950 rounded-xl border border-slate-800 text-slate-100 self-start w-full overflow-hidden">
-          <summary className="px-4 py-3 cursor-pointer text-sm font-medium select-none">
-            运行日志 · 最近 120 行
-          </summary>
-          <pre className="px-4 pb-4 text-xs text-emerald-300 font-mono overflow-auto max-h-96 whitespace-pre-wrap break-all scrollbar-thin">
-            {task.logs.length > 0 ? task.logs.join('\n') : '暂无日志'}
-          </pre>
-        </details>
       </div>
+      <details className="bg-surface rounded-xl border border-slate-200 w-full overflow-hidden">
+        <summary className="px-4 py-3 cursor-pointer text-sm font-medium select-none">
+          运行日志 · 最近 120 行
+        </summary>
+        <pre tabIndex={0} aria-label="运行日志" className="bg-slate-950 p-4 text-xs text-emerald-300 font-mono overflow-auto max-h-96 whitespace-pre-wrap break-all scrollbar-thin">
+          {task.logs.length > 0 ? task.logs.join('\n') : '暂无日志'}
+        </pre>
+      </details>
+      {resolving && <ResolveTaskItem key={resolving.id} task={task} item={resolving} close={() => setResolving(undefined)} />}
 
       {check && (
         <ReviewTask
@@ -635,7 +556,8 @@ export function TaskDetailPage() {
       <ConfirmDialog
         open={confirmCancel}
         title="终止任务"
-        message="确定终止该任务吗？未处理的项目将不再执行。"
+        message={<><strong>{task.org_name} · {task.name}</strong>
+          <p>停止发送新请求。已执行的操作无法撤回，已发出的请求会继续核对结果。</p></>}
         confirmText="确认终止"
         danger
         loading={busy}
@@ -646,7 +568,7 @@ export function TaskDetailPage() {
       <ConfirmDialog
         open={confirmDelete}
         title="删除任务"
-        message="确定删除此任务及其所有日志和导出文件吗？"
+        message={`确定删除 ${task.org_name} 的「${task.name}」及所有日志和导出文件吗？`}
         confirmText="确认删除"
         danger
         loading={busy}

@@ -11,7 +11,7 @@ import {
   UserX,
 } from 'lucide-react'
 import { usePasswordPolicy } from '../../lib/passwordPolicy'
-import { useAfterSave, useUnsaved } from '../../context/LeaveGuard'
+import { useAfterSave, useLeaveGuard, useUnsaved } from '../../context/LeaveGuard'
 import { api, downloadFile, uncertainWrite } from '../../api/client'
 import type { BatchTask, BatchTaskType, CsvPreviewResult, DomainInfo, Organization, SkuInfo } from '../../api/types'
 import { CollapsibleSection } from '../../components/CollapsibleSection'
@@ -81,6 +81,7 @@ export function TaskWizard({
   initialType,
   initialStep,
   initialUpns,
+  expectedIds,
   onClose,
   onCreated,
 }: {
@@ -90,11 +91,15 @@ export function TaskWizard({
   initialType?: BatchTaskType
   initialStep?: 1 | 2
   initialUpns?: string
+  expectedIds?: Record<string, string>
   onClose: () => void
   onCreated: (task: BatchTask) => void
 }) {
   const { showToast } = useToast()
   const afterSave = useAfterSave()
+  const leave = useLeaveGuard()
+  const originalDomain = useRef('')
+  const originalConcurrency = useRef(8)
   const csvInputRef = useRef<HTMLInputElement>(null)
   const bodyRef = useRef<HTMLFormElement>(null)
   const epoch = useRef(0)
@@ -126,7 +131,7 @@ export function TaskWizard({
   const [previewSeed, setPreviewSeed] = useState(0)
   const [passwordRule, setPasswordRule] = useState<'random' | 'same'>('random')
   const [customPassword, setCustomPassword] = useState('')
-  const { required: forceChangePw, setChoice: setForceChangePw, loading: policyLoading, error: policyError } =
+  const { required: forceChangePw, setChoice: setForceChangePw, loading: policyLoading, error: policyError, overridden: policyEdited } =
     usePasswordPolicy(open, true)
   const [unknown, setUnknown] = useState('')
   const [usageLocation, setUsageLocation] = useState('')
@@ -135,7 +140,7 @@ export function TaskWizard({
   const [upnText, setUpnText] = useState('')
   const [deleteAllNormal, setDeleteAllNormal] = useState(false)
   const [excludeText, setExcludeText] = useState('')
-  const [deletePreview, setDeletePreview] = useState<Awaited<ReturnType<typeof api.previewDelete>> | null>(null)
+  const [targetPreview, setTargetPreview] = useState<Awaited<ReturnType<typeof api.previewDelete>> | null>(null)
   const [deleteConfirmed, setDeleteConfirmed] = useState(false)
   const [accountEnabledTarget, setAccountEnabledTarget] = useState<boolean | null>(null)
   const [revokeSessions, setRevokeSessions] = useState(true)
@@ -145,7 +150,7 @@ export function TaskWizard({
     ++epoch.current
     setConfirmOrg('')
     setCsvPreview(null)
-    setDeletePreview(null)
+    setTargetPreview(null)
     setDeleteConfirmed(false)
     setDeleteAllNormal(false)
     setSelectedSkus([])
@@ -165,6 +170,7 @@ export function TaskWizard({
     setUnknown('')
     setRevokeSessions(true)
     setAccountEnabledTarget(null)
+    originalDomain.current = ''
     setDomain('')
     setDomains([])
     setSkus([])
@@ -188,8 +194,8 @@ export function TaskWizard({
       if (isCreate) {
         const verified = (meta.domains || []).filter((d) => d.is_verified !== false)
         setDomains(verified)
-        setDomain(prev => verified.some(d => d.id === prev) ? prev :
-          verified.find(d => d.id === meta.default_domain)?.id || verified[0]?.id || '')
+        originalDomain.current = verified.find(d => d.id === meta.default_domain)?.id || verified[0]?.id || ''
+        setDomain(prev => verified.some(d => d.id === prev) ? prev : originalDomain.current)
         if (meta.errors?.domains) setMetaError('域名读取失败')
         else if (!verified.length) setMetaError('没有已验证域名')
       }
@@ -205,7 +211,7 @@ export function TaskWizard({
   useEffect(() => {
     if (!open) return
     resetInputs()
-    const targetOrg = orgs.some((o) => o.id === initialOrgId) ? initialOrgId : orgs[0]?.id || ''
+    const targetOrg = orgs.some((o) => o.id === initialOrgId) ? initialOrgId : ''
     const targetType = initialType || 'batch_create_rule'
     setTaskOrgId(targetOrg)
     setTaskType(targetType)
@@ -214,10 +220,13 @@ export function TaskWizard({
     setStep(startStep)
     let active = true
     concurrencyEdited.current = false
+    originalConcurrency.current = 8
     setConcurrency(8)
     prefetchQuery('settings', () => api.getSettings(), 300_000)
       .then((s) => {
-        if (active && s && !concurrencyEdited.current) setConcurrency(Math.max(1, Math.min(20, Number(s.default_concurrency) || 8)))
+        if (!active || !s) return
+        originalConcurrency.current = Math.max(1, Math.min(20, Number(s.default_concurrency) || 8))
+        if (!concurrencyEdited.current) setConcurrency(originalConcurrency.current)
       })
       .catch(() => {})
     if (startStep === 2) {
@@ -232,7 +241,8 @@ export function TaskWizard({
   }, [step])
 
   const typeInfo = TASK_TYPES.find((t) => t.value === taskType)!
-  const orgName = orgs.find((o) => o.id === taskOrgId)?.name || ''
+  const targetOrg = orgs.find(o => o.id === taskOrgId)
+  const orgName = targetOrg?.name || ''
   const autoName = `${typeInfo.label} · ${orgName}`
   const isCreate = taskType.startsWith('batch_create')
   const deleteReady = taskType !== 'batch_delete' || (deleteConfirmed && (!deleteAllNormal || confirmOrg.trim() === orgName))
@@ -243,8 +253,14 @@ export function TaskWizard({
       : taskType === 'batch_create_csv'
         ? csvPreview?.valid_count || 0
         : taskType === 'batch_delete'
-          ? deletePreview?.count || 0
+          ? targetPreview?.count || 0
           : parsedUpns.valid.length
+
+  const actionLabel = isCreate ? `创建 ${count} 人`
+    : taskType === 'batch_delete' ? `删除 ${count} 人`
+    : taskType === 'batch_reset_password' ? `重置 ${count} 人的密码`
+    : taskType === 'batch_license' ? `为 ${count} 人${removeSkus.length ? selectedSkus.length ? '调整' : '回收' : '分配'}许可`
+    : accountEnabledTarget ? `启用 ${count} 人` : `禁用 ${count} 人${revokeSessions ? '并撤销会话' : ''}`
 
   const rulePreviewSamples = useMemo(() => {
     if (!domain) return []
@@ -277,20 +293,29 @@ export function TaskWizard({
     onClose()
   }
 
-  const requestClose = useUnsaved(open && !unknown && step > 1 && !!(upnText !== (initialUpns || '') ||
-    customPassword || taskName || csvPreview || prefixValue || selectedSkus.length || removeSkus.length ||
-    deleteAllNormal || excludeText || totalCount !== 10 || accountEnabledTarget !== null), handleClose)
-
-  const pickType = (kind: BatchTaskType) => {
-    if (taskType !== kind) {
-      const keepOrg = taskOrgId
-      resetInputs()
-      setTaskOrgId(keepOrg)
-      setTaskType(kind)
+  const dirty = !!(upnText !== (initialUpns || '') || customPassword || taskName || csvPreview ||
+    prefixValue || selectedSkus.length || removeSkus.length || deleteAllNormal || excludeText ||
+    totalCount !== 10 || accountEnabledTarget !== null || usageLocation || prefixType !== 'name' ||
+    suffixType !== 'random_digits' || passwordRule !== 'random' || policyEdited || !revokeSessions ||
+    (domain && domain !== originalDomain.current) || concurrency !== originalConcurrency.current)
+  const requestClose = useUnsaved(open && !unknown && dirty, handleClose)
+  const changeTarget = (org: string, kind: BatchTaskType) => {
+    const changed = taskOrgId !== org || taskType !== kind
+    const apply = () => {
+      if (changed) {
+        resetInputs()
+        setTaskOrgId(org)
+        setTaskType(kind)
+        setConcurrency(originalConcurrency.current)
+        concurrencyEdited.current = false
+      }
+      setStep(2)
+      void loadOrgMeta(org, kind)
     }
-    setStep(2)
-    void loadOrgMeta(taskOrgId, kind)
+    if (changed && (dirty || upnText)) leave(apply, true)
+    else apply()
   }
+  const pickType = (kind: BatchTaskType) => changeTarget(taskOrgId, kind)
 
   const handleCsvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -388,24 +413,25 @@ export function TaskWizard({
       return
     }
 
-    if (taskType === 'batch_delete') {
+    if (!isCreate) {
       submittingRef.current = true
       setSubmitting(true)
       try {
-        const res = await api.previewDelete(
-          taskOrgId,
-          deleteAllNormal
-            ? excludeText
-                .split('\n')
-                .map((l) => l.trim())
-                .filter(Boolean)
-            : [],
-          deleteAllNormal ? undefined : upnText,
-        )
-        setDeletePreview(res)
+        const ids = initialOrgId === taskOrgId ? expectedIds : undefined
+        const preview = taskType === 'batch_delete'
+          ? await api.previewDelete(taskOrgId, deleteAllNormal ? excludeText.split('\n').map(l => l.trim()).filter(Boolean) : [],
+            deleteAllNormal ? undefined : upnText, deleteAllNormal ? undefined : ids)
+          : await api.previewTargets(taskOrgId, upnText, ids)
+        if (!preview.count) {
+          setErrors({ upns: '没有符合条件的账号，请检查名单和保护范围。' })
+          return
+        }
+        setTargetPreview(preview)
         setDeleteConfirmed(false)
-      } catch (err: any) {
-        setErrors({ upns: err.message || '核对失败' })
+      } catch (err) {
+        const message = (err as Error).message || '核对失败'
+        setErrors({ upns: message })
+        showToast(message, 'warning')
         return
       } finally {
         submittingRef.current = false
@@ -421,7 +447,7 @@ export function TaskWizard({
   const submitTask = async (autoStart: boolean) => {
     if (step !== 3 || submittingRef.current || !taskOrgId || !count || unknown) return
     if (taskType === 'batch_status' && accountEnabledTarget === null) return
-    if (!deleteReady || !orgName || (taskType === 'batch_delete' && !deletePreview)) return
+    if (!deleteReady || !orgName || (!isCreate && !targetPreview)) return
     submittingRef.current = true
     setSubmitting(true)
     try {
@@ -434,6 +460,7 @@ export function TaskWizard({
         concurrency,
         config,
         auto_start: autoStart,
+        review_token: !isCreate ? targetPreview?.review_token : undefined,
       }
 
       if (taskType === 'batch_create_rule') {
@@ -467,7 +494,6 @@ export function TaskWizard({
               .map((s) => s.trim())
               .filter(Boolean)
           : []
-        payload.review_token = deletePreview?.review_token
         if (!deleteAllNormal) payload.upn_text = upnText
       } else if (taskType === 'batch_reset_password') {
         config.password_rule = passwordRule
@@ -497,6 +523,12 @@ export function TaskWizard({
         invalidate('dashboard:')
         return
       }
+      if (err?.status === 409 && !isCreate && /预览|名单|重新核对/.test(err.message)) {
+        setStep(2)
+        setTargetPreview(null)
+        setDeleteConfirmed(false)
+        setConfirmOrg('')
+      }
       if (err?.status !== 409) {
         requestId.current = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
       }
@@ -512,9 +544,7 @@ export function TaskWizard({
       ? rulePreviewSamples
       : taskType === 'batch_create_csv'
         ? csvPreview?.rows.filter((r) => r.valid).map((r) => r.upn) || []
-        : taskType === 'batch_delete'
-          ? deletePreview?.sample.map((r) => r.user_principal_name) || []
-          : parsedUpns.valid
+        : targetPreview?.sample.map(r => r.user_principal_name) || []
 
   const shownTargets = showAllTargets ? targetList : targetList.slice(0, 20)
 
@@ -568,7 +598,7 @@ export function TaskWizard({
                 取消
               </Button>
               <Button variant="primary" loading={submitting} disabled={metaLoading || policyLoading} type="submit" form="task-wizard-form">
-                {submitting && taskType === 'batch_delete' ? '正在核验角色与名单…' : '核对范围'}
+                {submitting ? '正在核对名单…' : '核对范围'}
               </Button>
             </div>
           </div>
@@ -579,7 +609,7 @@ export function TaskWizard({
               disabled={submitting}
               onClick={() => {
                 setStep(2)
-                setDeletePreview(null)
+                setTargetPreview(null)
                 setDeleteConfirmed(false)
                 setConfirmOrg('')
               }}
@@ -595,12 +625,12 @@ export function TaskWizard({
                 仅保存
               </Button>
               <Button
-                variant={taskType === 'batch_delete' ? 'danger' : 'primary'}
+                variant={taskType === 'batch_delete' || (taskType === 'batch_status' && !accountEnabledTarget) ? 'danger' : 'primary'}
                 loading={submitting}
                 disabled={!deleteReady}
                 onClick={() => submitTask(true)}
               >
-                {taskType === 'batch_delete' ? `删除 ${count} 人` : `创建并启动 (${count})`}
+                {actionLabel}
               </Button>
             </div>
           </div>
@@ -702,29 +732,9 @@ export function TaskWizard({
               <Field label="目标组织" required error={errors.org}>
                 <Select
                   value={taskOrgId}
-                  onChange={(e) => {
-                    const nextOrg = e.target.value
-                    if (upnText || deleteAllNormal || csvPreview || customPassword || selectedSkus.length || removeSkus.length) {
-                      showToast('已切换组织，原账号、许可和密码已清空。', 'info')
-                    }
-                    setUpnText('')
-                    setDeleteAllNormal(false)
-                    setExcludeText('')
-                    setCustomPassword('')
-                    setPasswordRule('random')
-                    setConfirmOrg('')
-                    setTaskOrgId(nextOrg)
-                    setCsvPreview(null)
-                    setDeletePreview(null)
-                    setSelectedSkus([])
-                    setRemoveSkus([])
-                    setDomain('')
-                    setDomains([])
-                    setSkus([])
-                    setErrors({})
-                    void loadOrgMeta(nextOrg, taskType)
-                  }}
+                  onChange={e => changeTarget(e.target.value, taskType)}
                 >
+                  {!taskOrgId && <option value="">选择目标组织</option>}
                   {orgs.map((o) => (
                     <option key={o.id} value={o.id} data-search={[o.default_domain, o.notes, o.tenant_id, o.client_id].join(' ')}>
                       {o.name} ({o.cloud_env_label})
@@ -1021,7 +1031,7 @@ export function TaskWizard({
                     checked={!deleteAllNormal}
                     onChange={() => {
                       setDeleteAllNormal(false)
-                      setDeletePreview(null)
+                      setTargetPreview(null)
                     }}
                     label="指定账号列表"
                   />
@@ -1056,7 +1066,7 @@ export function TaskWizard({
                         value={excludeText}
                         onChange={(e) => {
                           setExcludeText(e.target.value)
-                          setDeletePreview(null)
+                          setTargetPreview(null)
                           setDeleteConfirmed(false)
                         }}
                         placeholder="keep@example.com"
@@ -1277,6 +1287,7 @@ export function TaskWizard({
             {policyError && (isCreate || taskType === 'batch_reset_password') && <Notice tone="warning">默认密码策略未读取，请核对下方选项。</Notice>}
             <div className="rounded-xl bg-blue-50 p-3 text-blue-900 text-sm break-all">
               <strong>{orgName} · {count} 人</strong>
+              <div className="text-xs mt-1">{[targetOrg?.cloud_env_label, domain || targetOrg?.default_domain || targetOrg?.tenant_id].filter(Boolean).join(' · ')}</div>
               <div>{taskType === 'batch_status' ? (accountEnabledTarget ? '允许登录' : revokeSessions ? '禁止登录，并撤销现有会话' : '禁止登录，保留现有会话') : typeInfo.label}</div>
               {!isCreate && parsedUpns.duplicates > 0 && <div>已忽略重复账号 {parsedUpns.duplicates} 行</div>}
               {taskType === 'batch_delete' && <div>已排除管理员{deleteAllNormal && excludeText.trim() ? '和白名单 ' + parseUpnLines(excludeText).valid.length + ' 人' : ''}</div>}
@@ -1284,6 +1295,10 @@ export function TaskWizard({
             <div className="bg-slate-50 border border-slate-200 rounded-xl divide-y divide-slate-200 text-sm">
               {[
                 { k: '任务名', v: taskName.trim() || autoName },
+                ...((isCreate || (taskType === 'batch_license' && selectedSkus.length)) ? [{
+                  k: '使用地区', v: (taskType === 'batch_create_csv' ? '以 CSV 为准，缺省用' : '') +
+                    (usageLocation || '组织地区') + (taskType === 'batch_license' ? '（仅补齐空值）' : ''),
+                }] : []),
                 ...(selectedSkus.length
                   ? [
                       {
@@ -1343,7 +1358,7 @@ export function TaskWizard({
                 <div className="text-xs font-medium text-slate-500">
                   {taskType === 'batch_create_rule' ? '登录名样例' : `目标名单 (${targetList.length})`}
                 </div>
-                <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-xl p-2.5 bg-white font-mono text-xs text-slate-700 space-y-0.5 scrollbar-thin">
+                <div tabIndex={0} role="region" aria-label="预览名单" className="max-h-44 overflow-y-auto border border-slate-200 rounded-xl p-2.5 bg-white font-mono text-xs text-slate-700 space-y-0.5 scrollbar-thin">
                   {shownTargets.map((n, i) => (
                     <div key={i} className="break-all">
                       {n}

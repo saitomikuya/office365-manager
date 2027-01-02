@@ -2,7 +2,6 @@ import pytest
 
 from app.core.security import public_check_rate_limiter, public_invalid_code_rate_limiter
 from app.db.database import db_session
-from app.db.models import RegistrationRecord, SystemSetting
 from app.services import self_register_service
 from app.services.graph_client import GraphAPIError, graph_client
 
@@ -753,3 +752,40 @@ def test_code_confirmations_reject_stale_lists(auth_client, create_sample_org):
     auth_client.post(root + "/shared", json={"code": "test-2357"})
     assert auth_client.post(root + "/delete", json=body).status_code == 409
     assert auth_client.get(root).json()["total"] == 1
+
+
+def test_stale_tab_cannot_replace_campaign(auth_client, create_sample_org):
+    campaign = _make_campaign(auth_client, create_sample_org()["id"])
+    path = f"/api/self-register/campaigns/{campaign['id']}"
+    version = campaign["updated_at"]
+    valid = auth_client.put(path, json={"enabled": False, "expected_updated_at": version})
+    assert valid.status_code == 200
+    stale = auth_client.put(path, json={"enabled": True, "expected_updated_at": version})
+    assert stale.status_code == 409
+    assert not auth_client.get(path).json()["enabled"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_availability_shared_only_while_in_flight(auth_client, create_sample_org, monkeypatch):
+    import asyncio
+
+    campaign = _make_campaign(auth_client, create_sample_org()["id"])
+    auth_client.post(f"/api/self-register/campaigns/{campaign['id']}/codes/shared",
+                     json={"code": "SHAREDTEST", "max_uses": 20}).raise_for_status()
+    calls = []
+
+    async def lookup(creds, org_id, upn, **kwargs):
+        calls.append(upn)
+        await asyncio.sleep(0.01)
+        return False, None
+
+    monkeypatch.setattr(self_register_service, "_check_upn_exists_in_graph", lookup)
+
+    async def check():
+        return await self_register_service.check_prefix_availability(
+            campaign["slug"], "SHAREDTEST", "sample", "demo.example.com", "127.0.0.1",
+        )
+
+    results = await asyncio.gather(*(check() for _ in range(8)))
+    assert all(r["available"] for r in results) and len(calls) == 1
+    assert (await check())["available"] and len(calls) == 2

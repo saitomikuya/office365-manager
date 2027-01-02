@@ -88,10 +88,10 @@ export function OrganizationsPage() {
     setDeleting(true)
     try {
       await api.deleteOrg(target.id)
-      for (const key of ['summary', 'meta', 'users', 'recycle', 'roles']) invalidate(key + ':' + target.id, true)
+      for (const key of ['summary', 'meta', 'users', 'recycle', 'roles', 'badges']) invalidate(key + ':' + target.id, true)
       invalidate('dashboard:')
       invalidate('overview:', true, true)
-      invalidate('campaigns:')
+      invalidate('sr:', true)
       setTarget(null)
       await refreshOrgs()
       showToast('已移除组织', 'success')
@@ -100,7 +100,7 @@ export function OrganizationsPage() {
   }
   const download = (path: string, name: string) => downloadFile('/api/orgs/' + path, name).catch(e => showToast(e.message, 'error'))
   return <div ref={top} className="space-y-4 animate-fade-in scroll-mt-20">
-    <PageHeader title="组织管理" meta={`全部组织 · ${orgs.length}`} actions={<>
+    <PageHeader title="组织管理" meta={orgs.length + ' 个组织'} actions={!!orgs.length && <>
       <Menu size="sm" label="更多操作" items={[
         ...tools.scanItems,
         { ...tools.importItem, divider: true },
@@ -123,7 +123,7 @@ export function OrganizationsPage() {
             <Input type="search" className="pl-9" placeholder="搜索组织、域名、备注或 ID" aria-label="搜索组织、域名、备注或 ID"
               value={query} onChange={e => { setQuery(e.target.value); setPage(1) }} />
           </div>
-          <span className="text-xs text-slate-500">{query ? `匹配 ${filtered.length} 个组织` : '仅自动更新可见的过期概况'}</span>
+          <span className="text-xs text-slate-500">{query ? `匹配 ${filtered.length} 个组织` : '第 ' + current + ' 页'}</span>
         </div>
         {visible.length ? <OrganizationList orgs={visible} byId={new Map(overview.data?.items.map(o => [o.id, o]))}
           tools={tools} onDelete={setTarget} /> : <EmptyState title="没有匹配的组织"
@@ -132,7 +132,7 @@ export function OrganizationsPage() {
           setPage(value)
           top.current?.scrollIntoView({ block: 'start' })
         }} />
-      </> : loading ? <TableSkeleton rows={5} cols={3} /> : !error && <EmptyState icon={<Building2 size={22} />} title="添加第一个组织"
+      </> : loading ? <TableSkeleton rows={5} cols={3} /> : !error && <EmptyState icon={<Building2 size={22} />} title="连接 Microsoft 365"
         actions={<>{tools.addButton}<Button icon={<Upload size={16} />} onClick={() => setImportOpen(true)}>导入配置</Button></>} />}
     </Card>
     {tools.dialogs}
@@ -141,7 +141,7 @@ export function OrganizationsPage() {
       <strong className="break-all">{target?.name}</strong> 的托管凭证将被移除。Microsoft 365 租户数据保留。
     </>} extra={!counts ? <p role="status">{impact.error || '正在核对关联数据…'}</p> :
       <Notice tone={counts.tasks || counts.pending ? 'danger' : 'warning'}>
-        关联入口 {counts.campaigns} 个 · 未结束任务 {counts.tasks} 个 · 待核实注册 {counts.pending} 条
+        关联入口 {counts.campaigns} 个 · 未结束或待核实任务 {counts.tasks} 个 · 待核实注册 {counts.pending} 条
         <div>{counts.tasks || counts.pending ? '请先处理任务和待核实注册。' : counts.campaigns ? '这些入口将无法注册，需重新绑定。' : ''}</div>
       </Notice>}
       requireText={target?.name} confirmText="确认移除" danger disabled={impact.fetching || !!impact.error || !counts || !!counts.tasks || !!counts.pending}

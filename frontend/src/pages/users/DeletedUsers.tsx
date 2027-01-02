@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { MoreHorizontal, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react'
 import { api, uncertainWrite } from '../../api/client'
 import type { DeletedUser } from '../../api/types'

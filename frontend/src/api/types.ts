@@ -19,6 +19,12 @@ export interface Overview {
   checked_at: string | null
   stale: boolean
   retry_at?: string | null
+  throttled?: boolean
+  indexed?: boolean
+  detail_checked_at?: string | null
+  field_times?: Record<string, string>
+  api_last_error?: string | null
+  permission_checked_at?: string | null
   last_known?: {
     total_users?: { value: number; at: string }
     global_admin_count?: { value: number; at: string }
@@ -211,6 +217,8 @@ export interface UserDetail extends UserRow {
 }
 
 export interface PaginatedResponse<T> {
+  incomplete?: boolean
+  warning?: string | null
   items: T[]
   total: number
   page: number
@@ -235,7 +243,16 @@ export type BatchTaskType =
   | 'batch_license'
   | 'batch_status'
 
-export type BatchTaskStatus = 'pending' | 'running' | 'paused' | 'completed' | 'cancelled' | 'failed'
+export type TaskItemFilter = 'all' | 'success' | 'failed' | 'review' | 'closed' | 'pending'
+export type TaskOutcome = 'applied' | 'not_applied' | 'closed'
+export interface TargetPreview {
+  review_token: string
+  count: number
+  legacy?: boolean
+  sample: { id: string; display_name: string; user_principal_name: string }[]
+}
+
+export type BatchTaskStatus = 'pending' | 'running' | 'pausing' | 'stopping' | 'paused' | 'completed' | 'cancelled' | 'failed'
 
 export interface BatchTask {
   id: number
@@ -249,6 +266,14 @@ export interface BatchTask {
   config: Record<string, any>
   total_count: number
   pending_review: number
+  confirmed_fail_count: number
+  unprocessed_count: number
+  in_flight: number
+  closed_count: number
+  retry_after: number
+  retryUntil?: number
+  needs_recheck: boolean
+  requires_new_task: boolean
   skipped_count?: number
   processed_count: number
   success_count: number
@@ -267,7 +292,11 @@ export interface BatchTaskDetail extends BatchTask {
   failures: { reason: string; count: number }[]
   logs: string[]
   log_truncated: boolean
+  item_total: number
+  item_page: number
+  item_pages: number
   recent_items: {
+    in_flight: boolean
     id: number
     seq: number
     target_upn: string
@@ -342,6 +371,11 @@ export interface TestCredentialsResult {
   latency_ms: number | null
   error: string | null
 }
+
+export type OverviewIndexRow = [
+  id: string, checked: number | null, stale: number, users: number | null, alerts: number | null,
+  renewal: number | null, pending: number, incomplete: string[], retry: string | null,
+]
 
 export interface DashboardData {
   overview: Overview[]
@@ -425,6 +459,7 @@ export interface RegistrationCampaign {
 }
 
 export interface RegistrationCampaignPayload {
+  expected_updated_at?: string | null
   name?: string
   slug?: string
   org_id?: string

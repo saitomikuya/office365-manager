@@ -86,7 +86,7 @@ function nodeToText(node: React.ReactNode): string {
   return ''
 }
 
-function parseSelectOptions(children: React.ReactNode): ParsedOption[] {
+export function parseSelectOptions(children: React.ReactNode): ParsedOption[] {
   const out: ParsedOption[] = []
   const visit = (node: React.ReactNode) => {
     React.Children.forEach(node, (child) => {
@@ -114,6 +114,23 @@ function parseSelectOptions(children: React.ReactNode): ParsedOption[] {
   return out
 }
 
+export function rankSelectOptions(options: ParsedOption[], query: string) {
+  const term = query.trim().toLowerCase()
+  if (!term) return options
+  // Rank exact identifiers before names, aliases and partial matches. Keep
+  // the configured order within each group, including the automatic value.
+  const ranked: ParsedOption[][] = [[], [], [], []]
+  for (const option of options) {
+    const key = option.value.trim().toLowerCase()
+    const names = [option.text, ...option.hint.split('|')].map(s => s.trim().toLowerCase())
+    if (key === term) ranked[0].push(option)
+    else if (names.includes(term)) ranked[1].push(option)
+    else if (key.startsWith(term) || names.some(s => s.startsWith(term))) ranked[2].push(option)
+    else if (key.includes(term) || names.some(s => s.includes(term))) ranked[3].push(option)
+  }
+  return ranked.flat()
+}
+
 export interface SelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'children'> {
   invalid?: boolean
   children?: React.ReactNode
@@ -136,21 +153,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
     const [filter, setFilter] = useState('')
     const [limit, setLimit] = useState(60)
     const term = filter.trim().toLowerCase()
-    const matches = useMemo(() => {
-      if (!term) return options
-      // Rank exact identifiers before names, aliases and partial matches. Keep
-      // the configured order within each group, including the automatic value.
-      const ranked: ParsedOption[][] = [[], [], [], []]
-      for (const option of options) {
-        const key = option.value.trim().toLowerCase()
-        const names = [option.text, ...option.hint.split('|')].map(s => s.trim().toLowerCase())
-        if (key === term) ranked[0].push(option)
-        else if (names.includes(term)) ranked[1].push(option)
-        else if (key.startsWith(term) || names.some(s => s.startsWith(term))) ranked[2].push(option)
-        else if (key.includes(term) || names.some(s => s.includes(term))) ranked[3].push(option)
-      }
-      return ranked.flat()
-    }, [term, options])
+    const matches = useMemo(() => rankSelectOptions(options, term), [term, options])
     const [open, setOpen] = useState(false)
     const [focusIdx, setFocusIdx] = useState(-1)
     const [coords, setCoords] = useState<{ top: number; left: number; minWidth: number; maxHeight: number; ready: boolean }>({

@@ -168,6 +168,7 @@ def invalidate_org_user_cache(org_id: Optional[str], include_roles: bool = False
         f"{org_id}:all_users_scan",
         f"{org_id}:deleted_users",
         f"{org_id}:summary",
+        f"{org_id}:card:",
         f"{org_id}:skus",
         f"{org_id}:subscribed",
     ]

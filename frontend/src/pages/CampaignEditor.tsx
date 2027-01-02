@@ -6,9 +6,9 @@ import type {
 import { useToast } from '../components/Toast'
 import { UsageLocationSelect } from '../components/UsageLocationSelect'
 import { useOrg } from '../context/OrgContext'
-import { useUnsaved } from '../context/LeaveGuard'
+import { useLeaveGuard, useUnsaved } from '../context/LeaveGuard'
 import { useQuery } from '../lib/query'
-import { Badge, Button, Checkbox, Field, Input, Modal, Notice, Select, Textarea } from '../ui'
+import { Badge, Button, Checkbox, ConfirmDialog, Field, Input, Modal, Notice, Select, Textarea } from '../ui'
 import { formatSeatRemaining, sortCoreSkusFirst, localInputToIso } from '../utils/format'
 
 const DEFAULT_RESERVED_WORDS = [
@@ -131,19 +131,23 @@ function campaignToForm(c: RegistrationCampaign): CampaignFormState {
 export function CampaignModal({
   open,
   editing,
+  initialOrgId,
   onClose,
   onSaved,
 }: {
   open: boolean
   editing: RegistrationCampaign | null
+  initialOrgId: string
   onClose: () => void
   onSaved: () => void
 }) {
-  const { orgs, activeOrgId } = useOrg()
+  const { orgs } = useOrg()
+  const leave = useLeaveGuard()
+  const [review, setReview] = useState<RegistrationCampaignPayload>()
   const { showToast } = useToast()
 
   const [form, updateForm] = useState<CampaignFormState>(() =>
-    editing ? campaignToForm(editing) : emptyCampaignForm(activeOrgId || orgs[0]?.id || ''))
+    editing ? campaignToForm(editing) : emptyCampaignForm(initialOrgId))
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
   const setForm: React.Dispatch<React.SetStateAction<CampaignFormState>> = changes => {
@@ -197,12 +201,12 @@ export function CampaignModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (saving) return
+    if (saving || review) return
     if (!form.name.trim()) {
       showToast('请填写入口名称', 'error')
       return
     }
-    if (!form.org_id) {
+    if (!orgs.some(org => org.id === form.org_id)) {
       showToast('请选择目标组织', 'error')
       return
     }
@@ -238,6 +242,7 @@ export function CampaignModal({
       .filter(Boolean)
 
     const payload: RegistrationCampaignPayload = {
+      ...(editing ? { expected_updated_at: editing.updated_at } : {}),
       name: form.name.trim(),
       slug: form.slug.trim().toLowerCase() || undefined,
       org_id: form.org_id,
@@ -262,6 +267,16 @@ export function CampaignModal({
       success_message: form.success_message.trim(),
     }
 
+    if ((editing?.enabled || false) !== form.enabled || (editing?.enabled && (
+      editing.org_id !== form.org_id || editing.slug !== form.slug.trim() ||
+      editing.allowed_domains.join() !== form.allowed_domains.join() || editing.sku_ids.join() !== form.sku_ids.join()
+    ))) {
+      setReview(payload)
+    } else await save(payload)
+  }
+
+  const save = async (payload: RegistrationCampaignPayload) => {
+    if (saving) return
     setSaving(true)
     setSaveError('')
     try {
@@ -277,11 +292,13 @@ export function CampaignModal({
     } catch (err: any) {
       setSaveError(err?.message || '保存失败，请重试')
     } finally {
+      setReview(undefined)
       setSaving(false)
     }
   }
 
   return (
+    <>
     <Modal
       open={open}
       size="xl"
@@ -297,8 +314,10 @@ export function CampaignModal({
           <Button variant="secondary" onClick={close} disabled={saving}>
             取消
           </Button>
-          <Button variant="primary" loading={saving} type="submit" form="campaign-modal-form">
-            {form.enabled ? (editing ? '核对并保存' : '创建并启用') : '保存为停用'}
+          <Button variant="primary" loading={saving}
+            disabled={!form.org_id || !form.allowed_domains.length || (form.enabled && (metaLoading || !!outdated))}
+            type="submit" form="campaign-modal-form">
+            {form.enabled ? (editing ? '保存修改' : '核对并启用') : '保存为停用'}
           </Button>
           </div>
         </div>
@@ -311,15 +330,15 @@ export function CampaignModal({
             <Field label="目标组织" required>
               <Select
                 value={form.org_id}
-                onChange={(e) => {
-                  initialized.current = ''
-                  setForm({
-                    ...form,
-                    org_id: e.target.value,
-                    allowed_domains: [],
-                    default_domain: '',
-                    sku_ids: [],
-                  })
+                onChange={e => {
+                  const org_id = e.target.value
+                  if (org_id === form.org_id) return
+                  const change = () => {
+                    initialized.current = ''
+                    setForm({ ...form, org_id, allowed_domains: [], default_domain: '', sku_ids: [], usage_location: '' })
+                  }
+                  if (dirty || editing) leave(change, true)
+                  else change()
                 }}
               >
                 <option value="">请选择组织</option>
@@ -334,14 +353,14 @@ export function CampaignModal({
               <Input
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="例如：2026 团队自助开通"
+                placeholder="例如 团队自助开通"
                 required
               />
             </Field>
         </section>
         <section className="space-y-3 pt-2 border-t border-slate-100">
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">域名与默认许可</h3>
+            <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">注册域名</h3>
 
             <Button size="sm" variant="ghost" loading={metaLoading} disabled={!form.org_id} onClick={() => void refetch()}>重新读取</Button>
           </div>
@@ -382,7 +401,7 @@ export function CampaignModal({
               </div>
             </Field>
 
-            <Field label="默认选中域名">
+            <div><Field label="默认域名">
               <Select
                 value={form.default_domain}
                 onChange={(e) => setForm({ ...form, default_domain: e.target.value })}
@@ -398,8 +417,9 @@ export function CampaignModal({
                   ))
                 )}
               </Select>
+              </Field>
               <div className="mt-3">
-                <Field label="使用地区" hint="选择国家/地区，留空读取组织地区">
+                <Field label="使用地区">
                   <UsageLocationSelect
                     value={form.usage_location}
                     onChange={(val) => setForm({ ...form, usage_location: val })}
@@ -407,14 +427,25 @@ export function CampaignModal({
                   />
                 </Field>
               </div>
-            </Field>
+            </div>
           </div>
+        </section>
 
+        <details className="sr-options">
+          <summary>名额与许可 <span>· {form.max_registrations ? '限 ' + form.max_registrations + ' 人' : '名额不限'} · {form.sku_ids.length ? form.sku_ids.length + ' 项许可' : '仅创建账号'}</span></summary>
+          <div className="flex flex-wrap gap-x-6 gap-y-2 items-end">
+            <Field label="人数上限">
+              <Input type="number" min={1} value={form.max_registrations}
+                onChange={e => setForm({ ...form, max_registrations: e.target.value })} placeholder="不限" />
+            </Field>
+            <Checkbox checked={form.check_license_quota} label="许可不足时暂停注册"
+              onChange={e => setForm({ ...form, check_license_quota: e.target.checked })} />
+          </div>
           <Field
             label={`默认分配许可（已选 ${form.sku_ids.length} 项）`}
             hint="不选则仅创建账号。分配未完成时保留账号和名额，转入待核实。"
           >
-            <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200 p-2 grid grid-cols-1 sm:grid-cols-2 gap-1 bg-slate-50/40">
+            <div role="region" tabIndex={0} aria-label="可分配的许可" className="max-h-48 overflow-y-auto rounded-xl border border-slate-200 p-2 grid grid-cols-1 sm:grid-cols-2 gap-1 bg-slate-50/40">
               {sortedSkus.length === 0 ? (
                 <div className="text-xs text-slate-400 py-4 text-center sm:col-span-2">
                   {form.org_id ? (metaLoading ? '加载中…' : '未读取到可用订阅许可') : '请先选择目标组织'}
@@ -445,10 +476,10 @@ export function CampaignModal({
               )}
             </div>
           </Field>
-        </section>
+        </details>
 
-        <section className="space-y-3 pt-3 border-t border-slate-100">
-          <h3 className="text-sm font-semibold text-slate-700">注册规则</h3>
+        <details className="sr-options">
+          <summary>密码与验证 <span>· {form.password_mode === 'auto_generate' ? '自动生成' : '用户设置'}{form.force_change_password && ' · 首次改密'}{form.turnstile_enabled && ' · 人机验证'}</span></summary>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="密码策略">
               <Select
@@ -471,47 +502,14 @@ export function CampaignModal({
                 <option value="hidden">隐藏（默认使用邮箱前缀）</option>
               </Select>
             </Field>
-            <Field label="人数上限">
-              <Input
-                type="number"
-                min={1}
-                value={form.max_registrations}
-                onChange={(e) => setForm({ ...form, max_registrations: e.target.value })}
-                placeholder="不限"
-              />
-            </Field>
           </div>
-          <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-            <Checkbox
-              checked={form.force_change_password}
-              onChange={(e) => setForm({ ...form, force_change_password: e.target.checked })}
-            />
-            首次登录须改密
-          </label>
-          <div className="flex flex-wrap gap-x-5 gap-y-2 pt-1">
-            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-              <Checkbox
-                checked={form.enabled}
-                onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
-              />
-              启用入口
-            </label>
-            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-              <Checkbox
-                checked={form.check_license_quota}
-                onChange={(e) => setForm({ ...form, check_license_quota: e.target.checked })}
-              />
-              拦截许可不足的注册
-            </label>
-            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-              <Checkbox
-                checked={form.turnstile_enabled}
-                onChange={(e) => setForm({ ...form, turnstile_enabled: e.target.checked })}
-              />
-              Turnstile 人机验证
-            </label>
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
+            <Checkbox checked={form.force_change_password} label="首次登录须改密"
+              onChange={e => setForm({ ...form, force_change_password: e.target.checked })} />
+            <Checkbox checked={form.turnstile_enabled} label="Turnstile 人机验证"
+              onChange={e => setForm({ ...form, turnstile_enabled: e.target.checked })} />
           </div>
-        </section>
+        </details>
 
         <details className="sr-options">
           <summary>链接与开放时间</summary>
@@ -609,8 +607,25 @@ export function CampaignModal({
             />
           </Field>
         </details>
+        <div className="border-t border-slate-100 pt-2">
+          <Checkbox checked={form.enabled} label="启用入口"
+            onChange={e => setForm({ ...form, enabled: e.target.checked })} />
+        </div>
         </fieldset>
       </form>
     </Modal>
+    {review && <ConfirmDialog open title={review.enabled ? '核对注册范围' : '停用入口'}
+      message={<div className="space-y-2 break-all">
+        <strong>{orgs.find(o => o.id === review.org_id)?.name} · {review.name}</strong>
+        <div>{review.allowed_domains?.join('、')}</div>
+        {review.enabled ? <>
+          <p>持有效注册码的用户可在开放时间内创建账号。{review.max_registrations ? '限 ' + review.max_registrations + ' 人。' : '名额不限。'}</p>
+          <p>{review.sku_ids?.length ? '默认分配 ' + review.sku_ids.length + ' 项许可。' : '仅创建账号。'}</p>
+        </> : <p>停止接受新注册，已注册账号不受影响。</p>}
+      </div>}
+      danger={!review.enabled} loading={saving} onCancel={() => setReview(undefined)}
+      onConfirm={() => save(review)} cancelText="继续编辑"
+      confirmText={review.enabled ? editing?.enabled ? '确认保存' : '确认启用' : '确认停用'} />}
+    </>
   )
 }

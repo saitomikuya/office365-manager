@@ -261,3 +261,97 @@ async def test_per_tenant_429_shared_cooldown(monkeypatch):
     await gc.close()
 
 
+
+
+def test_retry_after_handles_http_date_and_randomized_fallback():
+    from email.utils import formatdate
+    from time import time
+
+    parse = GraphClient._retry_seconds
+    assert parse("90", 2) == 90
+    assert 87 < parse(formatdate(time() + 90, usegmt=True), 0) <= 91
+    for value in (None, "incorrect format", "nan"):
+        assert 1 < parse(value, 0) <= 1.5
+        assert 4 < parse(value, 2) <= 4.5
+        assert 30 < parse(value, 7) <= 30.5
+
+
+@pytest.mark.asyncio
+async def test_long_wait_in_batch_only_defers_the_same_cloud_and_tenant():
+    calls = []
+
+    def handler(req):
+        calls.append(req.url.host)
+        if req.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "demo", "expires_in": 3600})
+        if req.url.path.endswith("/$batch"):
+            return httpx.Response(200, json={"responses": [
+                {"id": "1", "status": 204},
+                {"id": "2", "status": 429, "headers": {"Retry-After": "90"}},
+                {"id": "3", "status": 503, "headers": {"Retry-After": "30"}},
+            ]})
+        return httpx.Response(200, json={"value": []})
+
+    gc = GraphClient()
+    gc._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        specs = [{"id": str(i), "method": "PATCH", "url": f"/users/{i}"} for i in range(1, 5)]
+        result = await gc.batch_request(_creds(), specs)
+        assert [result[str(i)][0] for i in range(1, 5)] == [204, 429, 500, 500]
+        assert result["3"][1]["error"]["code"] == result["4"][1]["error"]["code"] == "WriteUncertain"
+        with pytest.raises(GraphAPIError) as err:
+            await gc.request(_creds(org_id="same-tenant"), "GET", "/users")
+        assert err.value.status_code == 429 and err.value.retry_after >= 85
+        assert len(calls) == 2
+        await gc.request(_creds("china", "other-cloud"), "GET", "/users")
+        assert len(calls) == 4
+    finally:
+        await gc.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_credentials_coalesce_and_rotation_takes_effect_immediately():
+    from dataclasses import replace
+
+    calls = []
+
+    async def handler(req):
+        calls.append(req.url.host)
+        await asyncio.sleep(.01)
+        if len(calls) == 1:
+            return httpx.Response(401, json={"error": "invalid_client"})
+        return httpx.Response(200, json={"access_token":"test", "expires_in":3600})
+
+    gc = GraphClient()
+    gc._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        bad = _creds()
+        results = await asyncio.gather(*(gc.get_access_token(bad) for _ in range(8)), return_exceptions=True)
+        assert all(isinstance(r, GraphAPIError) for r in results) and len(calls) == 1
+        assert await gc.get_access_token(replace(bad, client_secret="updated")) == "test"
+        assert len(calls) == 2
+    finally:
+        await gc.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [202, 408, 500, 503])
+async def test_no_automatic_replay_when_write_acknowledgement_is_incomplete(status):
+    writes = []
+
+    def handler(req):
+        if req.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token":"demo", "expires_in":3600})
+        writes.append(req.method)
+        return httpx.Response(status, headers={"Retry-After": "90"} if status == 503 else {})
+
+    gc = GraphClient()
+    gc._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(GraphAPIError) as err:
+            await gc.request(_creds(), "PATCH", "/users/1")
+        assert err.value.error_code == "WriteUncertain" and writes == ["PATCH"]
+        if status == 503:
+            assert gc.cooldown(_creds()) >= 85
+    finally:
+        await gc.close()
