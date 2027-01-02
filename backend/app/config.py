@@ -23,7 +23,7 @@ class Settings:
 
     def __init__(self) -> None:
         self.app_name: str = "Office365 Manager"
-        self.app_version: str = "2.8.4"
+        self.app_version: str = "2.9.0"
 
         default_data_dir = "/data"
         self.data_dir: Path = Path(os.environ.get("DATA_DIR", default_data_dir))

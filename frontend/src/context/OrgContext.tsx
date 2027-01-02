@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { api } from '../api/client'
 import type { Organization } from '../api/types'
 import { prefetchRoute } from '../lib/routes'
+import { invalidate, prefetchQuery } from '../lib/query'
 import { useAuth } from './AuthContext'
 
 const STORAGE_KEY = 'o365_active_org_id'
@@ -37,6 +38,7 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!checkingSession) {
       if (!user) {
+        if (bootstrap.current) invalidate('')
         bootstrap.current?.abort.abort()
         bootstrap.current = undefined
       }
@@ -49,7 +51,10 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     // This promise may be discarded if the session expires.
     void request.catch(() => {})
     bootstrap.current = { request, abort }
-    prefetchRoute(path === '/' ? '/dashboard' : path)
+    const route = path === '/' ? '/dashboard' : path
+    prefetchRoute(route)
+    // This endpoint uses local snapshots only. The mounted page reuses the same promise.
+    if (route === '/dashboard') void prefetchQuery('dashboard:data', api.dashboard, 15_000)
   }, [checkingSession, user])
   const [orgs, setOrgs] = useState<Organization[]>([])
   const [activeOrgId, setActiveOrgIdState] = useState('')

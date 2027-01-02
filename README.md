@@ -1,22 +1,22 @@
 # Office365 Manager
 
-在一个管理台中维护多个 Microsoft 365 组织，支持国际版与世纪互联。v2.8.4 使用 FastAPI、React 18、TypeScript 和 SQLite，提供 Linux amd64 与 arm64 单容器镜像。
+在一个管理台中维护多个 Microsoft 365 组织，支持国际版与世纪互联。v2.9.0 使用 FastAPI、React 18、TypeScript 和 SQLite，提供 Linux amd64 与 arm64 单容器镜像。
 
-[版本变更与升级检查](docs/v2.8.0.md) · [Docker Hub](https://hub.docker.com/r/saitomikuya/office365-manager) · [GitHub Releases](https://github.com/saitomikuya/office365-manager/releases)
+[版本变更与升级检查](docs/v2.9.0.md) · [Docker Hub](https://hub.docker.com/r/saitomikuya/office365-manager) · [GitHub Releases](https://github.com/saitomikuya/office365-manager/releases)
 
 ## 从这里开始
 
-1. 在「组织管理」新增组织，或从「更多操作」预览并导入 CSV / JSON。应用密钥加密存储。可以单独检查连接和权限。
-2. 工作台显示需处理事项与组织概况卡片。查看「已统计」了解覆盖范围。需要更新所有组织时，在「更多操作」选择「更新全部概况」。
+1. 首次使用时，选择「接入第一个组织」，手动填写或预览导入 CSV / JSON。完成后检测连接和权限。常用组织可以固定到侧栏。
+2. 工作台显示已核实的用户数和覆盖组织数。选择「许可预警」「近期续订」或「连接异常」直达对应组织。需要完整刷新时，在「更多操作」中选择「更新全部概况」。
 3. 在「用户管理」搜索账号，编辑个人资料、直接分配的许可和目录角色。选中用户后可以批量操作。超过 20 人的写入进入任务向导。
 4. 在「自助注册」配置组织、域名、默认许可与注册码。先在设置中配置 Turnstile，再开放入口。遇到待核实记录，先检查账号和许可。
 5. 在「设置」调整首次登录改密策略、SKU 映射与许可预警。审计日志可按条件完整导出。
 
 ## 日常操作
 
-- **组织**　按名称、域名、备注或 ID 搜索。默认每页 25 条，优先显示本地概况，按需补充可见行。
+- **组织**　按名称、域名、备注或 ID 搜索。默认每页 25 条。可见的过期概况优先更新用户数和许可余量。角色、地区和续订保留上次核对时间。
 - **用户**　支持按角色、域名和启用状态筛选。先用前缀搜索，找不到时可扩大搜索。支持导出所选、本页或全部匹配用户。
-- **批量任务**　支持规则创建、CSV 创建、删除、重置密码、许可变更和启停账号。可暂停、继续或终止。服务重启后先核对暂停项和结果待核实项。
+- **批量任务**　支持规则创建、CSV 创建、删除、重置密码、许可变更和启停账号。可暂停、继续或终止。重试会跳过待核实项。服务重启后，请在任务详情查看已处理的步骤，核对结果后再继续。
 - **删除保护**　管理员身份或角色无法确认时停止删除。删除名单需复核，回收站中的永久清除需单独确认。
 - **备份与密码**　普通组织清单不含密钥。「迁移备份」和任务密码导出均需重新验证管理员身份。迁移备份含明文应用密钥，请加密保存并限制访问。
 
@@ -44,7 +44,7 @@
 | :---: | :---: | :---: |
 | ![手机组织页](docs/screenshots/organizations-mobile.png) | ![手机用户页](docs/screenshots/users-mobile.png) | ![手机注册记录](docs/screenshots/registration-mobile.png) |
 
-[查看系统设置与 SKU 映射](docs/screenshots/settings-sku.png)
+[查看手机工作台](docs/screenshots/dashboard-mobile.png) · [查看任务详情](docs/screenshots/task-detail.png) · [查看系统设置与 SKU 映射](docs/screenshots/settings-sku.png)
 
 ## Docker Compose 部署
 
@@ -52,13 +52,13 @@
 
 ```bash
 mkdir -p office365 && cd office365
-curl -fsSL https://raw.githubusercontent.com/saitomikuya/office365-manager/v2.8.4/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/saitomikuya/office365-manager/v2.9.0/docker-compose.yml -o docker-compose.yml
 read -rsp '管理员初始密码 ' ADMIN_PASSWORD && echo
-ADMIN_PASSWORD="${ADMIN_PASSWORD:?初始密码不能为空}" O365_IMAGE=saitomikuya/office365-manager:2.8.4 docker compose up -d
+ADMIN_PASSWORD="${ADMIN_PASSWORD:?初始密码不能为空}" O365_IMAGE=saitomikuya/office365-manager:2.9.0 docker compose up -d
 unset ADMIN_PASSWORD
 ```
 
-Compose 支持通过 `O365_IMAGE` 选择镜像。Docker Hub 仓库为 `saitomikuya/office365-manager`，默认 GHCR 仓库为 `ghcr.io/saitomikuya/office365-manager`。持久化固定版本时，将镜像完整引用写入本机 `.env` 的 `O365_IMAGE`，或在 Compose 中指定已核验的 `@sha256` 摘要。可用版本标签为 `2.8.4`、`2.8`、`latest`。
+Compose 支持通过 `O365_IMAGE` 选择镜像。Docker Hub 仓库为 `saitomikuya/office365-manager`，默认 GHCR 仓库为 `ghcr.io/saitomikuya/office365-manager`。持久化固定版本时，将镜像完整引用写入本机 `.env` 的 `O365_IMAGE`，或在 Compose 中指定已核验的 `@sha256` 摘要。可用版本标签为 `2.9.0`、`2.9`、`latest`。
 
 默认仅绑定 `127.0.0.1:5000`。通过 HTTPS 反向代理对外服务时，在 Compose 的环境配置中启用 `COOKIE_SECURE=true`，并按实际代理地址设置 `FORWARDED_ALLOW_IPS`。
 
@@ -127,6 +127,7 @@ DATA_DIR="$PWD/data" uvicorn app.main:app --app-dir backend --reload --port 5000
 # 另开终端，在仓库根目录运行
 cd frontend
 npm ci
+npm test
 npm run dev
 ```
 
