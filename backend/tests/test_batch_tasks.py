@@ -23,7 +23,7 @@ def _wait_task_done(auth_client, task_id: int, timeout: float = 10.0):
     raise AssertionError(f"Task {task_id} did not finish within {timeout}s")
 
 
-def test_all_six_batch_task_types_and_exports(auth_client, create_sample_org, monkeypatch):
+def test_all_six_batch_task_types_and_exports(auth_client, create_sample_org, monkeypatch, task_directory):
     org = create_sample_org()
     created_users = []
     deleted_targets = []
@@ -201,7 +201,7 @@ def test_all_six_batch_task_types_and_exports(auth_client, create_sample_org, mo
     auth_client.post(f"/api/tasks/{t5['id']}/start")
     d5 = _wait_task_done(auth_client, t5["id"])
     assert d5["success_count"] == 1
-    assert any(ep == "/users/u1@contoso.com" and body.get("usageLocation") == "US" for ep, body in patched_users)
+    assert any(ep == "/users/id-u1" and body.get("usageLocation") == "US" for ep, body in patched_users)
 
     # 6. Batch status disable + revoke sessions
     t6 = auth_client.post(
@@ -217,10 +217,10 @@ def test_all_six_batch_task_types_and_exports(auth_client, create_sample_org, mo
     auth_client.post(f"/api/tasks/{t6['id']}/start")
     d6 = _wait_task_done(auth_client, t6["id"])
     assert d6["success_count"] == 1
-    assert "/users/u1@contoso.com/revokeSignInSessions" in revoked
+    assert "/users/id-u1/revokeSignInSessions" in revoked
 
 
-def test_restart_recovery_resumes_only_pending(auth_client, create_sample_org, monkeypatch):
+def test_restart_recovery_resumes_only_pending(auth_client, create_sample_org, monkeypatch, task_directory):
     org = create_sample_org()
     processed_upns = []
 
@@ -261,7 +261,7 @@ def test_restart_recovery_resumes_only_pending(auth_client, create_sample_org, m
     final = _wait_task_done(auth_client, t["id"])
     assert final["status"] == "completed"
     assert final["success_count"] == 2
-    assert processed_upns == ["/users/remain@contoso.com"]
+    assert processed_upns == ["/users/id-remain"]
 
 
 def test_batch_create_retries_assign_license_404(auth_client, create_sample_org, monkeypatch):
@@ -329,7 +329,7 @@ def test_batch_create_retries_assign_license_404(auth_client, create_sample_org,
     assert len(assign_calls) == 3
 
 
-def test_batch_license_retries_usage_location_lag(auth_client, create_sample_org, monkeypatch):
+def test_batch_license_retries_usage_location_lag(auth_client, create_sample_org, monkeypatch, task_directory):
     from app.services import user_service
 
     monkeypatch.setattr(user_service, "_LICENSE_RETRY_DELAYS", (0.0, 0.0, 0.0))
@@ -341,12 +341,12 @@ def test_batch_license_retries_usage_location_lag(auth_client, create_sample_org
     async def fake_request(creds, method, endpoint, params=None, json_body=None, extra_headers=None, allow_404=False):
         if method == "GET" and endpoint == "/organization":
             return {"value": [{"countryLetterCode": "US"}]}
-        if method == "GET" and endpoint == "/users/u1@contoso.com":
+        if method == "GET" and endpoint == "/users/id-u1":
             return {"id": "u1", "usageLocation": ""}
-        if method == "PATCH" and endpoint == "/users/u1@contoso.com":
+        if method == "PATCH" and endpoint == "/users/id-u1":
             patched_loc.append(json_body.get("usageLocation"))
             return {}
-        if method == "POST" and endpoint == "/users/u1@contoso.com/assignLicense":
+        if method == "POST" and endpoint == "/users/id-u1/assignLicense":
             assign_calls.append(endpoint)
             if len(assign_calls) == 1:
                 raise GraphAPIError(
@@ -377,7 +377,7 @@ def test_batch_license_retries_usage_location_lag(auth_client, create_sample_org
     assert len(assign_calls) == 2
 
 
-def test_task_detail_item_status_success_filter(auth_client, create_sample_org):
+def test_task_detail_item_status_success_filter(auth_client, create_sample_org, task_directory):
     from datetime import datetime, timedelta, timezone
 
     org = create_sample_org()
@@ -437,7 +437,7 @@ def test_serialize_task_hides_stale_rate_when_live_run_has_zero_processed(monkey
     assert data["eta_seconds"] is None
 
 
-def test_batch_reset_password_edit_validation_and_uncertain_export(auth_client):
+def test_batch_reset_password_edit_validation_and_uncertain_export(auth_client, task_directory):
     from app.core.security import cipher
     from app.db.models import Organization
 
@@ -490,7 +490,7 @@ def test_batch_reset_password_edit_validation_and_uncertain_export(auth_client):
     assert "u1@contoso.com ---- Saved!Pass99" in exp.text
 
 
-def test_task_edit_create_uncertain_request_id_and_preview_delete_bad_upn(auth_client, create_sample_org, monkeypatch):
+def test_task_edit_create_uncertain_request_id_and_preview_delete_bad_upn(auth_client, create_sample_org, monkeypatch, task_directory):
     org = create_sample_org()["id"]
 
     async def fake_pages(creds, path, **kw):
@@ -586,8 +586,10 @@ def test_batch_removal_checks_group_assignment_before_location_patch(auth_client
         if method == "GET":
             if endpoint == "/organization":
                 return {"value": [{"countryLetterCode": "HK"}]}
-            return {"id": "u", "usageLocation": "", "assignedLicenses": [{"skuId": "old"}],
+            user = {"id": "u", "userPrincipalName": "u@contoso.com", "usageLocation": "",
+                    "assignedLicenses": [{"skuId": "old"}],
                     "licenseAssignmentStates": [{"skuId": "old", "assignedByGroup": "group-id"}]}
+            return {"value": [user]} if endpoint == "/users" else user
         writes.append(method)
         return {}
 

@@ -48,7 +48,8 @@ def test_guest_license_request_encodes_upn_once(auth_client, create_sample_org, 
 
     async def request(creds, method, path, **kwargs):
         paths.append(path)
-        return {"usageLocation": "HK"}
+        row = {"id": "guest-id", "userPrincipalName": body["upn_text"], "usageLocation": "HK"}
+        return {"value": [row]} if path == "/users" else row
 
     monkeypatch.setattr(graph_client, "request", request)
     body = dict(name="guest", org_id=org, task_type="batch_license", auto_start=True,
@@ -61,7 +62,8 @@ def test_guest_license_request_encodes_upn_once(auth_client, create_sample_org, 
             break
         time.sleep(0.02)
     assert result["success_count"] == 1
-    assert paths[-1].lower() == "/users/person_example.org%23ext%23@sample.example/assignlicense"
+    assert paths[0].lower() == "/users/person_example.org%23ext%23@sample.example"
+    assert paths[-1] == "/users/guest-id/assignLicense"
 
 
 def test_partial_creation_reports_actual_licensing(auth_client, create_sample_org, monkeypatch):

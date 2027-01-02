@@ -1,5 +1,8 @@
 import asyncio
 import hashlib
+import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 from datetime import timezone
 from email.utils import parsedate_to_datetime
@@ -12,6 +15,19 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from app.services.graph_gate import GraphGate
+
+_dispatch = ContextVar("task_dispatch", default=None)
+
+
+@contextmanager
+def task_dispatch(before_send, after_send):
+    """Task-local hooks also cover token waits, backoff and nested license calls."""
+    token = _dispatch.set((before_send, after_send))
+    try:
+        yield
+    finally:
+        _dispatch.reset(token)
+
 
 CLOUD_ENDPOINTS: Dict[str, Dict[str, str]] = {
     "global": {
@@ -95,12 +111,14 @@ class GraphAPIError(Exception):
         status_code: Optional[int] = None,
         error_code: Optional[str] = None,
         raw_body: Optional[Any] = None,
+        retry_after: int = 0,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.status_code = status_code
         self.error_code = error_code
         self.raw_body = raw_body
+        self.retry_after = retry_after
 
 
 def extract_batch_error_message(status_code: int, body: Any) -> str:
@@ -133,6 +151,8 @@ class GraphClient:
     def __init__(self, max_retries: int = _MAX_RETRIES) -> None:
         self._http: Optional[httpx.AsyncClient] = None
         self._token_cache: Dict[str, Tuple[str, float]] = {}
+        self._token_failures: Dict[str, Tuple[float, int, str]] = {}
+        self._persistent_cooldowns = False
         self._token_locks: Dict[str, asyncio.Lock] = {}
         self._tenant_cooldown_until: Dict[str, float] = {}
         self.gate = GraphGate()
@@ -162,10 +182,34 @@ class GraphClient:
             self._token_locks[cache_key] = lock
         return lock
 
+    def restore_cooldowns(self) -> None:
+        from sqlalchemy import delete, select
+        from app.db.database import db_session
+        from app.db.models import GraphCooldown
+
+        self._tenant_cooldown_until.clear()
+        now = time.time()
+        with db_session() as db:
+            db.execute(delete(GraphCooldown).where(GraphCooldown.until <= now))
+            for row in db.scalars(select(GraphCooldown)):
+                self._tenant_cooldown_until[row.tenant_key] = time.monotonic() + (row.until - now)
+                self.gate.throttled(row.tenant_key)
+        self._persistent_cooldowns = True
+
     def _note_tenant_cooldown(self, key: str, wait_s: float) -> None:
         until = time.monotonic() + max(0.0, wait_s)
         self._tenant_cooldown_until[key] = max(self._tenant_cooldown_until.get(key, 0), until)
         self.gate.throttled(key)
+        if self._persistent_cooldowns and wait_s > 0:
+            from app.db.database import db_session
+            from app.db.models import GraphCooldown
+            try:
+                with db_session() as db:
+                    deadline = math.ceil(time.time() + self._tenant_cooldown_until[key] - time.monotonic())
+                    db.merge(GraphCooldown(tenant_key=key, until=deadline))
+            except Exception:
+                # Admission must still stop even when SQLite is unavailable.
+                logging.getLogger(__name__).exception("Cannot persist Graph cooldown")
 
     def cooldown(self, creds: GraphCredentials) -> float:
         return max(0.0, max(self._tenant_cooldown_until.get(k, 0.0)
@@ -174,7 +218,7 @@ class GraphClient:
     def _rate_error(self, seconds: float) -> GraphAPIError:
         return GraphAPIError(
             f"微软要求稍后再试。此组织将在 {math.ceil(seconds)} 秒后恢复，其他组织可继续使用。",
-            status_code=429, error_code="TooManyRequests",
+            status_code=429, error_code="TooManyRequests", retry_after=max(1, math.ceil(seconds)),
         )
 
     async def _send(self, creds, method, url, kind, attempt=0, **kwargs):
@@ -188,11 +232,21 @@ class GraphClient:
             async with self.gate.slot(creds.tenant_key, kind, lambda: not self.cooldown(creds)) as admitted:
                 if not admitted:
                     continue
+                # No await between final admission and entering the HTTP client.
+                # This point serializes with task controls on the same event loop.
+                hooks = _dispatch.get()
+                if hooks:
+                    hooks[0](kind)
+                response = None
                 try:
                     response = await self._client().request(method, url, **kwargs)
                 except httpx.TimeoutException:
                     self.gate.note("timeouts")
                     raise
+                finally:
+                    if hooks and kind == "write":
+                        rejected = response is not None and 400 <= response.status_code < 500 and response.status_code != 408
+                        hooks[1](rejected)
                 # Register cooldown before a queued sibling can start.
                 if response.status_code == 429 or (
                     response.status_code == 503 and "retry-after" in response.headers
@@ -201,6 +255,9 @@ class GraphClient:
                 return response
 
     def invalidate_org_token(self, org_id: str) -> None:
+        for key in list(self._token_failures):
+            if key.startswith(f"{org_id}:"):
+                self._token_failures.pop(key, None)
         keys_to_drop = [k for k in self._token_cache.keys() if k == org_id or k.startswith(f"{org_id}:")]
         for k in keys_to_drop:
             self._token_cache.pop(k, None)
@@ -225,6 +282,11 @@ class GraphClient:
         lock = self._get_lock(cache_key)
         async with lock:
             now = time.monotonic()
+            failure = self._token_failures.get(cache_key)
+            if failure and failure[0] > now:
+                raise GraphAPIError("此组织的应用凭据未通过验证，请检查租户、应用和密钥后重新检测。",
+                                    status_code=failure[1], error_code=failure[2])
+            self._token_failures.pop(cache_key, None)
             cached = self._token_cache.get(cache_key)
             if cached and cached[1] > now + 120 and (not force_refresh or cached is not previous):
                 return cached[0]
@@ -242,7 +304,7 @@ class GraphClient:
             except httpx.HTTPError as exc:
                 raise GraphAPIError(f"获取访问令牌网络异常: {exc}", error_code="NetworkError") from exc
 
-            if resp.status_code == 429:
+            if resp.status_code == 429 or (resp.status_code == 503 and self.cooldown(creds)):
                 raise self._rate_error(self.cooldown(creds))
             if resp.status_code != 200:
                 err_code = None
@@ -254,6 +316,10 @@ class GraphClient:
                     err_msg = raw.get("error_description") or raw.get("error") or resp.text
                 except Exception:
                     pass
+                if resp.status_code in (400, 401, 403):
+                    if len(self._token_failures) >= 2000:
+                        self._token_failures.pop(next(iter(self._token_failures)))
+                    self._token_failures[cache_key] = (time.monotonic() + 60, resp.status_code, str(err_code or "InvalidClient"))
                 raise GraphAPIError(
                     f"获取访问令牌失败: {err_msg}",
                     status_code=resp.status_code,

@@ -136,8 +136,21 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
     const [filter, setFilter] = useState('')
     const [limit, setLimit] = useState(60)
     const term = filter.trim().toLowerCase()
-    const matches = useMemo(() => term ? options.filter(o =>
-      (o.text + ' ' + o.value + ' ' + o.hint).toLowerCase().includes(term)) : options, [term, options])
+    const matches = useMemo(() => {
+      if (!term) return options
+      // Rank exact identifiers before names, aliases and partial matches. Keep
+      // the configured order within each group, including the automatic value.
+      const ranked: ParsedOption[][] = [[], [], [], []]
+      for (const option of options) {
+        const key = option.value.trim().toLowerCase()
+        const names = [option.text, ...option.hint.split('|')].map(s => s.trim().toLowerCase())
+        if (key === term) ranked[0].push(option)
+        else if (names.includes(term)) ranked[1].push(option)
+        else if (key.startsWith(term) || names.some(s => s.startsWith(term))) ranked[2].push(option)
+        else if (key.includes(term) || names.some(s => s.includes(term))) ranked[3].push(option)
+      }
+      return ranked.flat()
+    }, [term, options])
     const [open, setOpen] = useState(false)
     const [focusIdx, setFocusIdx] = useState(-1)
     const [coords, setCoords] = useState<{ top: number; left: number; minWidth: number; maxHeight: number; ready: boolean }>({
@@ -240,7 +253,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
         close()
       }
       const onKeyDown = (e: KeyboardEvent) => {
-        if (e.isComposing) return
+        if (e.isComposing || e.keyCode === 229) return
         if (e.key === 'Tab') {
           if (searchable) triggerRef.current?.focus()
           close()
@@ -271,6 +284,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
           setFocusIdx(actionable[e.key === 'Home' ? 0 : actionable.length - 1])
         } else if (e.key === 'Enter' || (!searchable && e.key === ' ')) {
           e.preventDefault()
+          e.stopPropagation()
           const opt = matches[focusIdx]
           if (opt && !opt.disabled) commitValue(opt.value)
         }

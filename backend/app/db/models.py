@@ -84,6 +84,14 @@ class SystemSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class GraphCooldown(Base):
+    """Only active per-tenant backoff deadlines survive a process restart."""
+    __tablename__ = "graph_cooldowns"
+
+    tenant_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    until: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class BatchTask(Base):
     __tablename__ = "batch_tasks"
 

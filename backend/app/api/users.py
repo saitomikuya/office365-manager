@@ -9,6 +9,7 @@ from fastapi.responses import Response
 from openpyxl import Workbook
 from pydantic import BaseModel
 
+from app.api.errors import graph_error
 from app.core.security import (
     check_password_complexity,
     encode_graph_ref,
@@ -32,6 +33,7 @@ from app.services.user_service import (
     list_deleted_users,
     list_protected_admin_principals,
     list_users,
+    user_badges,
     permanent_delete_user,
     read_changed_users,
     removal_exclusions,
@@ -104,6 +106,7 @@ async def get_users(
     domain: str = "",
     account_enabled: Optional[bool] = None,
     expanded: bool = True,
+    defer_badges: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=10, le=200),
     refresh: bool = False,
@@ -114,6 +117,7 @@ async def get_users(
             org_id,
             search=search,
             expanded=expanded,
+            defer_badges=defer_badges,
             role_id=role_id,
             domain=domain,
             account_enabled=account_enabled,
@@ -124,7 +128,24 @@ async def get_users(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=502, detail=exc.message)
+        raise graph_error(exc, 502) from exc
+
+
+class BadgeRequest(BaseModel):
+    ids: List[str]
+    refresh: bool = False
+
+
+@router.post("/users/badges")
+async def get_badges(org_id: str, payload: BadgeRequest, admin: str = Depends(get_current_admin)):
+    if not 1 <= len(payload.ids) <= 200:
+        raise HTTPException(400, "请按当前页读取用户标记")
+    try:
+        return await user_badges(org_id, payload.ids, payload.refresh)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except GraphAPIError as exc:
+        raise graph_error(exc) from exc
 
 
 @router.post("/users")
@@ -162,7 +183,7 @@ async def add_user(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=400, detail=exc.message)
+        raise graph_error(exc, 400) from exc
 
     record_audit(
         "user",
@@ -410,15 +431,18 @@ async def export_users(
                        page_size=200 if scope == "all" else page_size, expanded=expanded)
         if scope == "all":
             options["page_cache"] = TTLCache(32)
+            options["all_role_members"] = bool(role_id)
         with background_reads():
             data = await list_users(org_id, page=page, **options)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=502, detail=exc.message)
+        raise graph_error(exc, 502) from exc
 
     if scope not in ("all","page","selected"):
         raise HTTPException(400, "请选择导出范围")
+    if data.get("incomplete"):
+        raise HTTPException(409, "部分角色成员未核实，已停止导出，请检查权限后重试")
     # list_users returns a shared cached page. Never append export rows to it.
     items = list(data.get("items", []))
     if scope == "selected":
@@ -441,7 +465,7 @@ async def export_users(
                         raise HTTPException(409, "名单已变化，请刷新后重新导出")
                     items.extend(part["items"])
         except GraphAPIError as exc:
-            raise HTTPException(502, exc.message)
+            raise graph_error(exc) from exc
         if len(items) != data["total"] or len({r["id"] for r in items}) != data["total"]:
             raise HTTPException(409, "名单已变化，请刷新后重新导出")
     record_audit("user","导出用户",actor=admin,org_id=org_id,org_name=org_name,detail=f"{fmt} · {len(items)} 人")
@@ -523,7 +547,7 @@ async def user_detail(org_id: str, user_id: str, admin: str = Depends(get_curren
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
         status_code = 404 if exc.status_code == 404 else 502
-        raise HTTPException(status_code=status_code, detail=exc.message)
+        raise graph_error(exc, status_code) from exc
 
 
 @router.patch("/users/{user_id}")
@@ -561,7 +585,7 @@ async def patch_user(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=400, detail=exc.message)
+        raise graph_error(exc, 400) from exc
 
     fields = res.get("fields", [])
     audit_action = "重置用户密码" if fields == ["passwordProfile"] else "更新用户信息"
@@ -603,7 +627,7 @@ async def put_user_licenses(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=400, detail=exc.message)
+        raise graph_error(exc, 400) from exc
 
     record_audit(
         "user",
@@ -634,7 +658,7 @@ async def put_user_roles(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=400, detail=exc.message)
+        raise graph_error(exc, 400) from exc
 
     record_audit(
         "user",
@@ -662,7 +686,7 @@ async def revoke_sessions(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=400, detail=exc.message)
+        raise graph_error(exc, 400) from exc
 
     record_audit(
         "user",
@@ -689,7 +713,7 @@ async def remove_user(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=400, detail=exc.message)
+        raise graph_error(exc, 400) from exc
 
     record_audit(
         "user",
@@ -718,7 +742,7 @@ async def get_deleted_users(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=502, detail=exc.message)
+        raise graph_error(exc, 502) from exc
 
 
 @router.post("/deleted-users/{user_id}/restore")
@@ -734,7 +758,7 @@ async def restore_user(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=400, detail=exc.message)
+        raise graph_error(exc, 400) from exc
 
     record_audit(
         "recycle_bin",
@@ -761,7 +785,7 @@ async def purge_user(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=400, detail=exc.message)
+        raise graph_error(exc, 400) from exc
 
     record_audit(
         "recycle_bin",
@@ -788,7 +812,7 @@ async def batch_deleted(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=400, detail=exc.message)
+        raise graph_error(exc, 400) from exc
 
     record_audit(
         "recycle_bin",

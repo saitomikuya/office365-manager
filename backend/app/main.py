@@ -20,6 +20,7 @@ from app.services.fleet import stop_scans
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     init_db()
+    graph_client.restore_cooldowns()
     graph_client.start()
     recover_holds()
     monitor = asyncio.create_task(monitor_holds(), name="registration-review")

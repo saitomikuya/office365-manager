@@ -85,52 +85,48 @@ async def get_or_load_async(
     """Return cached value or coalesce concurrent async loads for the same key (singleflight)."""
     loop = asyncio.get_running_loop()
     flight_key = (loop, key)
+    async def run():
+        owner = asyncio.current_task()
+        try:
+            try:
+                result = await loader()
+            except Exception as exc:
+                with cache._lock:
+                    if on_failure is not None and cache._inflight.get(flight_key) is owner:
+                        on_failure(exc)
+                raise
+            with cache._lock:
+                # A write or explicit refresh may have invalidated the original load.
+                if cache._inflight.get(flight_key) is owner:
+                    if on_store is not None:
+                        on_store()
+                    cache.set(key, result, ttl_seconds=ttl_seconds)
+            return result
+        finally:
+            with cache._lock:
+                cache._forced.discard(owner)
+                if cache._inflight.get(flight_key) is owner:
+                    cache._inflight.pop(flight_key, None)
+
     with cache._lock:
         if not force_refresh:
             cached = cache.get(key)
             if cached is not None:
                 return cached
-        existing = cache._inflight.get(flight_key)
-        if existing is None or (force_refresh and existing not in cache._forced):
-            fut = loop.create_future()
+        task = cache._inflight.get(flight_key)
+        if task is None or (force_refresh and task not in cache._forced):
+            task = loop.create_task(run())
+            # A navigation may leave the shared loader with no subscribers.
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
             if force_refresh:
-                cache._forced.add(fut)
-            cache._inflight[flight_key] = fut
-        else:
-            fut = existing
-
-    if fut is existing:
-        return await asyncio.shield(fut)
-    try:
-        try:
-            result = await loader()
-        except Exception as exc:
-            with cache._lock:
-                if on_failure is not None and cache._inflight.get(flight_key) is fut:
-                    on_failure(exc)
-            raise
-        # A write or explicit refresh may have superseded this load while awaiting Graph.
-        with cache._lock:
-            if cache._inflight.get(flight_key) is fut:
-                # Publish dependent entries only while this load still owns the key.
-                if on_store is not None:
-                    on_store()
-                cache.set(key, result, ttl_seconds=ttl_seconds)
-        fut.set_result(result)
-        return result
-    except BaseException as exc:
-        fut.set_exception(exc)
-        fut.exception()  # An owner with no waiters still observes the exception.
-        raise
-    finally:
-        with cache._lock:
-            cache._forced.discard(fut)
-            if cache._inflight.get(flight_key) is fut:
-                cache._inflight.pop(flight_key, None)
+                cache._forced.add(task)
+            cache._inflight[flight_key] = task
+    return await asyncio.shield(task)
 
 
 org_cache = TTLCache(max_entries=6000)
 user_cache = TTLCache(max_entries=800)
+role_cache = TTLCache(max_entries=12)
 
 
 def expire_inventory(*, mappings=True):
@@ -149,6 +145,7 @@ def invalidate_org_cache(org_id: Optional[str]) -> None:
         return
     org_cache.invalidate_prefix(f"{org_id}:")
     user_cache.invalidate_prefix(f"{org_id}:")
+    role_cache.invalidate_prefix(f"{org_id}:")
 
 
 def invalidate_org_user_cache(org_id: Optional[str], include_roles: bool = False) -> None:
@@ -160,6 +157,7 @@ def invalidate_org_user_cache(org_id: Optional[str], include_roles: bool = False
     from app.db.models import OrganizationSnapshot
 
     user_cache.invalidate_prefix(f"{org_id}:")
+    role_cache.invalidate_prefix(f"{org_id}:")
     if database.engine is not None:
         with database.db_session() as db:
             db.execute(update(OrganizationSnapshot).where(OrganizationSnapshot.org_id == org_id)

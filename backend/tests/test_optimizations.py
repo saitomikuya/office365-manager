@@ -127,7 +127,8 @@ def test_guest_ext_upn_url_encoding(auth_client, create_sample_org, monkeypatch)
 
     async def fake_request(creds, method, endpoint, params=None, json_body=None, extra_headers=None, allow_404=False):
         seen_endpoints.append((method, endpoint))
-        return {}
+        user = {"id": "guest-id", "userPrincipalName": guest_upn}
+        return {"value": [user]} if endpoint == "/users" else user
 
     monkeypatch.setattr(graph_client, "request", fake_request)
 
@@ -146,11 +147,12 @@ def test_guest_ext_upn_url_encoding(auth_client, create_sample_org, monkeypatch)
     final = _wait_task_done(auth_client, t["id"])
     assert final["status"] == "completed"
     assert final["success_count"] == 1
-    assert ("PATCH", "/users/alice_example.com%23EXT%23@contoso.onmicrosoft.com") in seen_endpoints
-    assert ("POST", "/users/alice_example.com%23EXT%23@contoso.onmicrosoft.com/revokeSignInSessions") in seen_endpoints
+    assert ("GET", "/users/alice_example.com%23EXT%23@contoso.onmicrosoft.com") in seen_endpoints
+    assert ("PATCH", "/users/guest-id") in seen_endpoints
+    assert ("POST", "/users/guest-id/revokeSignInSessions") in seen_endpoints
 
 
-def test_utc_iso_timestamps_include_z_suffix(auth_client, create_sample_org):
+def test_utc_iso_timestamps_include_z_suffix(auth_client, create_sample_org, task_directory):
     org = create_sample_org()
     assert org["created_at"].endswith("Z")
     assert org["updated_at"].endswith("Z")
@@ -209,14 +211,14 @@ def test_org_cache_and_invalidation(auth_client, create_sample_org, monkeypatch)
     assert calls["domains"] == 3
 
 
-def test_task_retry_failed_and_search_and_auto_start(auth_client, create_sample_org, monkeypatch):
+def test_task_retry_failed_and_search_and_auto_start(auth_client, create_sample_org, monkeypatch, task_directory):
     org = create_sample_org()
     state = {"fail_second": True}
 
     async def fake_request(creds, method, endpoint, params=None, json_body=None, extra_headers=None, allow_404=False):
-        if state["fail_second"] and "u2@contoso.com" in endpoint:
+        if state["fail_second"] and "id-u2" in endpoint:
             from app.services.graph_client import GraphAPIError
-            raise GraphAPIError("Temporary throttling", status_code=429)
+            raise GraphAPIError("Permission denied", status_code=403)
         return {}
 
     monkeypatch.setattr(graph_client, "request", fake_request)

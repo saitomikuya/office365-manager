@@ -6,7 +6,7 @@ from sqlalchemy import func, select, text
 from app.config import settings
 from app.core.security import hash_password
 from app.db import database
-from app.db.models import AdminUser, BatchTask, SkuMapping, SystemSetting, utcnow
+from app.db.models import AdminUser, BatchTask, BatchTaskItem, SkuMapping, SystemSetting, utcnow
 
 DEFAULT_SETTINGS: Dict[str, str] = {
     "license_low_threshold": "5",
@@ -114,4 +114,23 @@ def init_db() -> None:
         for task in running_tasks:
             task.status = "paused"
             task.last_error = "服务重启中断，可点击继续从断点恢复"
+            task.updated_at = now
+
+        # Only writes which crossed the transport boundary have a checkpoint.
+        # Older versions also marked queued items, so conservatively hold those.
+        interrupted = db.scalars(select(BatchTaskItem).where(
+            BatchTaskItem.status == "pending",
+            func.json_extract(BatchTaskItem.extra_json, "$.in_flight") == 1,
+        )).all()
+        for item in interrupted:
+            extra = json.loads(item.extra_json)
+            extra.pop("in_flight", None)
+            extra["uncertain"] = True
+            item.extra_json = json.dumps(extra, ensure_ascii=False)
+            item.message = item.normalized_error = "中断前的写入结果待核实，请核对目录"
+            item.status = "failed"
+            item.processed_at = now
+            task = item.task
+            task.processed_count += 1
+            task.fail_count += 1
             task.updated_at = now

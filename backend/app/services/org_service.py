@@ -13,10 +13,10 @@ from sqlalchemy.orm import Session
 
 from app.core.security import cipher, sanitize_spreadsheet_cell
 from app.db.database import db_session
-from app.db.models import BatchTask, Organization, OrganizationSnapshot, RegistrationCampaign, RegistrationHold, SystemSetting, to_utc_iso, utcnow
+from app.db.models import BatchTask, BatchTaskItem, Organization, OrganizationSnapshot, RegistrationCampaign, RegistrationHold, SystemSetting, to_utc_iso, utcnow
 from app.services.cache import get_or_load_async, invalidate_org_cache, org_cache
 from app.services.graph_client import GraphAPIError, GraphCredentials, graph_client
-from app.services.sku_service import get_product_name, get_sku_map
+from app.services.sku_service import get_sku_map
 from app.services.overview import config_version, mark_unavailable, save_snapshot
 from app.services.fleet import start_scan
 
@@ -265,6 +265,13 @@ def update_organization(
 
 
 def check_org_tasks(db: Session, org_id: str) -> None:
+    unresolved = db.scalar(select(BatchTask.id).join(BatchTaskItem).where(
+        BatchTask.org_id == org_id,
+        (func.json_extract(BatchTaskItem.extra_json, "$.uncertain") == 1)
+        | (func.json_extract(BatchTaskItem.extra_json, "$.in_flight") == 1),
+    ).limit(1))
+    if unresolved is not None:
+        raise ValueError(f"任务 #{unresolved} 有处理中或待核实记录，请先核对再修改组织")
     linked = db.scalar(select(BatchTask.id).where(BatchTask.org_id == org_id,
                        BatchTask.status.in_(["pending", "paused", "running"])).limit(1))
     if linked is not None:
@@ -1157,7 +1164,7 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False, *, backgr
             r["display_name"] in _SUMMARY_COUNTED_ROLES and r["member_count"] is None
             for r in role_summary
         )
-        if roles_unknown:
+        if roles_raw is None:
             global_admin_count = privileged_admin_count = None
 
         total_users: Optional[int] = None
@@ -1220,7 +1227,7 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False, *, backgr
             "total_users": total_users,
             "global_admin_count": global_admin_count,
             "privileged_admin_count": privileged_admin_count,
-            "active_roles_count": None if roles_unknown else len(role_summary),
+            "active_roles_count": None if roles_raw is None else len(role_summary),
             "roles_unknown": roles_unknown,
             "roles": role_summary,
             "verified_domains": verified_domains,

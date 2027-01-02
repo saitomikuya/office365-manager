@@ -1,7 +1,6 @@
-import os
 import sys
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,8 +18,8 @@ from app.core.security import (
 )
 from app.db.init_db import init_db
 from app.main import app
-from app.services.cache import org_cache, user_cache
-from app.services.graph_client import GraphAPIError, GraphCredentials, graph_client
+from app.services.cache import org_cache, user_cache, role_cache
+from app.services.graph_client import graph_client
 
 
 @pytest.fixture()
@@ -39,9 +38,11 @@ def temp_env(tmp_path: Path, monkeypatch):
     public_invalid_code_rate_limiter._failures.clear()
     public_submit_rate_limiter._failures.clear()
     graph_client._token_cache.clear()
+    graph_client._token_failures.clear()
     graph_client._token_locks.clear()
     org_cache.clear()
     user_cache.clear()
+    role_cache.clear()
 
     init_db()
     yield data_dir
@@ -93,3 +94,27 @@ def create_sample_org(auth_client: TestClient) -> Callable[..., Dict[str, Any]]:
         return resp.json()
 
     return _create
+
+
+@pytest.fixture()
+def task_directory(monkeypatch):
+    """Isolate task unit tests from Graph. test_task_dispatch covers the real resolver."""
+    users = {}
+
+    async def resolve(creds, upns):
+        rows = []
+        for upn in upns:
+            uid = "id-" + upn.split("@")[0]
+            row = {"id": uid, "userPrincipalName": upn, "usageLocation": "",
+                   "assignedLicenses": [{"skuId": "sku-old"}],
+                   "licenseAssignmentStates": [{"skuId": "sku-old", "assignedByGroup": None}]}
+            users[uid] = row
+            rows.append(row)
+        return rows
+
+    async def by_id(creds, ids, fields):
+        return {uid: users[uid] for uid in ids if uid in users}
+
+    monkeypatch.setattr("app.api.tasks.resolve_login_names", resolve)
+    monkeypatch.setattr("app.services.task_engine._read_by_id", by_id)
+    return users

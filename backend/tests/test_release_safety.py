@@ -64,6 +64,8 @@ def test_role_group_block_and_snapshot(auth_client, create_sample_org, monkeypat
 
     calls = []
     async def req(creds, method, path, **kw):
+        if method == "GET":
+            return {"id": "b", "userPrincipalName": "b@test.example"}
         calls.append(method)
         return {}
     monkeypatch.setattr(graph_client, "get_all_pages", pages)
@@ -129,7 +131,7 @@ def test_partial_license_failure_and_replay(auth_client, create_sample_org, monk
     assert calls.count("/users")==1 and calls.count("/users/one/assignLicense")==2
 
 
-def test_retry_never_starts_cancelled_pending(auth_client,create_sample_org,monkeypatch):
+def test_retry_never_starts_cancelled_pending(auth_client,create_sample_org,monkeypatch, task_directory):
     org=create_sample_org()["id"]
     calls=[]
     async def req(creds,method,path,**kw):
@@ -155,7 +157,7 @@ def test_retry_never_starts_cancelled_pending(auth_client,create_sample_org,monk
     assert task["skipped_count"]==9
 
 
-def test_write_uncertain_is_not_replayed(auth_client,create_sample_org,monkeypatch):
+def test_write_uncertain_is_not_replayed(auth_client,create_sample_org,monkeypatch, task_directory):
     org=create_sample_org()["id"]
     calls=[]
     async def req(*args,**kwargs):

@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
+from app.api.errors import graph_error
 from app.core.security import get_client_ip, get_current_admin, login_rate_limiter, verify_password
 from app.db.database import get_db
 from app.db.models import AdminUser, BatchTask, Organization, OrganizationSnapshot, RegistrationCampaign, RegistrationHold
@@ -481,7 +482,7 @@ async def org_summary(
         if exc.status_code == 429:
             creds, _ = get_org_credentials(org_id)
             raise HTTPException(429, exc.message, headers={"Retry-After": str(int(graph_client.cooldown(creds)) + 1)})
-        raise HTTPException(status_code=502, detail=exc.message)
+        raise graph_error(exc, 502) from exc
 
 
 @router.get("/{org_id}/domains")
@@ -495,7 +496,7 @@ async def org_domains(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=502, detail=exc.message)
+        raise graph_error(exc, 502) from exc
 
 
 @router.get("/{org_id}/skus")
@@ -509,7 +510,7 @@ async def org_skus(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=502, detail=exc.message)
+        raise graph_error(exc, 502) from exc
 
 
 @router.get("/{org_id}/roles")
@@ -526,4 +527,4 @@ async def org_roles(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except GraphAPIError as exc:
-        raise HTTPException(status_code=502, detail=exc.message)
+        raise graph_error(exc, 502) from exc

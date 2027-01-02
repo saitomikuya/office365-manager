@@ -41,7 +41,7 @@ export function UsageLocationSelect({
       aria-label={ariaLabel}
     >
       {allowEmpty ? (
-        <option value="" data-search="自动 auto default empty">
+        <option value="" data-search="自动|auto|default|empty">
           {emptyLabel}
         </option>
       ) : !normalized ? (
@@ -58,7 +58,7 @@ export function UsageLocationSelect({
         <option
           key={loc.code}
           value={loc.code}
-          data-search={`${loc.code} ${loc.zh} ${loc.en}${loc.aliases ? ` ${loc.aliases}` : ''}`}
+          data-search={[loc.zh, loc.en, ...(loc.aliases?.split(/\s+/) || [])].join('|')}
         >
           {loc.code} · {loc.zh}
         </option>
