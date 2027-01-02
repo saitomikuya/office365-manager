@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
-import { api, setUnauthorizedHandler } from '../api/client'
+import { api, getAuthRevision, setUnauthorizedHandler } from '../api/client'
 import type { AuthUser } from '../api/types'
 import { invalidate } from '../lib/query'
 import { setDefaultTimeZone } from '../utils/format'
@@ -7,6 +7,7 @@ import { setDefaultTimeZone } from '../utils/format'
 interface AuthContextValue {
   user: AuthUser | null
   loading: boolean
+  expired: boolean
   login: (username: string, password: string) => Promise<void>
   logout: () => Promise<void>
   refreshMe: () => Promise<void>
@@ -18,24 +19,29 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [loading, setLoading] = useState(true)
+  const [expired, setExpired] = useState(false)
 
   const refreshMe = useCallback(async () => {
+    const revision = getAuthRevision()
     try {
       const me = await api.me()
+      if (revision !== getAuthRevision()) return
       if (me.timezone) setDefaultTimeZone(me.timezone)
       setUser(me)
     } catch {
-      setUser(null)
+      if (revision === getAuthRevision()) setUser(null)
     } finally {
       setLoading(false)
     }
   }, [])
 
+  useEffect(() => setUnauthorizedHandler(() => {
+    invalidate('')
+    if (user) setExpired(true)
+    setUser(null)
+  }), [user])
+
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      invalidate('')
-      setUser(null)
-    })
     if (typeof window !== 'undefined' && window.location.pathname.startsWith('/r/')) {
       setLoading(false)
       return
@@ -46,15 +52,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = async (username: string, password: string) => {
     const res = await api.login(username, password)
     if (res.timezone) setDefaultTimeZone(res.timezone)
+    setExpired(false)
     setUser(res)
   }
 
   const logout = async () => {
+    const request = api.logout()
+    const revision = getAuthRevision()
     try {
-      await api.logout()
+      await request
     } finally {
-      invalidate('')
-      setUser(null)
+      if (revision === getAuthRevision()) {
+        invalidate('')
+        setExpired(false)
+        setUser(null)
+      }
     }
   }
 
@@ -63,7 +75,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refreshMe, setDefaultPasswordFlag }}>
+    <AuthContext.Provider value={{ user, loading, expired, login, logout, refreshMe, setDefaultPasswordFlag }}>
       {children}
     </AuthContext.Provider>
   )

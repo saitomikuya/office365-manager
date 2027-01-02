@@ -13,7 +13,7 @@ const load = path => vite.ssrLoadModule('/src/' + path)
 const { parseSelectOptions, rankSelectOptions } = await load('ui/Field.tsx')
 const { positionSelect } = await load('ui/selectPosition.ts')
 const { UsageLocationSelect } = await load('components/UsageLocationSelect.tsx')
-const { api, uncertainWrite } = await load('api/client.ts')
+const { api, uncertainWrite, setUnauthorizedHandler } = await load('api/client.ts')
 const { reviewAction } = await load('pages/tasks/TaskControls.tsx')
 
 test('a select uses the space above the trigger after a keyboard resize', () => {
@@ -70,6 +70,50 @@ test('unresolved tasks never trigger a retry and pending work resumes first', ()
   assert.equal(reviewAction({ ...mixed, status: 'failed', unprocessed_count: 1 }), 'resume')
   assert.equal(reviewAction({ ...mixed, status: 'stopping' }), null)
   assert.equal(reviewAction({ ...mixed, requires_new_task: true }), null)
+})
+
+test('an expired response from before login cannot end the new session', async t => {
+  let expire, notices = 0
+  t.after(setUnauthorizedHandler(() => { notices++ }))
+  const old = Response.json({ detail: 'expired' }, { status: 401 })
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === '/api/settings') return new Promise(resolve => { expire = () => resolve(old) })
+    if (url === '/api/auth/login') return Response.json({ username: 'admin' })
+    return Response.json({ detail: 'expired' }, { status: 401 })
+  })
+  const late = api.getSettings()
+  assert.equal((await api.login('admin', 'demo')).username, 'admin')
+  expire()
+  await assert.rejects(late, e => e.status === 401)
+  assert.equal(old.bodyUsed, true)
+  assert.equal(notices, 0)
+  await assert.rejects(api.me(), e => e.status === 401)
+  assert.equal(notices, 1)
+})
+
+test('concurrent 401s notify once, even with an interrupted response body', async t => {
+  let notices = 0
+  const bodies = []
+  t.after(setUnauthorizedHandler(() => { notices++ }))
+  const sent = t.mock.method(globalThis, 'fetch', async () => {
+    const body = new ReadableStream({ start(c) { c.error(new Error('lost connection')) } })
+    const resp = new Response(body, { status: 401 })
+    bodies.push(resp)
+    return resp
+  })
+  const results = await Promise.allSettled([api.me(), api.getSettings(), api.startTask(10)])
+  assert.ok(results.every(item => item.status === 'rejected' && item.reason.status === 401))
+  assert.ok(bodies.every(response => response.bodyUsed))
+  assert.equal(sent.mock.callCount(), 3)
+  assert.equal(notices, 1)
+})
+
+test('failed sign-in preserves its error and does not invalidate an active session', async t => {
+  let notices = 0
+  t.after(setUnauthorizedHandler(() => { notices++ }))
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ detail: '登录未通过' }, { status: 401 }))
+  await assert.rejects(api.login('admin', 'demo'), e => e.status === 401 && e.message === '登录未通过')
+  assert.equal(notices, 0)
 })
 
 test('a 429 stops subsequent reads of this organization only', async t => {

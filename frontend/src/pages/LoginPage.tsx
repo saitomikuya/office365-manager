@@ -7,7 +7,7 @@ import { useAuth } from '../context/AuthContext'
 import { Button, Field, Input, Notice } from '../ui'
 
 export function LoginPage() {
-  const { user, login, loading } = useAuth()
+  const { user, login, loading, expired } = useAuth()
   const navigate = useNavigate()
   const [username, setUsername] = useState('admin')
   const [password, setPassword] = useState('')
@@ -63,7 +63,9 @@ export function LoginPage() {
               <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">管理员登录</h1>
             </div>
 
-            {error && <Notice tone="danger">{error}</Notice>}
+            {error ? <Notice tone="danger">{error}</Notice> : expired && (
+              <Notice tone="warning">会话已过期，请重新登录。</Notice>
+            )}
 
             <div className="space-y-4">
               <Field label="用户名" htmlFor="login-username">

@@ -5,7 +5,7 @@ from app.services.graph_client import graph_client
 def test_health_version(client):
     r = client.get("/api/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "version": "2.9.1"}
+    assert r.json() == {"status": "ok", "version": "2.9.2"}
 
 
 def test_builtin_sku_protection_and_reset(auth_client):

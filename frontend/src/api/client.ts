@@ -66,9 +66,19 @@ export function uncertainWrite(err: unknown) {
     err.status === 408 || /结果.*(待核实|不确定|未知)|请勿重复|未确认/.test(err.message)
 }
 
+// Local to this page. A late 401 must reject its own request without ending
+// a session established after the request started.
+let authRevision = 0
+export function getAuthRevision() {
+  return authRevision
+}
+
 let onUnauthorized: (() => void) | null = null
 export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
+  return () => {
+    if (onUnauthorized === fn) onUnauthorized = null
+  }
 }
 
 const cooldowns = new Map<string, number>()
@@ -125,6 +135,7 @@ async function fetchResponse(path: string, options: RequestInit): Promise<Respon
     headers['Content-Type'] = 'application/json'
   }
 
+  const revision = authRevision
   let resp: Response
   trackInflight(1)
   try {
@@ -144,7 +155,13 @@ async function fetchResponse(path: string, options: RequestInit): Promise<Respon
   }
 
   if (resp.status === 401 && !path.includes('/api/auth/login') && !path.startsWith('/api/public/')) {
-    onUnauthorized?.()
+    // Finish the small error body even when redirecting. Don't hold up the
+    // login screen on a slow or interrupted response stream.
+    void resp.text().catch(() => {})
+    if (revision === authRevision) {
+      authRevision++
+      onUnauthorized?.()
+    }
     throw new ApiError(401, '未登录或会话已过期，请重新登录')
   }
 
@@ -218,12 +235,18 @@ export async function downloadFile(path: string, fallbackName: string, extra: Re
 
 export const api = {
   // Auth
-  login: (username: string, password: string) =>
-    request<AuthUser>('/api/auth/login', {
+  login: async (username: string, password: string) => {
+    const user = await request<AuthUser>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
-    }),
-  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+    })
+    authRevision++
+    return user
+  },
+  logout: () => {
+    authRevision++
+    return request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' })
+  },
   me: () => request<AuthUser>('/api/auth/me'),
   changePassword: (current_password: string, new_password: string, confirm_password: string) =>
     request<{ ok: boolean; is_default_password: boolean }>('/api/auth/change-password', {
