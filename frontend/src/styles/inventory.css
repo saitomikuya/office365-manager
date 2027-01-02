@@ -1,6 +1,6 @@
 .inventory-list {
   container: inventory / inline-size;
-  --inventory-cols: minmax(210px, 1.25fr) minmax(108px, .58fr) minmax(230px, 1.35fr) minmax(175px, .95fr) 156px;
+  --inventory-cols: minmax(200px, 1.2fr) minmax(130px, .68fr) minmax(245px, 1.45fr) minmax(185px, .95fr) auto;
 }
 .inventory-head {
   display: grid;

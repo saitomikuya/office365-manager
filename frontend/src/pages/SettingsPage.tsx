@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { ChevronLeft, ChevronRight, Download, Eye, EyeOff, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload } from 'lucide-react'
 import { api, downloadFile } from '../api/client'
 import type { AuditLogItem, SkuMappingItem } from '../api/types'
+import { CollapsibleSection } from '../components/CollapsibleSection'
 import { useToast } from '../components/Toast'
 import { useAuth } from '../context/AuthContext'
 import { useOrg } from '../context/OrgContext'
@@ -86,6 +87,16 @@ export function SettingsPage() {
   const configError = Boolean(settingsQueryError && !saved)
   const [customTzMode, setCustomTzMode] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
+  const [diagMetrics, setDiagMetrics] = useState<Record<string, number> | null>(null)
+  const [diagLoading, setDiagLoading] = useState(false)
+  const loadDiagnostics = () => {
+    if (diagLoading) return
+    setDiagLoading(true)
+    api.dashboard()
+      .then((d) => setDiagMetrics(d.metrics || null))
+      .catch(() => {})
+      .finally(() => setDiagLoading(false))
+  }
 
   useEffect(() => {
     if (!remoteSettings || dirty) return
@@ -383,7 +394,7 @@ export function SettingsPage() {
 
   return (
     <div className="space-y-3.5 animate-fade-in">
-      <PageHeader title="系统设置" meta={`已托管 ${orgs.length} 个租户 · v${user?.version || '2.9.2'}`} />
+      <PageHeader title="系统设置" meta={`已托管 ${orgs.length} 个租户 · v${user?.version || '2.9.3'}`} />
       <div className="border-b border-slate-200">
         <Tabs
           value={tab}
@@ -530,6 +541,38 @@ export function SettingsPage() {
               </fieldset>
             </form>
           </Card>
+          <CollapsibleSection title="运行诊断指标" onExpand={loadDiagnostics}>
+            {diagLoading && !diagMetrics ? (
+              <p className="text-xs text-slate-500">正在读取…</p>
+            ) : diagMetrics ? (
+              <dl className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-500">
+                {[
+                  ['目录读取', diagMetrics.read],
+                  ['写入', diagMetrics.write],
+                  ['限流', diagMetrics.throttled],
+                  ['延后发送', diagMetrics.deferred],
+                  ['超时', diagMetrics.timeouts],
+                  ['结果不明', diagMetrics.uncertain],
+                  ['排队中', diagMetrics.queued],
+                  ['等待 P95', (diagMetrics.queue_p95_ms || 0) + ' ms'],
+                  ['请求 P95', (diagMetrics.request_p95_ms || 0) + ' ms'],
+                  [
+                    '缓存命中',
+                    diagMetrics.cache_hits + diagMetrics.cache_misses
+                      ? Math.round((diagMetrics.cache_hits * 100) / (diagMetrics.cache_hits + diagMetrics.cache_misses)) + '%'
+                      : '—',
+                  ],
+                ].map(([label, value]) => (
+                  <div key={String(label)} className="flex gap-1">
+                    <dt>{label}</dt>
+                    <dd className="text-slate-800 tabular-nums">{value ?? 0}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p className="text-xs text-slate-500">暂无数据</p>
+            )}
+          </CollapsibleSection>
         </div>
       )}
 

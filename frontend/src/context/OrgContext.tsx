@@ -46,6 +46,9 @@ export function OrgProvider({ children }: { children: React.ReactNode }) {
     }
     const path = window.location.pathname
     if (path === '/login' || path.startsWith('/r/') || bootstrap.current) return
+    let hasSessionHint = false
+    try { hasSessionHint = localStorage.getItem('o365_session_hint') === '1' } catch { hasSessionHint = false }
+    if (!hasSessionHint) return
     const abort = new AbortController()
     const request = api.listOrgs(abort.signal)
     // This promise may be discarded if the session expires.

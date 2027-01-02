@@ -749,7 +749,7 @@ export function UserList({
                                 {prependedIds.has(u.id) && <Badge tone="primary">同步中</Badge>}
                               </div>
                               <div className="inline-flex items-center gap-1 max-w-full mt-0.5">
-                                <span className="font-mono text-[12.5px] text-slate-500 break-all line-clamp-2" title={u.user_principal_name}>
+                                <span className="font-mono text-[12.5px] text-slate-500 truncate min-w-0" title={u.user_principal_name}>
                                   {u.user_principal_name}
                                 </span>
                                 <CopyButton
@@ -771,7 +771,9 @@ export function UserList({
                             className="flex flex-wrap gap-1 max-w-[220px]"
                             title={u.roles.map((r) => r.display_name).join('、') || undefined}
                           >
-                            {u.roles_unknown && badges.loading ? <span className="text-xs text-slate-500">角色读取中</span> : u.roles_unknown ? (
+                            {u.roles_unknown && badges.loading ? (
+                              <span className="inline-block h-5 w-14 rounded-md bg-slate-100 animate-pulse" aria-label="角色读取中" />
+                            ) : u.roles_unknown ? (
                               <Badge tone="warning">未核实</Badge>
                             ) : u.roles.length === 0 ? (
                               <span className="text-xs text-slate-400">—</span>
@@ -826,8 +828,6 @@ export function UserList({
                                 </IconButton>
                               }
                               items={[
-                                { label: '管理', icon: <Users className="w-4 h-4" />, onClick: () => onOpenUser(u) },
-                                { label: '重置密码', icon: <KeyRound className="w-4 h-4" />, onClick: () => onResetPassword(u) },
                                 u.account_enabled == null ? { label: '状态未核实', disabled: true } : u.account_enabled
                                   ? {
                                       label: '禁用',

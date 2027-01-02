@@ -20,12 +20,22 @@ import '../styles/inventory.css'
 
 export const reviewUrl = '/self-register?tab=records&status=review'
 
+export function getEffectiveUsers(item?: Overview): number | null {
+  if (typeof item?.total_users === 'number') return item.total_users
+  if (typeof item?.last_known?.total_users?.value === 'number') return item.last_known.total_users.value
+  return null
+}
+
+export function getEffectiveCheckedAt(item?: Overview): string | null {
+  return item?.checked_at || item?.last_known?.total_users?.at || item?.detail_checked_at || null
+}
+
 export function needsAttention(org: Organization, item?: Overview) {
   return (
     org.api_status === 'error' ||
     org.permission_status === 'partial' ||
     org.permission_status === 'error' ||
-    !!(item?.retry_at || item?.alerts || item?.pending || item?.incomplete.length || item?.renewal_days != null)
+    !!(item?.alerts || item?.pending)
   )
 }
 
@@ -102,9 +112,9 @@ function LicenseSummary({ item, status, compact = false }: { item?: Overview; st
 }
 
 function Reading({ org, item, status }: { org: Organization; item?: Overview; status?: string }) {
-  status ||= item?.retry_at ? '请稍后刷新概况' : ''
+  const effectiveUsers = getEffectiveUsers(item)
+  const effectiveAt = getEffectiveCheckedAt(item)
   const failed = status && status !== '更新中'
-  const unknown = item?.incomplete.join('、')
   const permissions =
     org.permission_status === 'partial'
       ? '权限不完整'
@@ -115,60 +125,49 @@ function Reading({ org, item, status }: { org: Organization; item?: Overview; st
           : ''
   const permIssue = org.permission_status === 'partial' || org.permission_status === 'error'
   const alert = item?.first_alert
-  const issue = org.api_status === 'error' || failed
+  const issue = org.api_status === 'error'
   const latencyText = org.api_status === 'ok' && org.api_latency_ms ? `${org.api_latency_ms} ms` : ''
 
   return (
     <div className="inventory-reading min-w-0 text-xs leading-5">
       <div className="flex items-center gap-1.5 min-w-0">
         <span className="shrink-0 flex items-center">
-          <StatusDot status={issue ? 'error' : alert || unknown || permIssue ? 'warning' : org.api_status} />
+          <StatusDot status={issue ? 'error' : alert || permIssue ? 'warning' : item?.throttled ? 'warning' : org.api_status} />
         </span>
         <span
           className={cn(
             'truncate font-medium min-w-0',
-            issue ? 'text-rose-700' : alert || unknown || permIssue ? 'text-amber-800' : 'text-slate-700',
+            issue ? 'text-rose-700' : alert || permIssue || item?.throttled ? 'text-amber-800' : 'text-slate-700',
           )}
-          title={failed ? status : org.api_last_error || item?.api_last_error || alert || unknown || undefined}
+          title={failed ? status : org.api_last_error || item?.api_last_error || alert || undefined}
         >
-          {failed
-            ? item?.throttled ? '限流等待' : '更新失败'
-            : org.api_status === 'error'
-              ? '连接异常'
-              : permIssue
-                ? permissions
-                : alert
-                  ? alert + ((item?.alerts || 0) > 1 ? ' 等 ' + item?.alerts + ' 项' : '')
-                  : unknown
-                    ? '部分未核实'
-                    : !item?.checked_at
-                      ? org.api_status === 'ok'
-                        ? '连接正常'
-                        : '待检测'
-                      : item.stale
-                        ? '待更新'
-                        : item.renewal_days != null
-                          ? `${item.renewal_days} 天后续期`
-                          : permissions || (item.products ? '许可正常' : '连接正常')}
+          {issue
+            ? '连接异常'
+            : permIssue
+              ? permissions
+              : alert
+                ? alert + ((item?.alerts || 0) > 1 ? ' 等 ' + item?.alerts + ' 项' : '')
+                : effectiveAt || effectiveUsers != null
+                  ? permissions || (item?.renewal_days != null ? `${item.renewal_days} 天后续期` : item?.products ? '许可正常' : '连接正常')
+                  : org.api_status === 'ok'
+                    ? '待同步'
+                    : '待检测'}
         </span>
       </div>
       <div
-        title={failed ? status : item?.checked_at ? formatDateTime(item.checked_at) : undefined}
-        className="text-slate-500 truncate tabular-nums mt-0.5"
+        title={failed ? status : effectiveAt ? formatDateTime(effectiveAt) : undefined}
+        className="text-slate-500 truncate whitespace-nowrap tabular-nums mt-0.5"
       >
         {status === '更新中'
           ? '更新中…'
-          : failed
-            ? [status, item?.checked_at ? '上次 ' + formatRelativeTime(item.checked_at) : ''].filter(Boolean).join(' · ')
-            : [
-                permIssue && (org.permission_checked_at || item?.permission_checked_at) ? `权限检测 ${formatRelativeTime(org.permission_checked_at || item?.permission_checked_at)}` : '',
-                item?.checked_at ? `${item.stale ? '上次 ' : ''}${formatRelativeTime(item.checked_at)}` : !latencyText ? '尚无概况' : '',
-                latencyText,
-                unknown ? `${unknown}未核实` : '',
-                permIssue && alert ? alert : '',
-              ]
-                .filter(Boolean)
-                .join(' · ')}
+          : [
+              effectiveAt ? formatRelativeTime(effectiveAt) : !latencyText ? '未同步' : '',
+              latencyText,
+              permIssue && alert ? alert : '',
+              item?.throttled ? '限流等待' : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
       </div>
     </div>
   )
@@ -183,35 +182,24 @@ function LastCount({
   field: 'total_users' | 'global_admin_count'
   label: string
 }) {
-  const previous = item?.last_known?.[field]
-  const value = item?.[field]
-  if (previous && value == null)
-    return (
-      <div title={formatDateTime(previous.at)} className="text-amber-800">
-        上次 {previous.value.toLocaleString()} {label} · {formatRelativeTime(previous.at)}
-      </div>
-    )
-  const count = value?.toLocaleString() ?? '未读'
+  const value = field === 'total_users' ? getEffectiveUsers(item) : (item?.[field] ?? item?.last_known?.[field]?.value ?? null)
+  const at = field === 'total_users' ? getEffectiveCheckedAt(item) : (item?.detail_checked_at || item?.checked_at)
+  const count = value?.toLocaleString('zh-CN') ?? '—'
   return (
-    <div>
-      {value != null && item?.stale && <span className="text-slate-500">上次 </span>}
+    <div className="whitespace-nowrap" title={at ? `更新于 ${formatDateTime(at)}` : undefined}>
       {field === 'total_users' ? (
         <strong className="font-semibold text-sm text-slate-900">{count}</strong>
       ) : (
         count
       )}{' '}
       {label}
-      {field === 'global_admin_count' && item?.detail_checked_at && item.detail_checked_at !== item.checked_at &&
-        <span className="block text-[11px]" title={formatDateTime(item.detail_checked_at)}>详情 {formatRelativeTime(item.detail_checked_at)}</span>}
     </div>
   )
 }
 
 function CardStatusBadge({ org, item, status }: { org: Organization; item?: Overview; status?: string }) {
-  const failed = status && status !== '更新中'
-  if (item?.throttled) return <Badge tone="warning" className="shrink-0">限流等待</Badge>
-  if (org.api_status === 'error' || failed) {
-    return <Badge tone="danger" className="shrink-0">{org.api_status === 'error' ? '连接异常' : '更新失败'}</Badge>
+  if (org.api_status === 'error') {
+    return <Badge tone="danger" className="shrink-0">连接异常</Badge>
   }
   if (org.permission_status === 'partial' || org.permission_status === 'error') {
     return <Badge tone="warning" className="shrink-0">{org.permission_status === 'partial' ? '权限不完整' : '权限待复核'}</Badge>
@@ -219,8 +207,9 @@ function CardStatusBadge({ org, item, status }: { org: Organization; item?: Over
   if (item?.alerts) {
     return <Badge tone="warning" className="shrink-0">{item.alerts} 项预警</Badge>
   }
-  if (item?.incomplete?.length) {
-    return <Badge tone="warning" className="shrink-0">部分未核实</Badge>
+  if (item?.throttled) return <Badge tone="warning" className="shrink-0">限流等待</Badge>
+  if (status && status !== '更新中') {
+    return <Badge tone="neutral" className="shrink-0">更新暂缓</Badge>
   }
   if (item?.renewal_days != null) {
     return (
@@ -235,7 +224,7 @@ function CardStatusBadge({ org, item, status }: { org: Organization; item?: Over
   if (org.api_status === 'ok') {
     return <Badge tone="success" className="shrink-0">连接正常</Badge>
   }
-  return <Badge tone="neutral" className="shrink-0">待检测</Badge>
+  return <Badge tone="neutral" className="shrink-0">待同步</Badge>
 }
 
 export function OrganizationCardGrid({
@@ -260,10 +249,11 @@ export function OrganizationCardGrid({
         const error = org.api_last_error || item?.api_last_error
         const domain = item?.default_domain || org.default_domain
         const country = item?.country_code
-        const rowStatus = status[org.id] || (item?.retry_at ? '请稍后刷新概况' : '')
-        const userCount = item?.total_users
+        const rowStatus = status[org.id] || ''
+        const isRefreshing = tools.refreshingId === org.id
+        const userCount = getEffectiveUsers(item)
         const adminCount = item?.global_admin_count
-        const prevUsers = item?.last_known?.total_users
+        const checkedAt = getEffectiveCheckedAt(item)
         const more: MenuItem[] = [
           { label: '新建用户', icon: <Plus size={16} />, onClick: () => tools.createUser(org) },
           tools.pinItem(org),
@@ -310,11 +300,14 @@ export function OrganizationCardGrid({
 
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-slate-500 tabular-nums">
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
-                <span className="inline-flex items-baseline gap-1">
+                <span
+                  className="inline-flex items-baseline gap-1"
+                  title={checkedAt ? `更新于 ${formatDateTime(checkedAt)}` : undefined}
+                >
                   <strong className="text-[22px] leading-none font-semibold text-slate-900">
-                    {userCount != null ? userCount.toLocaleString('zh-CN') : prevUsers ? prevUsers.value.toLocaleString('zh-CN') : '—'}
+                    {userCount != null ? userCount.toLocaleString('zh-CN') : '—'}
                   </strong>
-                  <span>{userCount == null && prevUsers ? '用户（上次）' : '用户'}</span>
+                  <span>用户</span>
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <ShieldCheck size={13} className="text-slate-400" />
@@ -326,22 +319,30 @@ export function OrganizationCardGrid({
                   </button>
                 )}
               </div>
-              <span className="text-[11.5px] text-slate-400 shrink-0" title={item?.checked_at ? formatDateTime(item.checked_at) : undefined}>
-                {rowStatus === '更新中'
-                  ? '更新中…'
-                  : item?.checked_at
-                    ? `${item.stale ? '上次 ' : ''}${formatRelativeTime(item.checked_at)}${org.api_status === 'ok' && org.api_latency_ms ? ` · ${org.api_latency_ms}ms` : ''}`
-                    : org.api_status === 'ok' && org.api_latency_ms
-                      ? `${org.api_latency_ms}ms`
-                      : '未刷新'}
-              </span>
+              <div className="inline-flex items-center gap-1 shrink-0">
+                <span className="text-[11.5px] text-slate-400 whitespace-nowrap" title={checkedAt ? `更新于 ${formatDateTime(checkedAt)}` : undefined}>
+                  {isRefreshing || rowStatus === '更新中'
+                    ? '更新中…'
+                    : checkedAt
+                      ? `${formatRelativeTime(checkedAt)}${org.api_status === 'ok' && org.api_latency_ms ? ` · ${org.api_latency_ms}ms` : ''}`
+                      : org.api_status === 'ok' && org.api_latency_ms
+                        ? `${org.api_latency_ms}ms`
+                        : '未同步'}
+                </span>
+                <button
+                  type="button"
+                  disabled={isRefreshing || !!tools.refreshingId || !!tools.testing}
+                  onClick={() => void tools.refreshOne(org)}
+                  aria-label={`刷新 ${org.name}`}
+                  title={checkedAt ? `刷新概况（上次更新：${formatDateTime(checkedAt)}）` : '刷新概况'}
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-md text-slate-400 hover:text-blue-600 hover:bg-blue-50/70 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <RefreshCw size={12.5} className={isRefreshing ? 'animate-spin text-blue-600' : ''} />
+                </button>
+              </div>
             </div>
 
             <LicenseSummary item={item} status={rowStatus} compact />
-            {item?.detail_checked_at && item.detail_checked_at !== item.checked_at &&
-              <p className="text-xs text-slate-500" title={formatDateTime(item.detail_checked_at)}>
-                角色、地区和续订 · {formatRelativeTime(item.detail_checked_at)}核对
-              </p>}
 
             {org.api_status === 'error' && error ? (
               <p className="text-xs text-rose-600 truncate" title={error}>

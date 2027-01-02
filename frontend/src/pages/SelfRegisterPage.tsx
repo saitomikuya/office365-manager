@@ -133,6 +133,13 @@ export function SelfRegisterPage() {
   const [change, setChange] = useState<CodeChange | null>(null)
   const [changing, setChanging] = useState(false)
   const [issuance, setIssuance] = useState('')
+  const [quotaTarget, setQuotaTarget] = useState<RegistrationCode | null>(null)
+  const [quotaMode, setQuotaMode] = useState<'add' | 'set'>('add')
+  const [quotaValue, setQuotaValue] = useState('5')
+  const [quotaExpires, setQuotaExpires] = useState('')
+  const [quotaNote, setQuotaNote] = useState('')
+  const [savingQuota, setSavingQuota] = useState(false)
+  const [quotaError, setQuotaError] = useState('')
   const codeWaiting = codeSearch !== codeSearchInput.trim()
   const codesKey =
     tab === 'codes' && activeCampaign && !codeWaiting
@@ -219,6 +226,7 @@ export function SelfRegisterPage() {
   useEffect(() => {
     setSelectedCodeIds([])
     setChange(null)
+    setQuotaTarget(null)
   }, [codesKey, codesData])
 
   const switchTab = (next: TabKey, campaign?: string, status?: string) => {
@@ -377,6 +385,103 @@ export function SelfRegisterPage() {
 
   const codeItems = codesData?.items || []
   const codesLocked = !codesKey || codesFetching || campaignsFetching || !!codesError || !!campaignsError || changing
+  const openQuotaModal = (code: RegistrationCode) => {
+    setQuotaTarget(code)
+    setQuotaMode(code.max_uses == null ? 'set' : 'add')
+    setQuotaValue(code.max_uses == null ? String(Math.max(code.used_count + 5, 10)) : '5')
+    if (code.expires_at) {
+      const dt = new Date(code.expires_at)
+      const pad = (n: number) => String(n).padStart(2, '0')
+      setQuotaExpires(
+        Number.isNaN(dt.getTime())
+          ? ''
+          : `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`,
+      )
+    } else {
+      setQuotaExpires('')
+    }
+    setQuotaNote(code.batch_note || '')
+    setQuotaError('')
+  }
+  const campaignRemaining = activeCampaign && activeCampaign.max_registrations != null
+    ? Math.max(0, activeCampaign.max_registrations - activeCampaign.used_count)
+    : null
+  const quotaMaxAllowed = quotaTarget && campaignRemaining != null
+    ? quotaTarget.used_count + campaignRemaining
+    : null
+  const parsedQuotaNum = Number(quotaValue.trim())
+  const computedNewMax = (() => {
+    if (!quotaTarget || !quotaValue.trim()) return null
+    if (!Number.isInteger(parsedQuotaNum) || parsedQuotaNum < 1) return null
+    if (quotaMode === 'add') {
+      if (quotaTarget.max_uses == null) return null
+      return quotaTarget.max_uses + parsedQuotaNum
+    }
+    return parsedQuotaNum
+  })()
+  const quotaExceedsCampaign =
+    quotaTarget != null &&
+    computedNewMax != null &&
+    quotaMaxAllowed != null &&
+    computedNewMax > quotaMaxAllowed
+  const duplicateSharedCode = useMemo(() => {
+    const clean = sharedForm.code.trim().toLowerCase()
+    if (!clean || !sharedModalOpen) return null
+    return codeItems.find((item) => item.code.toLowerCase() === clean) || null
+  }, [codeItems, sharedForm.code, sharedModalOpen])
+
+  const handleSaveQuota = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!quotaTarget || !activeCampaign || savingQuota) return
+    setQuotaError('')
+    const raw = quotaValue.trim()
+    const payload: {
+      add_uses?: number
+      max_uses?: number | null
+      clear_max_uses?: boolean
+      expires_at?: string | null
+      clear_expires_at?: boolean
+      batch_note?: string
+      version?: string
+    } = {
+      batch_note: quotaNote.trim(),
+      version: quotaTarget.version,
+    }
+    if (quotaExpires.trim()) {
+      payload.expires_at = localInputToIso(quotaExpires)
+    } else if (quotaTarget.expires_at) {
+      payload.clear_expires_at = true
+    }
+
+    if (quotaMode === 'add') {
+      if (!Number.isInteger(parsedQuotaNum) || parsedQuotaNum < 1) {
+        setQuotaError('新增额度需为大于 0 的整数')
+        return
+      }
+      payload.add_uses = parsedQuotaNum
+    } else {
+      if (!raw) {
+        payload.clear_max_uses = true
+      } else if (!Number.isInteger(parsedQuotaNum) || parsedQuotaNum < 1) {
+        setQuotaError('可用次数上限需为大于 0 的整数（留空表示不限）')
+        return
+      } else {
+        payload.max_uses = parsedQuotaNum
+      }
+    }
+
+    setSavingQuota(true)
+    try {
+      const updated = await api.selfRegister.updateCode(activeCampaign.id, quotaTarget.id, payload)
+      showToast(`已更新「${updated.code}」额度上限为 ${updated.max_uses ?? '不限'}`, 'success')
+      setQuotaTarget(null)
+      refreshAll()
+    } catch (err: any) {
+      setQuotaError(err?.message || '更新失败，请重试')
+    } finally {
+      setSavingQuota(false)
+    }
+  }
   const selected = codeItems.filter(row => selectedCodeIds.includes(row.id))
   const requestChange = (rows: RegistrationCode[], action: CodeChange['action']) => {
     if (codesLocked || !activeCampaign || !codesKey) return
@@ -463,7 +568,7 @@ export function SelfRegisterPage() {
               <RefreshCw className="w-3.5 h-3.5" />
               刷新
             </Button>
-            {tab === 'campaigns' && !!orgs.length && <Button
+            {!!orgs.length && <Button
               variant="primary"
               size="sm"
               onClick={() => orgs.length === 1 ? newCampaign(orgs[0].id) : setChoosing(true)}
@@ -538,6 +643,32 @@ export function SelfRegisterPage() {
         <Card padding={false} className="relative sr-list">
           <InlineProgress active={codesFetching} />
           {!campaigns.length ? <EmptyState title="请先创建注册入口" /> : <>
+            {activeCampaign && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-slate-50/70 border-b border-slate-100 text-xs">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <Badge tone={campaignStatusTone(activeCampaign.status_code)}>{activeCampaign.status_label}</Badge>
+                  <span className="text-slate-600 tabular-nums">
+                    入口总额度：<strong className="text-slate-900">{activeCampaign.used_count}</strong> / {activeCampaign.max_registrations ?? '不限'}
+                    {campaignRemaining != null && (
+                      <span className="ml-1.5 text-slate-500">（剩余可分配 {campaignRemaining}）</span>
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button size="xs" variant="ghost" icon={<Copy size={13} />} onClick={() => void handleCopyUrl(activeCampaign.slug)}>
+                    复制链接
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    disabled={!orgs.length || !!writingCampaign}
+                    onClick={() => { setEditingCampaign(activeCampaign); setCampaignModalOpen(true) }}
+                  >
+                    编辑入口
+                  </Button>
+                </div>
+              </div>
+            )}
             <div className="sr-filters border-b border-slate-100">
               <Select aria-label="注册码所属入口" value={activeCampaignId} onChange={e => switchTab('codes', e.target.value)}>
                 {!activeCampaign && <option value={activeCampaignId}>原入口已移除，请重新选择</option>}
@@ -601,11 +732,25 @@ export function SelfRegisterPage() {
                     <span>已用 {c.used_count} / {c.max_uses || '不限'}</span>
                     {c.expires_at && <span className="text-slate-500">{formatDateTime(c.expires_at)} 到期</span>}
                     {!!c.used_upns.length && <details className="basis-full">
-                      <summary className="cursor-pointer text-blue-700">已用账号</summary>
-                      {c.used_upns.map(upn => <div key={upn}>{upn}</div>)}
+                      <summary className="cursor-pointer text-blue-700">已用账号（{c.used_upns.length}）</summary>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {c.used_upns.map(upn => (
+                          <code key={upn} className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[12px] font-mono break-all">
+                            {upn}
+                          </code>
+                        ))}
+                      </div>
                     </details>}
                   </div>
                   <div className="flex gap-1 items-center">
+                    <Button
+                      size="xs"
+                      variant={c.status === 'exhausted' ? 'primary' : 'secondary'}
+                      disabled={codesLocked}
+                      onClick={() => openQuotaModal(c)}
+                    >
+                      {c.status === 'exhausted' ? '新增额度' : '改额度'}
+                    </Button>
                     <IconButton label="复制注册码" onClick={async () => {
                       const ok = await copyToClipboard(c.code)
                       showToast(ok ? '已复制' : '请手动复制', ok ? 'success' : 'error')
@@ -670,8 +815,16 @@ export function SelfRegisterPage() {
         message={<div className="space-y-2 break-all">
           <div>{change.campaign.org_name} · {change.campaign.name}（/r/{change.campaign.slug}）</div>
           <div className="max-h-32 overflow-auto font-mono">{change.rows.map(row => row.code).join('、')}</div>
-          {change.action === 'delete' ? '删除后无法恢复。只需停止使用时，建议改为作废。' :
-            change.action === 'revoke' ? '作废后不可使用，可随时恢复。已注册账号不受影响。' : '恢复后，未过期且有余量的码可继续使用。'}
+          {change.action === 'delete' ? (
+            <div className="space-y-1.5">
+              <div>删除后无法恢复。只需停止使用时，建议改为作废。</div>
+              {change.rows.some(r => r.used_count > 0) && (
+                <p className="text-amber-800 font-medium">
+                  所选注册码已有 {change.rows.reduce((sum, r) => sum + r.used_count, 0)} 条注册记录！删除后将无法直接复用扩容；若需加名额请使用「新增额度」。
+                </p>
+              )}
+            </div>
+          ) : change.action === 'revoke' ? '作废后不可使用，可随时恢复。已注册账号不受影响。' : '恢复后，未过期且有余量的码可继续使用。'}
           {!validChange && <p role="alert">名单已变化，请取消后重新选择。</p>}
         </div>}
         disabled={!validChange || codesLocked} danger={change.action === 'delete'} loading={changing}
@@ -722,6 +875,25 @@ export function SelfRegisterPage() {
               required
             />
           </Field>
+          {duplicateSharedCode && (
+            <Notice
+              tone="warning"
+              action={
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => {
+                    setSharedModalOpen(false)
+                    openQuotaModal(duplicateSharedCode)
+                  }}
+                >
+                  去新增额度
+                </Button>
+              }
+            >
+              口令「{duplicateSharedCode.code}」已存在（已用 {duplicateSharedCode.used_count} / {duplicateSharedCode.max_uses ?? '不限'}），可直接复用并新增额度。
+            </Notice>
+          )}
           <Field label="可用总次数上限" hint="留空表示不限次数">
             <Input
               type="number"
@@ -747,6 +919,206 @@ export function SelfRegisterPage() {
           </Field>
           </fieldset>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(quotaTarget)}
+        size="sm"
+        title={quotaTarget ? `调整注册码额度 · ${quotaTarget.code}` : '调整注册码额度'}
+        busy={savingQuota}
+        onClose={() => setQuotaTarget(null)}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setQuotaTarget(null)} disabled={savingQuota}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              loading={savingQuota}
+              disabled={quotaExceedsCampaign || (quotaMode === 'add' && campaignRemaining === 0)}
+              type="submit"
+              form="code-quota-form"
+            >
+              保存额度
+            </Button>
+          </div>
+        }
+      >
+        {quotaTarget && activeCampaign && (
+          <form id="code-quota-form" onSubmit={handleSaveQuota}>
+            <fieldset disabled={savingQuota} className="space-y-4">
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1.5 tabular-nums">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">当前注册码</span>
+                  <span className="font-mono font-semibold text-slate-900">{quotaTarget.code}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">当前码已用 / 上限</span>
+                  <span className="font-medium text-slate-900">
+                    {quotaTarget.used_count} / {quotaTarget.max_uses ?? '不限'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500">所属入口总额度</span>
+                  <span className="font-medium text-slate-900">
+                    {activeCampaign.used_count} / {activeCampaign.max_registrations ?? '不限'}
+                    {campaignRemaining != null && (
+                      <span className="ml-1.5 text-slate-500">（剩余可分配 {campaignRemaining}）</span>
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              {campaignRemaining === 0 && (
+                <Notice
+                  tone="warning"
+                  action={
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => {
+                        setQuotaTarget(null)
+                        setEditingCampaign(activeCampaign)
+                        setCampaignModalOpen(true)
+                      }}
+                    >
+                      去上调入口总名额
+                    </Button>
+                  }
+                >
+                  当前入口总名额已满（{activeCampaign.used_count} / {activeCampaign.max_registrations}），请先上调入口总名额再新增注册码额度。
+                </Notice>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  size="sm"
+                  variant={quotaMode === 'add' ? 'primary' : 'secondary'}
+                  disabled={quotaTarget.max_uses == null}
+                  onClick={() => {
+                    setQuotaMode('add')
+                    setQuotaValue('5')
+                    setQuotaError('')
+                  }}
+                >
+                  新增额度 (+N)
+                </Button>
+                <Button
+                  size="sm"
+                  variant={quotaMode === 'set' ? 'primary' : 'secondary'}
+                  onClick={() => {
+                    setQuotaMode('set')
+                    setQuotaValue(quotaTarget.max_uses == null ? '' : String(quotaTarget.max_uses))
+                    setQuotaError('')
+                  }}
+                >
+                  直接设定上限
+                </Button>
+              </div>
+
+              {quotaMode === 'add' ? (
+                <Field
+                  label="新增可用名额"
+                  required
+                  hint={
+                    computedNewMax != null
+                      ? `调整后上限：${quotaTarget.max_uses} → ${computedNewMax}${quotaMaxAllowed != null ? `（最高可设 ${quotaMaxAllowed}）` : ''}`
+                      : '不能超过入口剩余可用总额度'
+                  }
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      {[5, 10, 20].map((n) => (
+                        <Button
+                          key={n}
+                          size="xs"
+                          variant={quotaValue === String(n) ? 'primary' : 'secondary'}
+                          disabled={campaignRemaining != null && n > campaignRemaining}
+                          onClick={() => {
+                            setQuotaValue(String(n))
+                            setQuotaError('')
+                          }}
+                        >
+                          +{n}
+                        </Button>
+                      ))}
+                    </div>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={campaignRemaining != null ? Math.max(1, campaignRemaining) : undefined}
+                      value={quotaValue}
+                      onChange={(e) => {
+                        setQuotaValue(e.target.value)
+                        setQuotaError('')
+                      }}
+                      required
+                    />
+                  </div>
+                </Field>
+              ) : (
+                <Field
+                  label="总可用次数上限"
+                  hint={
+                    activeCampaign.max_registrations != null
+                      ? `不可小于已用（${quotaTarget.used_count}），且不超过 ${quotaMaxAllowed}`
+                      : `不可小于已用（${quotaTarget.used_count}），留空表示不限`
+                  }
+                >
+                  <Input
+                    type="number"
+                    min={Math.max(1, quotaTarget.used_count)}
+                    max={quotaMaxAllowed ?? undefined}
+                    value={quotaValue}
+                    onChange={(e) => {
+                      setQuotaValue(e.target.value)
+                      setQuotaError('')
+                    }}
+                    placeholder={activeCampaign.max_registrations != null ? String(quotaMaxAllowed) : '不限'}
+                  />
+                </Field>
+              )}
+
+              {quotaExceedsCampaign && campaignRemaining !== 0 && (
+                <Notice
+                  tone="warning"
+                  action={
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => {
+                        setQuotaTarget(null)
+                        setEditingCampaign(activeCampaign)
+                        setCampaignModalOpen(true)
+                      }}
+                    >
+                      去上调入口总名额
+                    </Button>
+                  }
+                >
+                  超出入口总额度限制：入口总上限 {activeCampaign.max_registrations}，已用 {activeCampaign.used_count}，剩余可分配 {campaignRemaining}（当前码最多可设为 {quotaMaxAllowed}）。
+                </Notice>
+              )}
+
+              <Field label="过期时间（可选，留空为永不过期）">
+                <Input
+                  type="datetime-local"
+                  value={quotaExpires}
+                  onChange={(e) => setQuotaExpires(e.target.value)}
+                />
+              </Field>
+              <Field label="备注（可选）">
+                <Input
+                  value={quotaNote}
+                  onChange={(e) => setQuotaNote(e.target.value)}
+                  placeholder="例如：二次追加 5 个名额"
+                />
+              </Field>
+
+              {quotaError && <Notice tone="danger">{quotaError}</Notice>}
+            </fieldset>
+          </form>
+        )}
       </Modal>
 
       <Modal

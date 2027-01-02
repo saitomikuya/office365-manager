@@ -428,7 +428,7 @@ def _decode_jwt_claims(token: str) -> Dict[str, Any]:
         return {}
 
 
-async def check_organization_permissions(org_id: str) -> Dict[str, Any]:
+async def check_organization_permissions(org_id: str, *, reuse_cached: bool = False) -> Dict[str, Any]:
     """Verify Graph connectivity, granted app permissions (JWT roles), and Entra directory roles."""
     creds, org_name = get_org_credentials(org_id)
     with db_session() as db:
@@ -446,24 +446,35 @@ async def check_organization_permissions(org_id: str) -> Dict[str, Any]:
     active_core_licenses: List[Dict[str, Any]] = []
 
     try:
-        if prev_status != "ok":
+        if not reuse_cached and prev_status != "ok":
             invalidate_org_cache(org_id)
-        token = await graph_client.get_access_token(creds, force_refresh=True)
+        token = await graph_client.get_access_token(creds, force_refresh=not reuse_cached)
         claims = _decode_jwt_claims(token)
         raw_roles = claims.get("roles")
         if isinstance(raw_roles, list):
             granted_app_perms = sorted({str(r).strip() for r in raw_roles if str(r).strip()})
 
-        skus_resp = await graph_client.request(
-            creds,
-            "GET",
-            "/subscribedSkus",
-            params={"$select": "skuId,skuPartNumber,capabilityStatus,prepaidUnits,consumedUnits"},
-        )
+        skus_raw: Optional[List[Dict[str, Any]]] = None
+        if reuse_cached:
+            cached_skus = org_cache.get(f"{org_id}:subscribed")
+            if isinstance(cached_skus, list):
+                skus_raw = cached_skus
+        if skus_raw is None:
+            skus_resp = await graph_client.request(
+                creds,
+                "GET",
+                "/subscribedSkus",
+                params={"$select": "skuId,skuPartNumber,capabilityStatus,prepaidUnits,consumedUnits"},
+            )
+            skus_raw = (
+                skus_resp.get("value")
+                if isinstance(skus_resp, dict) and isinstance(skus_resp.get("value"), list)
+                else []
+            )
+            if skus_raw and not reuse_cached:
+                org_cache.set(f"{org_id}:subscribed", skus_raw, ttl_seconds=300.0)
         latency_ms = int((time.monotonic() - start) * 1000)
         api_status = "ok"
-
-        skus_raw = skus_resp.get("value") if isinstance(skus_resp, dict) and isinstance(skus_resp.get("value"), list) else []
         if skus_raw:
             with db_session() as db:
                 sku_map = get_sku_map(db)
@@ -630,6 +641,13 @@ async def check_organization_permissions(org_id: str) -> Dict[str, Any]:
 
 async def check_all_organizations_permissions() -> Dict[str, Any]:
     return await asyncio.shield(start_scan("permissions").task)
+
+
+async def sync_organization(org_id: str) -> Dict[str, Any]:
+    """Refresh tenant summary snapshot and verify permissions while reusing token and SKUs."""
+    summary = await get_tenant_summary(org_id, force_refresh=True)
+    perm = await check_organization_permissions(org_id, reuse_cached=True)
+    return {**perm, "overview": summary.get("overview")}
 
 
 def org_csv_template() -> str:
@@ -1080,7 +1098,28 @@ async def get_card_summary(org_id: str) -> Dict[str, Any]:
             raise count
         if isinstance(count, BaseException) and not isinstance(count, GraphAPIError):
             raise count
-        pending.update(skus=raw, count=int(count) if str(count).isdigit() else None, result={})
+        parsed_count: Optional[int] = None
+        if not isinstance(count, GraphAPIError) and count is not None:
+            cleaned = str(count).lstrip("\ufeff").strip()
+            if cleaned.isdigit():
+                parsed_count = int(cleaned)
+        elif isinstance(count, GraphAPIError) and count.status_code in (400, 404, 406, 501):
+            try:
+                fallback = await graph_client.request(
+                    creds,
+                    "GET",
+                    "/users",
+                    params={"$top": "1", "$count": "true", "$select": "id"},
+                    extra_headers={"ConsistencyLevel": "eventual"},
+                )
+                if isinstance(fallback, dict) and "@odata.count" in fallback:
+                    parsed_count = int(fallback["@odata.count"])
+            except GraphAPIError as fb_exc:
+                if fb_exc.status_code == 429:
+                    raise fb_exc
+            except (ValueError, TypeError):
+                parsed_count = None
+        pending.update(skus=raw, count=parsed_count, result={})
         return pending["result"]
 
     def publish():
@@ -1242,7 +1281,7 @@ async def get_tenant_summary(org_id: str, force_refresh: bool = False, *, backgr
         total_users: Optional[int] = None
         if total_users_raw is not None:
             try:
-                total_users = int(str(total_users_raw).strip())
+                total_users = int(str(total_users_raw).lstrip("\ufeff").strip())
             except ValueError:
                 total_users = None
         if total_users is None:

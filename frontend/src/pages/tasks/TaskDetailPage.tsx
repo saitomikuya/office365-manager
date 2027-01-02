@@ -305,24 +305,11 @@ function TaskDetail({ id }: { id: number }) {
                 </IconButton>
               }
               items={[
-                ...(hasCredentials
-                  ? [
-                      {
-                        label: '下载账号密码',
-                        icon: <KeyRound className="w-4 h-4" />,
-                        onClick: () => setClaimOpen(true),
-                      },
-                    ]
-                  : []),
-                { label: '导出 Excel', icon: <FileSpreadsheet className="w-4 h-4" />, onClick: () => handleExport('xlsx') },
-                { label: '导出 CSV', icon: <FileText className="w-4 h-4" />, onClick: () => handleExport('csv') },
-                { label: '导出 TXT', icon: <FileText className="w-4 h-4" />, onClick: () => handleExport('txt') },
                 {
                   label: task.pending_review ? '核实结果后可删除' : '删除任务',
                   disabled: !!task.pending_review,
                   icon: <Trash2 className="w-4 h-4" />,
                   danger: true,
-                  divider: true,
                   onClick: () => setConfirmDelete(true),
                 },
               ]}
@@ -351,15 +338,8 @@ function TaskDetail({ id }: { id: number }) {
         {task.pending_review} 条结果待核实，重试时会跳过。{isActiveTask(task) ? '任务停止后可核对。' : ''}
       </Notice>}
       {showCredBanner && (
-        <Notice
-          tone={task.fail_count > 0 ? 'warning' : 'success'}
-          action={
-            <Button variant="primary" size="sm" icon={<KeyRound className="w-3.5 h-3.5" />} onClick={() => setClaimOpen(true)}>
-              下载账号密码
-            </Button>
-          }
-        >
-          账号密码需要管理员验证后下载，请妥善保管。
+        <Notice tone={task.fail_count > 0 ? 'warning' : 'success'}>
+          任务已结束，账号密码需管理员验证后领取，请妥善保管。
         </Notice>
       )}
 
@@ -404,7 +384,7 @@ function TaskDetail({ id }: { id: number }) {
             <span className="mr-auto text-xs text-slate-600">旧任务未记录原租户配置。请核对已有账号，仅为剩余名单新建任务。</span>}
           {task.needs_recheck && !isActiveTask(task) && !!(task.unprocessed_count || retryable) &&
             <span className="mr-auto text-xs text-slate-600">请先重新核对原名单。账号或保护范围变化时会停止执行。</span>}
-          {hasCredentials && !showCredBanner && (
+          {hasCredentials && (
             <Button size="sm" variant="primary" icon={<KeyRound className="w-3.5 h-3.5" />} onClick={() => setClaimOpen(true)}>
               下载账号密码
             </Button>

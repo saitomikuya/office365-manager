@@ -42,7 +42,10 @@ export function Layout() {
     const preferred = new Set(shortcuts.map(o => o.id))
     return [...shortcuts, ...orgs.filter(o => !preferred.has(o.id))].slice(0, 12)
   }, [shortcuts, orgs])
-  useEffect(() => { window.scrollTo(0, 0) }, [pathname])
+  useEffect(() => {
+    window.scrollTo(0, 0)
+    drawerRef.current?.close()
+  }, [pathname])
   const drawerRef = useRef<HTMLDialogElement>(null)
   const [folded, setFolded] = useState(() => {
     try {
@@ -74,9 +77,18 @@ export function Layout() {
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)')
-    const onChange = () => drawerRef.current?.close()
+    const onChange = () => {
+      if (mq.matches) drawerRef.current?.close()
+    }
+    const onResize = () => {
+      if (window.innerWidth >= 1024) drawerRef.current?.close()
+    }
     mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
+    window.addEventListener('resize', onResize)
+    return () => {
+      mq.removeEventListener('change', onChange)
+      window.removeEventListener('resize', onResize)
+    }
   }, [])
 
   const toggleFold = () => {
@@ -260,7 +272,7 @@ export function Layout() {
                 },
               },
               {
-                label: `版本 v${user?.version || '2.9.2'}`,
+                label: `版本 v${user?.version || '2.9.3'}`,
                 disabled: true,
                 divider: true,
               },
@@ -297,6 +309,10 @@ export function Layout() {
         ref={drawerRef}
         className="mobile-nav-dialog"
         aria-label="导航"
+        onCancel={(e) => {
+          e.preventDefault()
+          closeMobile()
+        }}
         onClick={(e) => {
           if (e.target === e.currentTarget) closeMobile()
         }}

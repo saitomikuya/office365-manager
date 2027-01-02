@@ -789,3 +789,77 @@ async def test_concurrent_availability_shared_only_while_in_flight(auth_client, 
     results = await asyncio.gather(*(check() for _ in range(8)))
     assert all(r["available"] for r in results) and len(calls) == 1
     assert (await check())["available"] and len(calls) == 2
+
+
+def test_code_quota_reuse_respects_campaign_cap_and_lists_all_used_upns(auth_client, create_sample_org, monkeypatch):
+    from app.db.models import RegistrationRecord
+
+    org = create_sample_org()
+    camp = _make_campaign(auth_client, org["id"], slug="reuse-cap", max_registrations=15)
+    root = f"/api/self-register/campaigns/{camp['id']}/codes"
+    _mock_graph_env(monkeypatch, sku_available=30)
+
+    created = auth_client.post(root + "/shared", json={"code": "SHARED15", "max_uses": 10}).json()
+    assert created["max_uses"] == 10
+
+    # Duplicate shared code creation gives friendly reuse guidance
+    dup = auth_client.post(root + "/shared", json={"code": "shared15", "max_uses": 2})
+    assert dup.status_code == 400 and "新增额度" in dup.json()["detail"]
+
+    # Exceeding campaign total on new shared code is rejected
+    over = auth_client.post(root + "/shared", json={"code": "OTHER", "max_uses": 16})
+    assert over.status_code == 400 and "入口总额度" in over.json()["detail"]
+    unlim = auth_client.post(root + "/shared", json={"code": "UNLIM", "max_uses": None})
+    assert unlim.status_code == 400 and "不限次数" in unlim.json()["detail"]
+
+    # Consume all 10 uses on SHARED15 and verify status becomes exhausted
+    for i in range(10):
+        res = auth_client.post(
+            "/api/public/register/reuse-cap/submit",
+            json={"code": "SHARED15", "prefix": f"user{i:02d}", "domain": "demo.example.com"},
+        )
+        assert res.status_code == 200, res.text
+
+    item = auth_client.get(root).json()["items"][0]
+    assert item["status"] == "exhausted" and item["used_count"] == 10 and item["max_uses"] == 10
+
+    # Trying to add 6 (would be 16 > campaign max 15) is blocked
+    bad_add = auth_client.patch(f"{root}/{created['id']}", json={"add_uses": 6, "version": item["version"]})
+    assert bad_add.status_code == 400 and "超出入口总额度" in bad_add.json()["detail"]
+    bad_unlim = auth_client.patch(f"{root}/{created['id']}", json={"clear_max_uses": True})
+    assert bad_unlim.status_code == 400 and "不限次数" in bad_unlim.json()["detail"]
+    bad_low = auth_client.patch(f"{root}/{created['id']}", json={"max_uses": 9})
+    assert bad_low.status_code == 400 and "已使用次数" in bad_low.json()["detail"]
+
+    # Adding 5 fits exactly within campaign max 15 and re-activates the code
+    ok_add = auth_client.patch(
+        f"{root}/{created['id']}",
+        json={"add_uses": 5, "batch_note": "追加5个名额", "version": item["version"]},
+    )
+    assert ok_add.status_code == 200, ok_add.text
+    updated = ok_add.json()
+    assert updated["max_uses"] == 15 and updated["status"] == "active" and updated["batch_note"] == "追加5个名额"
+
+    # Consume remaining 5 uses and confirm all 15 UPNs are returned (no 10-item truncation)
+    from app.core.security import public_submit_rate_limiter
+    public_submit_rate_limiter.reset("testclient")
+    public_check_rate_limiter.reset("testclient")
+    for i in range(10, 15):
+        res = auth_client.post(
+            "/api/public/register/reuse-cap/submit",
+            json={"code": "SHARED15", "prefix": f"user{i:02d}", "domain": "demo.example.com"},
+        )
+        assert res.status_code == 200, res.text
+
+    final_item = auth_client.get(root).json()["items"][0]
+    assert final_item["status"] == "exhausted" and final_item["used_count"] == 15
+    assert len(final_item["used_upns"]) == 15
+
+    # Now campaign remaining is 0, so adding even 1 is blocked
+    full_add = auth_client.patch(f"{root}/{created['id']}", json={"add_uses": 1})
+    assert full_add.status_code == 400 and "超出入口总额度" in full_add.json()["detail"]
+
+    # Confirm 15 success records exist in DB linked to this code
+    with db_session() as db:
+        cnt = db.query(RegistrationRecord).filter_by(code_id=created["id"], status="success").count()
+        assert cnt == 15

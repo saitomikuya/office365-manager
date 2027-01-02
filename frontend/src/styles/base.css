@@ -230,6 +230,12 @@ dialog.mobile-nav-dialog[open] {
   animation: ui-slide-right 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+@media (min-width: 1024px) {
+  dialog.mobile-nav-dialog[open] {
+    display: none !important;
+  }
+}
+
 /* Data table */
 .tbl-wrap {
   width: 100%;

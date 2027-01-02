@@ -9,6 +9,7 @@ import {
   ListChecks,
   ListPlus,
   Plus,
+  RefreshCw,
   Search,
   Upload,
   UserRoundCheck,
@@ -16,7 +17,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api/client'
 import type { BatchTaskType, Organization, Overview } from '../api/types'
-import { needsAttention, OrganizationCardGrid, Pager, reviewUrl } from '../components/OrganizationList'
+import { getEffectiveCheckedAt, getEffectiveUsers, needsAttention, OrganizationCardGrid, Pager, reviewUrl } from '../components/OrganizationList'
 import { OrgTargetPicker } from '../components/OrgTargetPicker'
 import { useOrgTools } from '../components/OrganizationTools'
 import { findOrganizations } from '../components/OrgSwitcher'
@@ -58,34 +59,6 @@ function Metric({
   )
 }
 
-function RuntimeStats({ m }: { m: Record<string, number> }) {
-  const lookups = m.cache_hits + m.cache_misses
-  return (
-    <details className="text-xs text-slate-500">
-      <summary className="cursor-pointer w-fit py-2">运行指标</summary>
-      <dl className="flex flex-wrap gap-x-5 gap-y-2 py-2">
-        {[
-          ['目录读取', m.read],
-          ['写入', m.write],
-          ['限流', m.throttled],
-          ['延后发送', m.deferred],
-          ['超时', m.timeouts],
-          ['结果不明', m.uncertain],
-          ['排队中', m.queued],
-          ['等待 P95', m.queue_p95_ms + ' ms'],
-          ['请求 P95', m.request_p95_ms + ' ms'],
-          ['缓存命中', lookups ? Math.round((m.cache_hits * 100) / lookups) + '%' : '—'],
-        ].map(([label, value]) => (
-          <div key={label} className="flex gap-1">
-            <dt>{label}</dt>
-            <dd className="text-slate-800 tabular-nums">{value || 0}</dd>
-          </div>
-        ))}
-      </dl>
-    </details>
-  )
-}
-
 export function DashboardPage() {
   const navigate = useNavigate()
   const { orgs, pinned, loading, error: orgError } = useOrg()
@@ -114,21 +87,18 @@ export function DashboardPage() {
   }
   const items = data?.overview || []
   const byId = new Map<string, Overview>(items.map(o => [o.id, o]))
-  const verified = items.filter(o => !o.stale && o.total_users != null)
-  const inventoried = items.filter(o => o.checked_at && !o.stale)
+  const counted = items.filter(o => getEffectiveUsers(o) != null)
+  const inventoried = items.filter(o => o.checked_at != null)
   const pending = items.reduce((n, row) => n + (row.pending || 0), 0)
   const groups: Record<View, Organization[]> = {
     all: orgs,
     issues: orgs.filter(o => needsAttention(o, byId.get(o.id))),
-    licenses: orgs.filter(o => {
-      const row = byId.get(o.id)
-      return row && !row.stale && !!row.alerts
-    }),
+    licenses: orgs.filter(o => !!byId.get(o.id)?.alerts),
     renewals: orgs.filter(o => byId.get(o.id)?.renewal_days != null),
     connection: orgs.filter(o => o.api_status === 'error'),
     unverified: orgs.filter(o => {
       const row = byId.get(o.id)
-      return !row || row.stale || row.total_users == null || row.incomplete.length > 0
+      return !getEffectiveCheckedAt(row) && getEffectiveUsers(row) == null
     }),
     pinned: orgs.filter(o => pinned.includes(o.id)),
   }
@@ -144,7 +114,7 @@ export function DashboardPage() {
   }
   const labels: Record<View, string> = {
     all: '全部', issues: '需处理', licenses: '许可预警', renewals: '近期续订',
-    connection: '连接异常', unverified: '待核实', pinned: '已固定',
+    connection: '连接异常', unverified: '待同步', pinned: '已固定',
   }
   const tabList = (Object.keys(labels) as View[]).filter(key => key === 'all' || key === view || groups[key].length)
   const finishChoice = (kind: NonNullable<typeof choosing>, org: Organization) => {
@@ -178,7 +148,7 @@ export function DashboardPage() {
       last.count++
     else logs.push({ event, count: 1 })
   }
-  const missing = Math.max(0, orgs.length - verified.length)
+  const missing = Math.max(0, orgs.length - counted.length)
   return (
     <div className="space-y-4 animate-fade-in">
       <PageHeader
@@ -264,16 +234,16 @@ export function DashboardPage() {
                 click={() => groups.connection.length ? show('connection') : navigate('/orgs')}
               />
               <Metric
-                label={missing ? '已核实用户' : '用户总数'}
-                value={verified.length ? verified.reduce((sum, o) => sum + o.total_users!, 0) : null}
-                hint={`已核实 ${verified.length} / ${orgs.length}`}
+                label="用户总数"
+                value={counted.length ? counted.reduce((sum, o) => sum + (getEffectiveUsers(o) || 0), 0) : null}
+                hint={missing ? `已统计 ${counted.length} / ${orgs.length}` : `覆盖 ${orgs.length} 个组织`}
                 icon={<Users className="metric-icon bg-blue-50 text-blue-700" />}
                 click={() => show(missing ? 'unverified' : 'all')}
               />
               <Metric
                 label="许可预警"
                 value={inventoried.length ? groups.licenses.length : null}
-                hint={'已核实 ' + inventoried.length + ' / ' + orgs.length}
+                hint={groups.licenses.length ? `${groups.licenses.length} 个组织需关注` : `已覆盖 ${inventoried.length} / ${orgs.length}`}
                 icon={<CreditCard className="metric-icon bg-amber-50 text-amber-700" />}
                 click={() => show('licenses')}
               />
@@ -297,8 +267,15 @@ export function DashboardPage() {
                           aria-label="筛选组织或域名" value={query}
                           onChange={e => { setQuery(e.target.value); setPage(1) }} />
                       </div>
-                      <Button size="sm" variant="ghost" className="hidden sm:inline-flex shrink-0" onClick={() => navigate('/orgs')}>
-                        组织管理 <ArrowRight size={14} />
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="shrink-0"
+                        loading={tools.syncing}
+                        icon={<RefreshCw size={14} />}
+                        onClick={() => tools.requestSyncAll()}
+                      >
+                        刷新全部
                       </Button>
                     </div>
                   </div>
@@ -432,7 +409,6 @@ export function DashboardPage() {
                 ))}
               </Card>
             </div>
-            <RuntimeStats m={data.metrics} />
           </>
         )
       )}

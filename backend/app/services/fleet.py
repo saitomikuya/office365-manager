@@ -11,7 +11,7 @@ from app.db.models import Organization, to_utc_iso, utcnow
 from app.services.audit_service import record_audit
 from app.services.graph_gate import background_reads
 
-KINDS = {"connection": "连接", "permissions": "权限", "summary": "概况"}
+KINDS = {"connection": "连接", "permissions": "权限", "summary": "概况", "sync": "概况与权限"}
 _jobs = {}
 _slots = None
 
@@ -60,7 +60,12 @@ class Scan:
         }
 
     async def run(self):
-        from app.services.org_service import check_organization_permissions, get_tenant_summary, test_organization
+        from app.services.org_service import (
+            check_organization_permissions,
+            get_tenant_summary,
+            sync_organization,
+            test_organization,
+        )
         queue = iter(self.targets)
 
         async def worker():
@@ -75,6 +80,8 @@ class Scan:
                             row = await test_organization(oid)
                         elif self.kind == "permissions":
                             row = await check_organization_permissions(oid)
+                        elif self.kind == "sync":
+                            row = await sync_organization(oid)
                         else:
                             overview = (await get_tenant_summary(oid, force_refresh=True))["overview"]
                             row = {"org_id": oid, "ok": True, "status": "partial" if overview["incomplete"] else "full"}

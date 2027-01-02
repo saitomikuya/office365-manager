@@ -396,6 +396,7 @@ class GraphClient:
             url = f"{cloud['graph_base']}{path}"
 
         read = method.upper() in ("GET", "HEAD")
+        is_count = endpoint.endswith("/$count") or endpoint.endswith("$count")
         token_refreshed = False
         last_exc: Optional[Exception] = None
 
@@ -405,7 +406,7 @@ class GraphClient:
             token_entry = self._token_cache.get(token_key)
             headers: Dict[str, str] = {
                 "Authorization": f"Bearer {token}",
-                "Accept": "application/json",
+                "Accept": "text/plain" if is_count else "application/json",
             }
             if json_body is not None:
                 headers["Content-Type"] = "application/json"
@@ -464,8 +465,8 @@ class GraphClient:
             if resp.status_code in (202, 204) or not resp.content:
                 return {}
 
-            if endpoint.endswith("/$count") or endpoint.endswith("$count"):
-                return resp.text.strip()
+            if is_count:
+                return resp.text.lstrip("\ufeff").strip()
 
             try:
                 return resp.json()

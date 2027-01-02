@@ -747,9 +747,7 @@ def list_codes(
         ).all()
         for cid, upn in recs:
             if cid is not None and upn:
-                bucket = upns_by_code.setdefault(cid, [])
-                if len(bucket) < 10:
-                    bucket.append(upn)
+                upns_by_code.setdefault(cid, []).append(upn)
 
     return {
         "items": [serialize_code(c, upns_by_code.get(c.id)) for c in page_rows],
@@ -784,7 +782,17 @@ def create_shared_code(
         )
     )
     if exists:
-        raise ValueError(f"注册码「{clean}」在该入口下已存在")
+        raise ValueError(f"注册码「{clean}」在该入口下已存在，可直接在列表中点击「新增额度」复用该注册码")
+    if campaign.max_registrations is not None:
+        campaign_remaining = max(0, campaign.max_registrations - campaign.used_count)
+        if max_uses is None:
+            raise ValueError(
+                f"当前入口总名额上限为 {campaign.max_registrations}（剩余可用 {campaign_remaining}），口令不能设为不限次数"
+            )
+        if max_uses > campaign_remaining:
+            raise ValueError(
+                f"超出入口总额度限制：入口总上限 {campaign.max_registrations}，已用 {campaign.used_count}，剩余可分配 {campaign_remaining}"
+            )
 
     row = RegistrationCode(
         campaign_id=campaign_id,
@@ -801,6 +809,87 @@ def create_shared_code(
     db.commit()
     db.refresh(row)
     return serialize_code(row)
+
+
+def update_code(
+    db: Session,
+    campaign_id: str,
+    code_id: int,
+    *,
+    add_uses: Optional[int] = None,
+    max_uses: Optional[int] = None,
+    clear_max_uses: bool = False,
+    expires_at: Optional[str] = None,
+    clear_expires_at: bool = False,
+    batch_note: Optional[str] = None,
+    version: Optional[str] = None,
+) -> Dict[str, Any]:
+    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    campaign = db.get(RegistrationCampaign, campaign_id)
+    if not campaign:
+        raise LookupError("未找到该注册入口")
+    row = db.get(RegistrationCode, code_id)
+    if not row or row.campaign_id != campaign_id:
+        raise LookupError("未找到该注册码")
+    if version is not None and _code_version(row) != version:
+        raise HTTPException(409, "注册码状态已变化，请刷新后重试")
+
+    if add_uses is not None:
+        if add_uses < 1:
+            raise ValueError("新增额度必须大于 0")
+        if row.max_uses is None:
+            raise ValueError("该注册码当前已是不限次数，无需新增额度")
+        new_max_uses: Optional[int] = row.max_uses + add_uses
+    elif clear_max_uses:
+        new_max_uses = None
+    elif max_uses is not None:
+        new_max_uses = max_uses
+    else:
+        new_max_uses = row.max_uses
+
+    if new_max_uses is not None:
+        if new_max_uses < 1:
+            raise ValueError("可用次数上限必须大于 0")
+        if new_max_uses < row.used_count:
+            raise ValueError(f"可用次数上限不能小于已使用次数（{row.used_count}）")
+
+    if campaign.max_registrations is not None:
+        campaign_remaining = max(0, campaign.max_registrations - campaign.used_count)
+        max_allowed = row.used_count + campaign_remaining
+        if new_max_uses is None:
+            raise ValueError(
+                f"当前入口总名额上限为 {campaign.max_registrations}（剩余可用 {campaign_remaining}），注册码不能设为不限次数"
+            )
+        if new_max_uses > max_allowed:
+            raise ValueError(
+                f"超出入口总额度限制：入口总上限 {campaign.max_registrations}，已用 {campaign.used_count}，"
+                f"剩余可分配 {campaign_remaining}（当前码最多可设为 {max_allowed}）"
+            )
+
+    old_max_uses = row.max_uses
+    row.max_uses = new_max_uses
+    if clear_expires_at:
+        row.expires_at = None
+    elif expires_at is not None:
+        row.expires_at = parse_optional_datetime(expires_at)
+    if batch_note is not None:
+        row.batch_note = str(batch_note).strip()[:160]
+
+    db.commit()
+    db.refresh(row)
+
+    upns = [
+        upn
+        for upn in db.scalars(
+            select(RegistrationRecord.user_principal_name)
+            .where(RegistrationRecord.code_id == row.id, RegistrationRecord.status == "success")
+            .order_by(desc(RegistrationRecord.created_at))
+        ).all()
+        if upn
+    ]
+    serialized = serialize_code(row, upns)
+    serialized["_old_max_uses"] = old_max_uses
+    return serialized
 
 
 def batch_generate_codes(

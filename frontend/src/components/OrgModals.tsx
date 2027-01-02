@@ -935,16 +935,30 @@ export function OrgPermissionModal({
   title,
   results,
   onClose,
+  onRecheck,
+  rechecking = false,
 }: {
   open: boolean
   title: string
   results: OrgPermissionCheckResult[]
   onClose: () => void
+  onRecheck?: (orgId: string) => void
+  rechecking?: boolean
 }) {
+  const isSingle = results.length === 1
   const [expandedPermIds, setExpandedPermIds] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
-    if (open) setExpandedPermIds({})
+    if (!open) return
+    if (results.length === 1) {
+      setExpandedPermIds({ [results[0].org_id]: true })
+      return
+    }
+    const next: Record<string, boolean> = {}
+    for (const r of results) {
+      if (r.ok && r.status !== 'full') next[r.org_id] = true
+    }
+    setExpandedPermIds(next)
   }, [open, results])
 
   return (
@@ -956,7 +970,7 @@ export function OrgPermissionModal({
       onClose={onClose}
       footer={
         <div className="w-full flex items-center justify-between gap-2">
-          {results.some((r) => r.ok) ? (
+          {!isSingle && results.some((r) => r.ok) ? (
             <Button
               size="sm"
               variant="secondary"
@@ -976,6 +990,16 @@ export function OrgPermissionModal({
                 ? '全部折叠'
                 : '全部展开'}
             </Button>
+          ) : isSingle && onRecheck ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={rechecking}
+              icon={<RefreshCw className="w-3.5 h-3.5" />}
+              onClick={() => onRecheck(results[0].org_id)}
+            >
+              重新检测
+            </Button>
           ) : (
             <span />
           )}
@@ -987,31 +1011,36 @@ export function OrgPermissionModal({
     >
       <div className="space-y-3">
         {results.map((res) => {
-          const isExpanded = Boolean(expandedPermIds[res.org_id])
+          const canToggle = res.ok && !isSingle
+          const isExpanded = res.ok && (isSingle || Boolean(expandedPermIds[res.org_id]))
           const coreLics = res.active_core_licenses || []
           const hasActiveCore = Boolean(res.has_active_core_licenses ?? coreLics.length > 0)
           const toggleExpand = () => {
-            if (!res.ok) return
+            if (!canToggle) return
             setExpandedPermIds((prev) => ({ ...prev, [res.org_id]: !prev[res.org_id] }))
           }
           return (
             <div key={res.org_id} className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/40">
               <div className="p-3.5 space-y-2.5">
                 <div
-                  role={res.ok ? 'button' : undefined}
-                  tabIndex={res.ok ? 0 : undefined}
-                  aria-expanded={res.ok ? isExpanded : undefined}
-                  onClick={toggleExpand}
-                  onKeyDown={(e) => {
-                    if (res.ok && (e.key === 'Enter' || e.key === ' ')) {
-                      e.preventDefault()
-                      toggleExpand()
-                    }
-                  }}
-                  className={`flex flex-wrap items-center justify-between gap-2 ${res.ok ? 'cursor-pointer select-none' : ''}`}
+                  role={canToggle ? 'button' : undefined}
+                  tabIndex={canToggle ? 0 : undefined}
+                  aria-expanded={canToggle ? isExpanded : undefined}
+                  onClick={canToggle ? toggleExpand : undefined}
+                  onKeyDown={
+                    canToggle
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            toggleExpand()
+                          }
+                        }
+                      : undefined
+                  }
+                  className={`flex flex-wrap items-center justify-between gap-2 ${canToggle ? 'cursor-pointer select-none' : ''}`}
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    {res.ok &&
+                    {canToggle &&
                       (isExpanded ? (
                         <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
                       ) : (
@@ -1046,7 +1075,7 @@ export function OrgPermissionModal({
                 {!res.ok && res.error && <Notice tone="danger">{res.error}</Notice>}
 
                 {res.ok && (
-                  <div className="pl-6 flex flex-wrap items-center gap-1.5 text-xs">
+                  <div className={`${canToggle ? 'pl-6' : ''} flex flex-wrap items-center gap-1.5 text-xs`}>
                     {hasActiveCore ? (
                       coreLics.map((lic) => (
                         <span
@@ -1065,15 +1094,13 @@ export function OrgPermissionModal({
                         </span>
                       ))
                     ) : (
-                      <span className="text-slate-500">
-                        无活跃正式订阅许可证（不含免费与自助试用附带订阅）
-                      </span>
+                      <span className="text-slate-500">暂无活跃正式订阅</span>
                     )}
                   </div>
                 )}
               </div>
 
-              {res.ok && isExpanded && (
+              {isExpanded && (
                 <div className="px-3.5 pb-3.5 pt-3 border-t border-slate-200 bg-white grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                   <div className="space-y-1.5">
                     <div className="font-medium text-slate-700">Graph 应用程序权限 (5)</div>

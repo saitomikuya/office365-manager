@@ -571,6 +571,23 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(body),
       }),
+    updateCode: (
+      campaignId: string,
+      codeId: number,
+      body: {
+        add_uses?: number
+        max_uses?: number | null
+        clear_max_uses?: boolean
+        expires_at?: string | null
+        clear_expires_at?: boolean
+        batch_note?: string
+        version?: string
+      },
+    ) =>
+      request<RegistrationCode>(`/api/self-register/campaigns/${campaignId}/codes/${codeId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
     batchGenerateCodes: (
       campaignId: string,
       body: {

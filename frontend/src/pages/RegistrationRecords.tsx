@@ -69,12 +69,30 @@ function ReviewControls({ row, refresh, locked }: {
   </>
 }
 
+function splitDiagnosticMessage(raw: string): { summary: string; detail: string } {
+  const msg = (raw || '').trim()
+  if (!msg) return { summary: '', detail: '' }
+  const hasTechnical =
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(msg) ||
+    /Another object with the same value|Resource '.*' does not exist|\[需人工复核\]/i.test(msg)
+  if (!hasTechnical) return { summary: msg, detail: '' }
+  const sepIdx = msg.search(/[:：]\s*[A-Za-z]/)
+  if (sepIdx > 0 && sepIdx <= 90) {
+    return {
+      summary: msg.slice(0, sepIdx).replace(/\s*\([^)]*未完成.*?\)/, '（需人工复核）').trim(),
+      detail: msg,
+    }
+  }
+  return { summary: '执行失败，请展开技术详情查看原因', detail: msg }
+}
+
 export function RegistrationRecords({ rows, refresh, locked }: {
   rows: RegistrationRecord[]; refresh: () => void; locked: boolean
 }) {
   return <div className="divide-y divide-slate-100">
     {rows.map(row => {
       const review = row.status === 'pending' || row.status === 'partial'
+      const diag = splitDiagnosticMessage(row.message)
       return <details className="sr-record" key={row.id}>
         <summary>
           <span className="text-sm font-medium break-all text-slate-900">{row.user_principal_name || '未提供账号'}</span>
@@ -82,11 +100,17 @@ export function RegistrationRecords({ rows, refresh, locked }: {
           <span className="text-slate-500 break-all">{row.campaign_name}</span>
           <time className="text-slate-500 tabular-nums">{formatDateTime(row.created_at)}</time>
           <ChevronDown size={16} aria-hidden className="text-slate-500" />
-          {review && <span className="text-amber-800 break-words">{row.message || '名额已保留，请展开核实。'}</span>}
+          {review && <span className="text-amber-800 break-words">{diag.summary || '名额已保留，请展开核实。'}</span>}
         </summary>
         <div className="bg-slate-50 px-4 py-3 space-y-2 break-all">
           <p>{row.org_name} · {row.display_name || row.user_principal_name}</p>
-          {!review && <p>{row.message}</p>}
+          {!review && diag.summary && <p>{diag.summary}</p>}
+          {diag.detail && (
+            <details className="text-xs text-slate-500">
+              <summary className="cursor-pointer py-1">查看技术详情</summary>
+              <p className="mt-1 font-mono bg-white border border-slate-200 rounded-lg p-2 break-all">{diag.detail}</p>
+            </details>
+          )}
           {row.object_id && <p>对象 ID　{row.object_id}</p>}
           {row.next_check && <p>下次自动核实　{formatDateTime(row.next_check)}</p>}
           {review && row.review_step && <ReviewControls row={row} refresh={refresh} locked={locked} />}

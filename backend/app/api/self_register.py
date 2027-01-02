@@ -28,6 +28,7 @@ from app.services.self_register_service import (
     revoke_codes,
     submit_public_registration,
     update_campaign,
+    update_code,
     validate_publication,
 )
 
@@ -65,6 +66,16 @@ class SharedCodeRequest(BaseModel):
     max_uses: Optional[int] = None
     expires_at: Optional[str] = None
     batch_note: str = ""
+
+
+class UpdateCodeRequest(BaseModel):
+    add_uses: Optional[int] = None
+    max_uses: Optional[int] = None
+    clear_max_uses: bool = False
+    expires_at: Optional[str] = None
+    clear_expires_at: bool = False
+    batch_note: Optional[str] = None
+    version: Optional[str] = None
 
 
 class BatchGenerateCodesRequest(BaseModel):
@@ -269,6 +280,46 @@ def api_create_shared_code(
         db=db,
     )
     return created
+
+
+@router.patch("/self-register/campaigns/{campaign_id}/codes/{code_id}")
+def api_update_code(
+    campaign_id: str,
+    code_id: int,
+    payload: UpdateCodeRequest,
+    request: Request,
+    admin: str = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        updated = update_code(
+            db,
+            campaign_id,
+            code_id,
+            add_uses=payload.add_uses,
+            max_uses=payload.max_uses,
+            clear_max_uses=payload.clear_max_uses,
+            expires_at=payload.expires_at,
+            clear_expires_at=payload.clear_expires_at,
+            batch_note=payload.batch_note,
+            version=payload.version,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    old_max = updated.pop("_old_max_uses", None)
+    new_max = updated.get("max_uses")
+    record_audit(
+        "self_register",
+        "更新注册码额度",
+        actor=admin,
+        target=f"注册码 #{updated['id']} ({updated['code']})",
+        detail=f"入口 ID: {campaign_id} | 上限: {old_max if old_max is not None else '不限'} -> {new_max if new_max is not None else '不限'}",
+        ip_address=get_client_ip(request),
+        db=db,
+    )
+    return updated
 
 
 @router.post("/self-register/campaigns/{campaign_id}/codes/batch")

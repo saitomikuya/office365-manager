@@ -15,6 +15,7 @@ const { positionSelect } = await load('ui/selectPosition.ts')
 const { UsageLocationSelect } = await load('components/UsageLocationSelect.tsx')
 const { api, uncertainWrite, setUnauthorizedHandler } = await load('api/client.ts')
 const { reviewAction } = await load('pages/tasks/TaskControls.tsx')
+const { getEffectiveUsers, getEffectiveCheckedAt, needsAttention } = await load('components/OrganizationList.tsx')
 
 test('a select uses the space above the trigger after a keyboard resize', () => {
   const anchor = { left: 100, width: 180, top: 315, bottom: 355 }
@@ -144,4 +145,25 @@ test('the same task cannot be submitted twice during a slow response', async t =
   finish(Response.json({ ok: true }))
   assert.deepEqual(await first, { ok: true })
   assert.equal(sent.mock.callCount(), 1)
+})
+
+test('stale snapshots retain last known users without flagging healthy orgs as needing attention', () => {
+  const healthyOrg = { api_status: 'ok', permission_status: 'full' }
+  const staleOverview = {
+    id: 'org-1',
+    checked_at: '2027-01-02T10:56:00Z',
+    stale: true,
+    total_users: null,
+    last_known: { total_users: { value: 43, at: '2027-01-02T10:46:00Z' } },
+    incomplete: ['用户数'],
+    alerts: 0,
+    pending: 0,
+    renewal_days: 10,
+  }
+  assert.equal(getEffectiveUsers(staleOverview), 43)
+  assert.equal(getEffectiveCheckedAt(staleOverview), '2027-01-02T10:56:00Z')
+  assert.equal(needsAttention(healthyOrg, staleOverview), false)
+  assert.equal(needsAttention(healthyOrg, { ...staleOverview, alerts: 1 }), true)
+  assert.equal(needsAttention({ ...healthyOrg, permission_status: 'partial' }, staleOverview), true)
+  assert.equal(needsAttention({ ...healthyOrg, api_status: 'error' }, staleOverview), true)
 })

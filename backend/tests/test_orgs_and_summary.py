@@ -469,3 +469,120 @@ def test_developerpack_classified_as_core_subscription(auth_client, create_sampl
     assert data["active_core_licenses"][0]["available"] == 25
 
 
+def test_count_uses_text_plain_and_strips_bom(monkeypatch):
+    import asyncio
+    from app.services.graph_client import GraphCredentials
+
+    captured = {}
+
+    class FakeResp:
+        status_code = 200
+        headers = {"content-type": "text/plain"}
+        content = b"\xef\xbb\xbf43\n"
+        text = "\ufeff43\n"
+        is_redirect = False
+
+    async def fake_send(creds, method, url, kind, attempt=0, **kwargs):
+        captured["headers"] = kwargs.get("headers") or {}
+        captured["url"] = url
+        return FakeResp()
+
+    async def fake_token(creds, force_refresh=False):
+        return "tok"
+
+    monkeypatch.setattr(graph_client, "get_access_token", fake_token)
+    monkeypatch.setattr(graph_client, "_send", fake_send)
+
+    creds = GraphCredentials(
+        org_id="o1", cloud_env="global", tenant_id="t1", client_id="c1", client_secret="s1", config_version="v1"
+    )
+    out = asyncio.run(
+        graph_client.request(creds, "GET", "/users/$count", extra_headers={"ConsistencyLevel": "eventual"})
+    )
+    assert out == "43"
+    assert captured["headers"].get("Accept") == "text/plain"
+
+
+def test_sync_scan_updates_overview_and_permissions_together(auth_client, create_sample_org, monkeypatch):
+    import base64
+    import time
+    from collections import Counter
+
+    org = create_sample_org(name="Sync Org")
+    hdr = base64.urlsafe_b64encode(b'{"alg":"none"}').decode().rstrip("=")
+    pay = base64.urlsafe_b64encode(
+        json.dumps(
+            {
+                "roles": [
+                    "User.ReadWrite.All",
+                    "Directory.ReadWrite.All",
+                    "RoleManagement.ReadWrite.Directory",
+                    "Organization.Read.All",
+                    "Domain.Read.All",
+                ],
+                "oid": "sp-sync",
+            }
+        ).encode()
+    ).decode().rstrip("=")
+    token_calls = []
+    sku_calls = Counter()
+
+    async def fake_token(creds, force_refresh=False):
+        token_calls.append(force_refresh)
+        return f"{hdr}.{pay}.sig"
+
+    async def fake_req(creds, method, endpoint, **kwargs):
+        if endpoint == "/users/$count":
+            return "\ufeff43"
+        if endpoint == "/organization":
+            return {"value": [{"displayName": "Sync Tenant", "countryLetterCode": "CN"}]}
+        if endpoint == "/subscribedSkus":
+            sku_calls["req"] += 1
+            return {"value": []}
+        return {"value": []}
+
+    async def fake_pages(creds, endpoint, params=None, **kwargs):
+        if endpoint == "/subscribedSkus":
+            sku_calls["pages"] += 1
+            return [
+                {
+                    "skuId": "sku-e3",
+                    "skuPartNumber": "ENTERPRISEPACK",
+                    "capabilityStatus": "Enabled",
+                    "consumedUnits": 12,
+                    "prepaidUnits": {"enabled": 25, "warning": 0, "suspended": 0},
+                }
+            ]
+        if endpoint == "/domains":
+            return [{"id": "sync.example.com", "isVerified": True, "isDefault": True}]
+        if endpoint == "/directoryRoles":
+            return [{"id": "r-ga", "displayName": "Global Administrator"}]
+        if endpoint == "/directoryRoles/r-ga/members":
+            return [{"id": "u-admin"}]
+        if endpoint == "/roleManagement/directory/roleAssignments":
+            return [{"roleDefinition": {"displayName": "User Administrator"}}]
+        return []
+
+    monkeypatch.setattr(graph_client, "get_access_token", fake_token)
+    monkeypatch.setattr(graph_client, "request", fake_req)
+    monkeypatch.setattr(graph_client, "get_all_pages", fake_pages)
+
+    started = auth_client.post("/api/orgs/scans/sync")
+    assert started.status_code == 200
+    for _ in range(60):
+        prog = auth_client.get("/api/orgs/scans/sync").json()
+        if not prog["running"]:
+            break
+        time.sleep(0.02)
+    assert prog["running"] is False
+    assert prog["result"]["full"] == 1
+    assert prog["result"]["results"][0]["overview"]["total_users"] == 43
+    assert sku_calls["pages"] == 1 and sku_calls["req"] == 0
+
+    ov = auth_client.get(f"/api/orgs/overview?ids={org['id']}").json()["items"][0]
+    assert ov["total_users"] == 43
+    assert ov["seats_used"] == 12
+    listed = auth_client.get("/api/orgs").json()[0]
+    assert listed["permission_status"] == "full"
+
+

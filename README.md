@@ -1,15 +1,15 @@
 # Office365 Manager
 
-在一个管理台中维护多个 Microsoft 365 组织，支持国际版与世纪互联。v2.9.2 使用 FastAPI、React 18、TypeScript 和 SQLite，提供 Linux amd64 与 arm64 单容器镜像。
+在一个管理台中维护多个 Microsoft 365 组织，支持国际版与世纪互联。v2.9.3 使用 FastAPI、React 18、TypeScript 和 SQLite，提供 Linux amd64 与 arm64 单容器镜像。
 
-[版本变更与升级检查](docs/v2.9.2.md) · [Docker Hub](https://hub.docker.com/r/saitomikuya/office365-manager) · [GitHub Releases](https://github.com/saitomikuya/office365-manager/releases)
+[版本变更与升级检查](docs/v2.9.3.md) · [Docker Hub](https://hub.docker.com/r/saitomikuya/office365-manager) · [GitHub Releases](https://github.com/saitomikuya/office365-manager/releases)
 
 ## 从这里开始
 
 1. 首次使用时，选择「接入第一个组织」，手动填写或预览导入 CSV / JSON。完成后检测连接和权限。常用组织可以固定到侧栏。
-2. 工作台显示已核实的用户数和覆盖组织数。选择「许可预警」「近期续订」或「连接异常」直达对应组织。需要完整刷新时，在「更多操作」中选择「更新全部概况」。
+2. 工作台展示用户总数、上次核对时间与各组织订阅余量，保留上次已知概况并支持单卡或一键「刷新全部」。需要同时同步概况与检测权限时，在「更多操作」中选择「同步全部组织」。
 3. 在「用户管理」搜索账号，编辑个人资料、直接分配的许可和目录角色。选中用户后可以批量操作。超过 20 人的写入进入任务向导。
-4. 在「自助注册」配置组织、域名、默认许可与注册码。先在设置中配置 Turnstile，再开放入口。遇到待核实记录，先检查账号和许可。
+4. 在「自助注册」配置组织、域名、默认许可与注册码，支持对已用完的共享注册码在入口总额度内追加名额。先在设置中配置 Turnstile，再开放入口。遇到待核实记录，先检查账号和许可。
 5. 在「设置」调整首次登录改密策略、SKU 映射与许可预警。审计日志可按条件完整导出。
 
 ## 日常操作
@@ -52,13 +52,13 @@
 
 ```bash
 mkdir -p office365 && cd office365
-curl -fsSL https://raw.githubusercontent.com/saitomikuya/office365-manager/v2.9.2/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/saitomikuya/office365-manager/v2.9.3/docker-compose.yml -o docker-compose.yml
 read -rsp '管理员初始密码 ' ADMIN_PASSWORD && echo
-ADMIN_PASSWORD="${ADMIN_PASSWORD:?初始密码不能为空}" O365_IMAGE=saitomikuya/office365-manager:2.9.2 docker compose up -d
+ADMIN_PASSWORD="${ADMIN_PASSWORD:?初始密码不能为空}" O365_IMAGE=saitomikuya/office365-manager:2.9.3 docker compose up -d
 unset ADMIN_PASSWORD
 ```
 
-Compose 支持通过 `O365_IMAGE` 选择镜像。Docker Hub 仓库为 `saitomikuya/office365-manager`，默认 GHCR 仓库为 `ghcr.io/saitomikuya/office365-manager`。持久化固定版本时，将镜像完整引用写入本机 `.env` 的 `O365_IMAGE`，或在 Compose 中指定已核验的 `@sha256` 摘要。可用版本标签为 `2.9.2`、`2.9`、`latest`。
+Compose 支持通过 `O365_IMAGE` 选择镜像。Docker Hub 仓库为 `saitomikuya/office365-manager`，默认 GHCR 仓库为 `ghcr.io/saitomikuya/office365-manager`。持久化固定版本时，将镜像完整引用写入本机 `.env` 的 `O365_IMAGE`，或在 Compose 中指定已核验的 `@sha256` 摘要。可用版本标签为 `2.9.3`、`2.9`、`latest`。
 
 默认仅绑定 `127.0.0.1:5000`。通过 HTTPS 反向代理对外服务时，在 Compose 的环境配置中启用 `COOKIE_SECURE=true`，并按实际代理地址设置 `FORWARDED_ALLOW_IPS`。
 

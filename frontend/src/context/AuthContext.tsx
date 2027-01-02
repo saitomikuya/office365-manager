@@ -14,6 +14,13 @@ interface AuthContextValue {
   setDefaultPasswordFlag: (flag: boolean) => void
 }
 
+function setSessionHint(active: boolean) {
+  try {
+    if (active) localStorage.setItem('o365_session_hint', '1')
+    else localStorage.removeItem('o365_session_hint')
+  } catch { /* ignore */ }
+}
+
 const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -27,9 +34,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const me = await api.me()
       if (revision !== getAuthRevision()) return
       if (me.timezone) setDefaultTimeZone(me.timezone)
+      setSessionHint(true)
       setUser(me)
     } catch {
-      if (revision === getAuthRevision()) setUser(null)
+      if (revision === getAuthRevision()) {
+        setSessionHint(false)
+        setUser(null)
+      }
     } finally {
       setLoading(false)
     }
@@ -37,6 +48,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => setUnauthorizedHandler(() => {
     invalidate('')
+    setSessionHint(false)
     if (user) setExpired(true)
     setUser(null)
   }), [user])
@@ -52,6 +64,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = async (username: string, password: string) => {
     const res = await api.login(username, password)
     if (res.timezone) setDefaultTimeZone(res.timezone)
+    setSessionHint(true)
     setExpired(false)
     setUser(res)
   }
@@ -64,6 +77,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       if (revision === getAuthRevision()) {
         invalidate('')
+        setSessionHint(false)
         setExpired(false)
         setUser(null)
       }

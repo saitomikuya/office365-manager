@@ -47,7 +47,7 @@ export interface Overview {
   licenses?: OverviewLicense[]
 }
 
-export type ScanKind = 'connection' | 'permissions' | 'summary'
+export type ScanKind = 'connection' | 'permissions' | 'summary' | 'sync'
 export interface Scan {
   id: string
   kind: ScanKind
