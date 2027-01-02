@@ -2,6 +2,7 @@ import React, { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, us
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown } from 'lucide-react'
 import { cn } from './cn'
+import { positionSelect } from './selectPosition'
 
 const FieldLabel = React.createContext<string | undefined>(undefined)
 function useFieldLabel(ariaLabel?: string) {
@@ -156,13 +157,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
     const matches = useMemo(() => rankSelectOptions(options, term), [term, options])
     const [open, setOpen] = useState(false)
     const [focusIdx, setFocusIdx] = useState(-1)
-    const [coords, setCoords] = useState<{ top: number; left: number; minWidth: number; maxHeight: number; ready: boolean }>({
-      top: 0,
-      left: 0,
-      minWidth: 120,
-      maxHeight: 260,
-      ready: false,
-    })
+    const [coords, setCoords] = useState<ReturnType<typeof positionSelect> | null>(null)
 
     const triggerRef = useRef<HTMLButtonElement>(null)
     const panelRef = useRef<HTMLDivElement>(null)
@@ -199,33 +194,51 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
     )
 
     useLayoutEffect(() => {
-      if (!open || !triggerRef.current) return
-      const rect = triggerRef.current.getBoundingClientRect()
-      const panel = panelRef.current
-      const vw = window.innerWidth
-      const vh = window.innerHeight
-      const gap = 6
-      const minWidth = Math.max(rect.width, searchable ? 255 : 130)
-      const pw = Math.min(Math.max(panel?.offsetWidth || minWidth, minWidth), vw - 16)
-      const naturalHeight = Math.min(panel?.scrollHeight || 220, 280)
-
-      let left = rect.left
-      if (left + pw > vw - 8) left = Math.max(8, vw - pw - 8)
-      left = Math.max(8, left)
-
-      const spaceBelow = vh - rect.bottom - gap - 8
-      const spaceAbove = rect.top - gap - 8
-      let top = rect.bottom + gap
-      let maxHeight = Math.max(120, Math.min(280, spaceBelow))
-
-      if (spaceBelow < naturalHeight && spaceAbove > spaceBelow) {
-        maxHeight = Math.max(120, Math.min(280, spaceAbove))
-        const usedH = Math.min(naturalHeight, maxHeight)
-        top = Math.max(8, rect.top - usedH - gap)
+      if (!open) {
+        setCoords(null)
+        return
+      }
+      const viewport = window.visualViewport
+      const measure = () => {
+        const trigger = triggerRef.current
+        const panel = panelRef.current
+        if (!trigger || !panel) return
+        const area = viewport ?? {
+          offsetLeft: 0, offsetTop: 0, width: window.innerWidth, height: window.innerHeight,
+        }
+        setCoords(positionSelect(trigger.getBoundingClientRect(), area, {
+          width: panel.offsetWidth,
+          height: panel.scrollHeight + panel.offsetHeight - panel.clientHeight,
+        }, searchable))
+      }
+      let frame = 0
+      const schedule = () => {
+        if (frame) return
+        frame = requestAnimationFrame(() => { frame = 0; measure() })
+      }
+      const onScroll = (event: Event) => {
+        const panel = panelRef.current
+        if (event.target instanceof Node && panel?.contains(event.target)) return
+        if (searchable && panel?.contains(document.activeElement)) schedule()
+        else close()
       }
 
-      setCoords({ top, left, minWidth: Math.min(minWidth, vw - 16), maxHeight, ready: true })
-    }, [open, options.length, searchable, matches.length])
+      measure()
+      const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null
+      if (panelRef.current) observer?.observe(panelRef.current)
+      window.addEventListener('resize', schedule)
+      window.addEventListener('scroll', onScroll, true)
+      viewport?.addEventListener('resize', schedule)
+      viewport?.addEventListener('scroll', schedule)
+      return () => {
+        observer?.disconnect()
+        window.removeEventListener('resize', schedule)
+        window.removeEventListener('scroll', onScroll, true)
+        viewport?.removeEventListener('resize', schedule)
+        viewport?.removeEventListener('scroll', schedule)
+        cancelAnimationFrame(frame)
+      }
+    }, [open, searchable, matches.length, close])
 
     const initial = term ? -1 : matches.findIndex(o => o.value === currentValue && !o.disabled)
     const start = initial >= 0 ? initial : matches.findIndex(o => !o.disabled)
@@ -246,7 +259,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
       } else if (option.offsetTop + option.offsetHeight > panel.scrollTop + panel.clientHeight) {
         panel.scrollTop = option.offsetTop + option.offsetHeight - panel.clientHeight
       }
-    }, [open, focusIdx, listId, limit, searchable])
+    }, [open, focusIdx, listId, limit, searchable, coords?.maxHeight])
 
     useEffect(() => {
       if (!open) { setFilter(''); return }
@@ -292,19 +305,11 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
           if (opt && !opt.disabled) commitValue(opt.value)
         }
       }
-      const onScroll = (e: Event) => {
-        if (panelRef.current?.contains(e.target as Node)) return
-        close()
-      }
       window.addEventListener('mousedown', onPointerDown)
       window.addEventListener('keydown', onKeyDown)
-      window.addEventListener('scroll', onScroll, true)
-      window.addEventListener('resize', close)
       return () => {
         window.removeEventListener('mousedown', onPointerDown)
         window.removeEventListener('keydown', onKeyDown)
-        window.removeEventListener('scroll', onScroll, true)
-        window.removeEventListener('resize', close)
       }
     }, [open, close, matches, focusIdx, commitValue, searchable])
 
@@ -369,13 +374,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(
                   setLimit(n => n + 40)
                 }
               }}
-              style={{
-                top: coords.top,
-                left: coords.left,
-                minWidth: coords.minWidth,
-                maxHeight: coords.maxHeight,
-                opacity: coords.ready ? 1 : 0,
-              }}
+              style={{ ...coords, opacity: coords ? 1 : 0 }}
               onClick={(e) => e.stopPropagation()}
               className="fixed z-[180] max-w-[min(360px,calc(100vw-1rem))] overflow-y-auto scrollbar-thin bg-white border border-slate-200 rounded-xl shadow-lg p-1"
             >

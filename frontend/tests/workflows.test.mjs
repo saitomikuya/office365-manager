@@ -11,9 +11,42 @@ const vite = await createServer({
 after(() => vite.close())
 const load = path => vite.ssrLoadModule('/src/' + path)
 const { parseSelectOptions, rankSelectOptions } = await load('ui/Field.tsx')
+const { positionSelect } = await load('ui/selectPosition.ts')
 const { UsageLocationSelect } = await load('components/UsageLocationSelect.tsx')
 const { api, uncertainWrite } = await load('api/client.ts')
 const { reviewAction } = await load('pages/tasks/TaskControls.tsx')
+
+test('a select uses the space above the trigger after a keyboard resize', () => {
+  const anchor = { left: 100, width: 180, top: 315, bottom: 355 }
+  const viewport = { offsetLeft: 0, offsetTop: 0, width: 390, height: 810 }
+  const content = { width: 200, height: 500 }
+  assert.deepEqual(positionSelect(anchor, viewport, content, true),
+    { left: 100, top: 361, minWidth: 255, maxWidth: 360, maxHeight: 280 })
+  const short = positionSelect(anchor, { ...viewport, height: 430 }, content, true)
+  assert.equal(short.top + short.maxHeight, anchor.top - 6)
+  const few = positionSelect(anchor, { ...viewport, height: 430 }, { width: 200, height: 46 }, false)
+  assert.equal(few.top, anchor.bottom + 6)
+  assert.equal(few.minWidth, anchor.width)
+})
+
+test('zoomed, panned and offscreen selects stay within the visible viewport', () => {
+  for (const width of [200, 320, 390, 1280]) for (const height of [90, 220, 430, 800]) {
+    const viewport = { offsetLeft: 30, offsetTop: 122, width, height }
+    for (const top of [-50, 160, 250, 530, 916]) for (const left of [-45, 220, 500, 1120]) {
+      const anchor = { top, bottom: top + 40, left, width: 470 }
+      for (const content of [{ width: 750, height: 500 }, { width: 170, height: 85 }]) {
+        const result = positionSelect(anchor, viewport, content, true)
+        const usedWidth = Math.min(result.maxWidth, Math.max(result.minWidth, content.width))
+        assert.ok(result.left >= viewport.offsetLeft + 8)
+        assert.ok(result.left + usedWidth <= viewport.offsetLeft + width - 8)
+        assert.ok(result.top >= viewport.offsetTop + 8)
+        assert.ok(result.top + Math.min(result.maxHeight, content.height) <= viewport.offsetTop + height - 8)
+        assert.ok(result.maxHeight >= Math.min(height - 16, 120))
+        assert.ok(result.minWidth <= result.maxWidth)
+      }
+    }
+  }
+})
 
 test('every region identifier wins over names, aliases and the automatic option', () => {
   const options = parseSelectOptions(UsageLocationSelect({ value: '' }).props.children)
