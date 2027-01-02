@@ -930,6 +930,129 @@ export function OrgSummaryModal({
   )
 }
 
+export function OrgPermissionResultCard({
+  res,
+  isSingle,
+  isExpanded,
+  onToggle,
+}: {
+  res: OrgPermissionCheckResult
+  isSingle: boolean
+  isExpanded: boolean
+  onToggle?: () => void
+}) {
+  const canToggle = res.ok && !isSingle
+  return (
+    <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/40">
+      <div className="p-3.5 space-y-2.5">
+        <div
+          role={canToggle ? 'button' : undefined}
+          tabIndex={canToggle ? 0 : undefined}
+          aria-expanded={canToggle ? isExpanded : undefined}
+          onClick={canToggle ? onToggle : undefined}
+          onKeyDown={
+            canToggle && onToggle
+              ? (e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onToggle()
+                  }
+                }
+              : undefined
+          }
+          className={`flex flex-wrap items-center justify-between gap-2 ${canToggle ? 'cursor-pointer select-none' : ''}`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {canToggle &&
+              (isExpanded ? (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              ))}
+            <StatusDot status={res.ok ? 'ok' : 'error'} />
+            <span className="font-semibold text-slate-900 truncate">{res.org_name}</span>
+            {res.latency_ms !== null && (
+              <span className="text-xs text-slate-500 tabular-nums">{res.latency_ms} ms</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Badge
+              tone={res.status === 'full' ? 'success' : res.status === 'partial' ? 'warning' : 'danger'}
+            >
+              {res.status === 'full'
+                ? '授权完整'
+                : res.status === 'partial'
+                  ? res.directory_roles_unknown
+                    ? '角色未核实'
+                    : `缺 ${res.missing_required.length} 项必填`
+                  : '连接异常'}
+            </Badge>
+          </div>
+        </div>
+
+        {!res.ok && res.error && <Notice tone="danger">{res.error}</Notice>}
+      </div>
+
+      {res.ok && isExpanded && (
+        <div className="px-3.5 pb-3.5 pt-3 border-t border-slate-200 bg-white grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div className="space-y-1.5">
+            <div className="font-medium text-slate-700">Graph 应用程序权限 (5)</div>
+            <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {res.app_permissions.map((p) => (
+                <div key={p.name} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono text-[12px] text-slate-800 truncate">{p.name}</div>
+                    <div className="text-[11.5px] text-slate-500 truncate">{p.label}</div>
+                  </div>
+                  {p.granted ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="font-medium text-slate-700">Entra ID 目录角色 (2)</div>
+            <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {res.directory_roles.map((r) => (
+                <div key={r.name} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono text-[12px] text-slate-800 truncate">
+                      {r.name}
+                      {!r.required && <span className="font-sans text-slate-400 ml-1">(推荐)</span>}
+                    </div>
+                    <div className="text-[11.5px] text-slate-500 truncate">{r.label}</div>
+                  </div>
+                  {r.unknown ? (
+                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                  ) : r.granted ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <XCircle className={`w-4 h-4 shrink-0 ${r.required ? 'text-rose-600' : 'text-amber-500'}`} />
+                  )}
+                </div>
+              ))}
+            </div>
+            {res.directory_roles_unknown && res.directory_roles_error && (
+              <div className="text-[11.5px] text-amber-700 break-words">
+                无法核实目录角色：{res.directory_roles_error}
+              </div>
+            )}
+            {!res.directory_roles_unknown && res.missing_required.length > 0 && (
+              <div className="text-[11.5px] text-rose-700">
+                请在 Entra「API 权限」授予管理员同意，并在「角色和管理员」为企业应用分配 User Administrator。
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function OrgPermissionModal({
   open,
   title,
@@ -965,7 +1088,7 @@ export function OrgPermissionModal({
     <Modal
       open={open}
       title={title}
-      subtitle="校验 Microsoft Graph 连通性、活跃正式订阅、JWT 应用程序权限与 Entra ID 目录角色。"
+      subtitle="校验 Microsoft Graph 连通性、应用程序权限与 Entra ID 目录角色。"
       size="lg"
       onClose={onClose}
       footer={
@@ -1011,152 +1134,19 @@ export function OrgPermissionModal({
     >
       <div className="space-y-3">
         {results.map((res) => {
-          const canToggle = res.ok && !isSingle
           const isExpanded = res.ok && (isSingle || Boolean(expandedPermIds[res.org_id]))
-          const coreLics = res.active_core_licenses || []
-          const hasActiveCore = Boolean(res.has_active_core_licenses ?? coreLics.length > 0)
           const toggleExpand = () => {
-            if (!canToggle) return
+            if (!res.ok || isSingle) return
             setExpandedPermIds((prev) => ({ ...prev, [res.org_id]: !prev[res.org_id] }))
           }
           return (
-            <div key={res.org_id} className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/40">
-              <div className="p-3.5 space-y-2.5">
-                <div
-                  role={canToggle ? 'button' : undefined}
-                  tabIndex={canToggle ? 0 : undefined}
-                  aria-expanded={canToggle ? isExpanded : undefined}
-                  onClick={canToggle ? toggleExpand : undefined}
-                  onKeyDown={
-                    canToggle
-                      ? (e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault()
-                            toggleExpand()
-                          }
-                        }
-                      : undefined
-                  }
-                  className={`flex flex-wrap items-center justify-between gap-2 ${canToggle ? 'cursor-pointer select-none' : ''}`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {canToggle &&
-                      (isExpanded ? (
-                        <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-                      ) : (
-                        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                      ))}
-                    <StatusDot status={res.ok ? 'ok' : 'error'} />
-                    <span className="font-semibold text-slate-900 truncate">{res.org_name}</span>
-                    {res.latency_ms !== null && (
-                      <span className="text-xs text-slate-500 tabular-nums">{res.latency_ms} ms</span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {res.ok && (
-                      <Badge tone={hasActiveCore ? 'primary' : 'warning'}>
-                        {hasActiveCore ? `活跃订阅 ${coreLics.length}` : '无活跃订阅'}
-                      </Badge>
-                    )}
-                    <Badge
-                      tone={res.status === 'full' ? 'success' : res.status === 'partial' ? 'warning' : 'danger'}
-                    >
-                      {res.status === 'full'
-                        ? '授权完整'
-                        : res.status === 'partial'
-                          ? res.directory_roles_unknown
-                            ? '角色未核实'
-                            : `缺 ${res.missing_required.length} 项必填`
-                          : '连接异常'}
-                    </Badge>
-                  </div>
-                </div>
-
-                {!res.ok && res.error && <Notice tone="danger">{res.error}</Notice>}
-
-                {res.ok && (
-                  <div className={`${canToggle ? 'pl-6' : ''} flex flex-wrap items-center gap-1.5 text-xs`}>
-                    {hasActiveCore ? (
-                      coreLics.map((lic) => (
-                        <span
-                          key={lic.sku_id || lic.sku_part_number}
-                          title={`已用 ${lic.used.toLocaleString('zh-CN')} / 总计 ${lic.total.toLocaleString('zh-CN')} · 剩 ${lic.available.toLocaleString('zh-CN')}`}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 tabular-nums"
-                        >
-                          <span className="font-medium text-slate-800">{lic.product_name}</span>
-                          <span className="text-slate-400">·</span>
-                          <span>
-                            {lic.used.toLocaleString('zh-CN')} / {lic.total.toLocaleString('zh-CN')}
-                          </span>
-                          {lic.capability_status === 'Warning' && (
-                            <span className="text-amber-600 ml-0.5">({lic.status_label})</span>
-                          )}
-                        </span>
-                      ))
-                    ) : (
-                      <span className="text-slate-500">暂无活跃正式订阅</span>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {isExpanded && (
-                <div className="px-3.5 pb-3.5 pt-3 border-t border-slate-200 bg-white grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                  <div className="space-y-1.5">
-                    <div className="font-medium text-slate-700">Graph 应用程序权限 (5)</div>
-                    <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
-                      {res.app_permissions.map((p) => (
-                        <div key={p.name} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-mono text-[12px] text-slate-800 truncate">{p.name}</div>
-                            <div className="text-[11.5px] text-slate-500 truncate">{p.label}</div>
-                          </div>
-                          {p.granted ? (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                          ) : (
-                            <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="font-medium text-slate-700">Entra ID 目录角色 (2)</div>
-                    <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
-                      {res.directory_roles.map((r) => (
-                        <div key={r.name} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-mono text-[12px] text-slate-800 truncate">
-                              {r.name}
-                              {!r.required && <span className="font-sans text-slate-400 ml-1">(推荐)</span>}
-                            </div>
-                            <div className="text-[11.5px] text-slate-500 truncate">{r.label}</div>
-                          </div>
-                          {r.unknown ? (
-                            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-                          ) : r.granted ? (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                          ) : (
-                            <XCircle className={`w-4 h-4 shrink-0 ${r.required ? 'text-rose-600' : 'text-amber-500'}`} />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                    {res.directory_roles_unknown && res.directory_roles_error && (
-                      <div className="text-[11.5px] text-amber-700 break-words">
-                        无法核实目录角色：{res.directory_roles_error}
-                      </div>
-                    )}
-                    {!res.directory_roles_unknown && res.missing_required.length > 0 && (
-                      <div className="text-[11.5px] text-rose-700">
-                        请在 Entra「API 权限」授予管理员同意，并在「角色和管理员」为企业应用分配 User Administrator。
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+            <OrgPermissionResultCard
+              key={res.org_id}
+              res={res}
+              isSingle={isSingle}
+              isExpanded={isExpanded}
+              onToggle={toggleExpand}
+            />
           )
         })}
       </div>

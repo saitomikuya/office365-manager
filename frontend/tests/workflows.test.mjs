@@ -1,5 +1,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
 // Load the production TS/TSX modules using the same JSX transform as the app.
@@ -16,6 +18,7 @@ const { UsageLocationSelect } = await load('components/UsageLocationSelect.tsx')
 const { api, uncertainWrite, setUnauthorizedHandler } = await load('api/client.ts')
 const { reviewAction } = await load('pages/tasks/TaskControls.tsx')
 const { getEffectiveUsers, getEffectiveCheckedAt, needsAttention } = await load('components/OrganizationList.tsx')
+const { OrgPermissionResultCard } = await load('components/OrgModals.tsx')
 
 test('a select uses the space above the trigger after a keyboard resize', () => {
   const anchor = { left: 100, width: 180, top: 315, bottom: 355 }
@@ -166,4 +169,49 @@ test('stale snapshots retain last known users without flagging healthy orgs as n
   assert.equal(needsAttention(healthyOrg, { ...staleOverview, alerts: 1 }), true)
   assert.equal(needsAttention({ ...healthyOrg, permission_status: 'partial' }, staleOverview), true)
   assert.equal(needsAttention({ ...healthyOrg, api_status: 'error' }, staleOverview), true)
+})
+
+test('permission result card shows only connectivity and permissions without subscriptions', () => {
+  const html = renderToStaticMarkup(
+    createElement(OrgPermissionResultCard, {
+      isSingle: true,
+      isExpanded: true,
+      res: {
+        org_id: 'org-1',
+        org_name: 'Demo Org',
+        ok: true,
+        status: 'full',
+        latency_ms: 120,
+        error: null,
+        missing_required: [],
+        directory_roles_unknown: false,
+        directory_roles_error: null,
+        has_active_core_licenses: true,
+        active_core_licenses: [
+          {
+            sku_id: '1',
+            sku_part_number: 'STANDARDWOFFPACK_STUDENT',
+            product_name: '面向学生的 Office 365 A1',
+            capability_status: 'Enabled',
+            status_label: '活动',
+            total: 100,
+            used: 7,
+            available: 93,
+          },
+        ],
+        app_permissions: [
+          { name: 'User.ReadWrite.All', label: '用户读写', required: true, granted: true },
+        ],
+        directory_roles: [
+          { name: 'User Administrator', label: '用户管理员', required: true, granted: true, unknown: false },
+        ],
+      },
+    }),
+  )
+  assert.ok(html.includes('授权完整'))
+  assert.ok(html.includes('Graph 应用程序权限 (5)'))
+  assert.ok(html.includes('Entra ID 目录角色 (2)'))
+  assert.ok(!html.includes('活跃订阅'))
+  assert.ok(!html.includes('正式订阅'))
+  assert.ok(!html.includes('面向学生的 Office 365 A1'))
 })

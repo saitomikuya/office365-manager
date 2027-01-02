@@ -272,7 +272,7 @@ export function Layout() {
                 },
               },
               {
-                label: `版本 v${user?.version || '2.9.3'}`,
+                label: `版本 v${user?.version || '2.9.4'}`,
                 disabled: true,
                 divider: true,
               },
